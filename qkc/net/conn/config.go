@@ -44,10 +44,9 @@ type Config struct {
 	// operations that require ordering must serialize their own execution.
 	Handlers map[byte]TypedHandler
 
-	// MaxConcurrentHandlers bounds in-flight inbound requests and commands,
-	// including decoding and response writes. A zero value means unlimited.
-	// A new request or command at capacity closes the connection.
-	MaxConcurrentHandlers int
+	// LimitHandlers enables bounded dispatch and queueing for inbound requests
+	// and commands. A full queue closes the connection on the next request.
+	LimitHandlers bool
 
 	// NonRPCOps marks fire-and-forget opcodes that must use rpc_id=0.
 	// Each opcode must have a request serializer in Serializers.
@@ -80,9 +79,6 @@ type Config struct {
 func (cfg *Config) validate() {
 	if cfg.Transport == nil {
 		panic("conn.Config: Transport must not be nil")
-	}
-	if cfg.MaxConcurrentHandlers < 0 {
-		panic("conn.Config: MaxConcurrentHandlers must not be negative")
 	}
 	// RPC response opcodes must be unique and disjoint from request opcodes.
 	responseOwners := make(map[byte]byte)

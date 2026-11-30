@@ -31,6 +31,14 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 )
 
+const (
+	// Cap per-peer handler work, including response writes.
+	maxConcurrentHandlers = 8
+	// Allow two batches to wait. At wire.MaxP2PFrameSize, a full queue can retain
+	// about 220 MiB of raw frames per peer, so deeper queues are costly across peers.
+	maxQueuedHandlers = 16
+)
+
 // TypedHandler processes a deserialized request and returns a deserialized
 // response. The framework handles payload serialization/deserialization.
 // RPC handlers must return a non-nil response. Business rejections belong in
@@ -70,6 +78,12 @@ type pendingRPC struct {
 	expectedOp byte
 }
 
+type queuedRequest struct {
+	frame   wire.Frame
+	handler TypedHandler
+	ser     *OpSerializer
+}
+
 // ConnectionState is the connection lifecycle state.
 type ConnectionState int32
 
@@ -91,7 +105,7 @@ const (
 //     preserving the ordering between rpc_id allocation and serialized writes.
 //
 //   - Protocol state (mu): mu protects mutable connection state shared across goroutines:
-//     state, nextRPCID, and pending.
+//     state, nextRPCID, pending, and handler admission.
 //
 // Lock rules:
 //
@@ -124,6 +138,9 @@ type BaseConn struct {
 	pending   map[uint64]*pendingRPC
 	nextRPCID uint64
 
+	handlerSlots chan struct{} // nil for unlimited dispatch
+	handlerQueue chan queuedRequest
+
 	// Owned by readerLoop. Zero value is the "no request seen yet" sentinel:
 	// rpc_id=0 is reserved for non-RPC (fire-and-forget) commands (see
 	// SendCommand), so every valid inbound RPC request has rpc_id >= 1 and
@@ -136,7 +153,6 @@ type BaseConn struct {
 	// -- Synchronization primitives --
 	shutdownOnce sync.Once
 	handlers     sync.WaitGroup
-	handlerSlots chan struct{} // nil for unlimited dispatch
 	// activeChan signals that startup has completed. The connection may be ACTIVE
 	// or already closed; callers must check IsActive().
 	activeChan chan struct{}
@@ -190,8 +206,9 @@ func NewBaseConn(cfg Config) *BaseConn {
 		state:               ConnectionStateConnecting,
 		log:                 logger,
 	}
-	if cfg.MaxConcurrentHandlers > 0 {
-		rc.handlerSlots = make(chan struct{}, cfg.MaxConcurrentHandlers)
+	if cfg.LimitHandlers {
+		rc.handlerSlots = make(chan struct{}, maxConcurrentHandlers)
+		rc.handlerQueue = make(chan queuedRequest, maxQueuedHandlers)
 	}
 	return rc
 }
@@ -213,13 +230,13 @@ func (c *BaseConn) Start() {
 	go c.readerLoop()
 }
 
-// Close closes the connection and wakes all pending RPCs.
-// It does not cancel or wait for handler goroutines.
+// Close closes the connection, wakes pending RPCs, and discards queued requests.
+// It does not cancel or wait for running handlers.
 func (c *BaseConn) Close() {
 	c.shutdown(nil)
 }
 
-// WaitHandlers waits for closure and all admitted request handlers to return.
+// WaitHandlers waits for closure and all dispatched request handlers to return.
 // Close remains non-blocking with respect to handlers, so handlers may call it.
 // WaitHandlers must be called by the owner, never from a handler on this connection.
 func (c *BaseConn) WaitHandlers() {
@@ -563,8 +580,13 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 		select {
 		case c.handlerSlots <- struct{}{}:
 		default:
+			if len(c.handlerQueue) < maxQueuedHandlers {
+				c.handlerQueue <- queuedRequest{frame, handler, ser}
+				c.mu.Unlock()
+				return
+			}
 			c.mu.Unlock()
-			c.shutdown(fmt.Errorf("concurrent handler limit reached (%d)", cap(c.handlerSlots)))
+			c.shutdown(fmt.Errorf("inbound handler capacity reached (%d running, %d queued)", maxConcurrentHandlers, maxQueuedHandlers))
 			return
 		}
 	}
@@ -575,12 +597,26 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 	go c.dispatch(frame, handler, ser)
 }
 
+func (c *BaseConn) releaseHandlerSlot() {
+	c.mu.Lock()
+	select {
+	case req := <-c.handlerQueue:
+		// Transfer the slot before the reader can admit a newer request.
+		c.handlers.Add(1)
+		c.mu.Unlock()
+		go c.dispatch(req.frame, req.handler, req.ser)
+	default:
+		<-c.handlerSlots
+		c.mu.Unlock()
+	}
+}
+
 // -- dispatch (handler execution + response write) ----------------------------
 
 func (c *BaseConn) dispatch(frame wire.Frame, handler TypedHandler, ser *OpSerializer) {
 	defer c.handlers.Done()
 	if c.handlerSlots != nil {
-		defer func() { <-c.handlerSlots }()
+		defer c.releaseHandlerSlot()
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -640,6 +676,7 @@ func (c *BaseConn) shutdown(cause error) {
 		}
 
 		c.state = ConnectionStateClosed
+		c.handlerQueue = nil
 		close(c.closedChan)
 
 		clear(c.pending)

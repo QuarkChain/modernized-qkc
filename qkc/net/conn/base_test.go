@@ -447,7 +447,6 @@ func TestConfig_ValidationPanics(t *testing.T) {
 		want string
 	}{
 		{"nil transport", Config{}, "Transport"},
-		{"negative handler limit", Config{Transport: newFakeFrameTransport(), MaxConcurrentHandlers: -1}, "MaxConcurrentHandlers"},
 		{"nil serializer", Config{Transport: newFakeFrameTransport(), Serializers: map[byte]*OpSerializer{0x01: nil}}, "serializer"},
 		{"nil handler", Config{Transport: newFakeFrameTransport(), Handlers: map[byte]TypedHandler{0x01: nil}}, "handler"},
 		{"handler without serializer", Config{Transport: newFakeFrameTransport(), Handlers: map[byte]TypedHandler{0x01: pongHandler()}}, "serializer for handler opcode"},
@@ -1624,9 +1623,9 @@ func TestBaseConnHandlerLimitIncludesResponseWrite(t *testing.T) {
 	const op = byte(wire.ClusterOpPing)
 	var calls atomic.Int32
 	c := NewBaseConn(Config{
-		Transport:             tr,
-		Serializers:           pingSerializers,
-		MaxConcurrentHandlers: 1,
+		Transport:     tr,
+		Serializers:   pingSerializers,
+		LimitHandlers: true,
 		Handlers: map[byte]TypedHandler{op: func(wire.SSZMessage) (wire.SSZMessage, error) {
 			calls.Add(1)
 			return &wire.PongResponse{}, nil
@@ -1636,27 +1635,35 @@ func TestBaseConnHandlerLimitIncludesResponseWrite(t *testing.T) {
 	t.Cleanup(c.Close)
 
 	payload := validPingPayload(t)
-	feedFrame(t, tr.fakeFrameTransport, &wire.ClusterFrame{Opcode: op, RPCID: 1, Payload: payload})
+	c.handleFrame(&wire.ClusterFrame{Opcode: op, RPCID: 1, Payload: payload})
 	receive(t, tr.writeStarted, "first response write")
-	feedFrame(t, tr.fakeFrameTransport, &wire.ClusterFrame{Opcode: op, RPCID: 2, Payload: payload})
-	awaitClosed(t, c, "request received while the response write occupied the only handler slot")
+	for id := uint64(2); id <= maxConcurrentHandlers+maxQueuedHandlers; id++ {
+		c.handleFrame(&wire.ClusterFrame{Opcode: op, RPCID: id, Payload: payload})
+		if c.IsClosed() {
+			t.Fatalf("connection closed before the queue filled, at request %d", id)
+		}
+	}
+	c.handleFrame(&wire.ClusterFrame{Opcode: op, RPCID: maxConcurrentHandlers + maxQueuedHandlers + 1, Payload: payload})
+	awaitClosed(t, c, "handler queue overflow during a blocked response write")
 	c.WaitHandlers()
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("handle calls = %d, want 1", got)
+	if got := calls.Load(); got != maxConcurrentHandlers {
+		t.Fatalf("handle calls = %d, want %d", got, maxConcurrentHandlers)
 	}
 }
 
-func TestBaseConnHandlerLimitKeepsRoutingActiveAndReleasesSlot(t *testing.T) {
+func TestBaseConnHandlerQueueKeepsRoutingActive(t *testing.T) {
 	tr := newFakeFrameTransport()
 	const requestOp, responseOp = byte(wire.ClusterOpPing), byte(wire.ClusterOpPong)
-	entered := make(chan struct{}, 2)
+	const lastRequestID = maxConcurrentHandlers + maxQueuedHandlers
+	payload := validPingPayload(t)
+	entered := make(chan struct{}, lastRequestID)
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	forwarded := make(chan wire.Frame, 1)
 	c := NewBaseConn(Config{
-		Transport:             tr,
-		Serializers:           pingSerializers,
-		MaxConcurrentHandlers: 1,
+		Transport:     tr,
+		Serializers:   pingSerializers,
+		LimitHandlers: true,
 		Handlers: map[byte]TypedHandler{requestOp: func(wire.SSZMessage) (wire.SSZMessage, error) {
 			entered <- struct{}{}
 			<-release
@@ -1674,9 +1681,13 @@ func TestBaseConnHandlerLimitKeepsRoutingActiveAndReleasesSlot(t *testing.T) {
 	t.Cleanup(c.Close)
 	t.Cleanup(unblock)
 
-	payload := validPingPayload(t)
-	feedFrame(t, tr, &wire.ClusterFrame{Opcode: requestOp, RPCID: 1, Payload: payload})
-	receive(t, entered, "first inbound handler")
+	for id := uint64(1); id <= maxConcurrentHandlers; id++ {
+		feedFrame(t, tr, &wire.ClusterFrame{Opcode: requestOp, RPCID: id, Payload: payload})
+		receive(t, entered, "inbound handler")
+	}
+	for id := uint64(maxConcurrentHandlers + 1); id <= lastRequestID; id++ {
+		feedFrame(t, tr, &wire.ClusterFrame{Opcode: requestOp, RPCID: id, Payload: payload})
+	}
 
 	result := make(chan error, 1)
 	go func() {
@@ -1684,7 +1695,7 @@ func TestBaseConnHandlerLimitKeepsRoutingActiveAndReleasesSlot(t *testing.T) {
 		result <- err
 	}()
 	outbound := receive(t, tr.writes, "outbound RPC")
-	routedFrame := &wire.ClusterFrame{ClusterPeerID: 1, Opcode: requestOp, RPCID: 2}
+	routedFrame := &wire.ClusterFrame{ClusterPeerID: 1, Opcode: requestOp, RPCID: lastRequestID + 1}
 	feedFrame(t, tr, routedFrame)
 	if got := receive(t, forwarded, "forwarded frame at capacity"); got != routedFrame {
 		t.Fatalf("forwarded frame = %v, want %v", got, routedFrame)
@@ -1693,13 +1704,20 @@ func TestBaseConnHandlerLimitKeepsRoutingActiveAndReleasesSlot(t *testing.T) {
 	if err := receive(t, result, "outbound RPC response at capacity"); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case <-entered:
+		t.Fatal("queued handler started while all slots were occupied")
+	default:
+	}
 
 	unblock()
-	receive(t, tr.writes, "first inbound RPC response")
-	c.handlers.Wait()
-	feedFrame(t, tr, &wire.ClusterFrame{Opcode: requestOp, RPCID: 2, Payload: payload})
-	if got := receive(t, tr.writes, "response after reusing the slot"); got.Opcode != responseOp || got.RPCID != 2 {
-		t.Fatalf("unexpected response: opcode %#x, rpc ID %d", got.Opcode, got.RPCID)
+	seen := make(map[uint64]bool, lastRequestID)
+	for range lastRequestID {
+		response := receive(t, tr.writes, "inbound RPC response")
+		if response.Opcode != responseOp || response.RPCID == 0 || response.RPCID > lastRequestID || seen[response.RPCID] {
+			t.Fatalf("unexpected response: opcode %#x, rpc ID %d", response.Opcode, response.RPCID)
+		}
+		seen[response.RPCID] = true
 	}
 }
 

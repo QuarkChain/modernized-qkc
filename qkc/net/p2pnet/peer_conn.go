@@ -15,11 +15,6 @@ import (
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
-// maxPeerHandlers caps in-flight root-chain requests and notifications per
-// external peer, including decoding and response writes. The initial limit
-// matches Besu 26.8.0's per-peer limit for serving snap requests.
-const maxPeerHandlers = 8
-
 // PeerRequestHandler serves root-chain traffic received from peers. Calls may
 // run concurrently. Errors close the peer connection. peerID is the locally
 // assigned cluster peer ID; all payloads are decoded before calling the handler.
@@ -101,10 +96,10 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 		}
 	}
 	peer.BaseConn = conn.NewBaseConn(conn.Config{
-		Transport:             transport,
-		Serializers:           serializers,
-		NonRPCOps:             nonRPCOps,
-		MaxConcurrentHandlers: maxPeerHandlers,
+		Transport:     transport,
+		Serializers:   serializers,
+		NonRPCOps:     nonRPCOps,
+		LimitHandlers: true,
 		Handlers: map[byte]conn.TypedHandler{
 			byte(wire.CommandOpNewTip):                peer.handleNewTip,
 			byte(wire.CommandOpGetRootHeadersRequest): peer.handleGetRootHeaders,
