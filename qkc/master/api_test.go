@@ -26,7 +26,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/consensus"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/qkc/config"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
@@ -128,45 +127,6 @@ func nextAPITestBlock(t *testing.T, b *Backend, cfg *config.RootConfig) *qkctype
 	return block
 }
 
-// TestAPIBackendImports checks readiness, consensus error propagation and that
-// mined imports advance the root chain.
-func TestAPIBackendImports(t *testing.T) {
-	stack := newTestNode(t, "pebble")
-	cfg, _ := newTestConfig(t, new(testShard))
-	genesis := seedRoot(t, stack, cfg)
-	b := newTestBackend(t, stack, cfg)
-	api := b.APIBackend
-	if err := api.InsertMinedBlock(genesis); err == nil {
-		t.Fatal("mined import accepted before initialization")
-	}
-	if err := api.SetHead(0); !errors.Is(err, root.ErrNotImplemented) {
-		t.Fatalf("SetHead: %v", err)
-	}
-	if err := stack.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waitBackendReady(t, b)
-	block := nextAPITestBlock(t, b, cfg)
-	header := block.Header()
-	header.ParentHash = common.Hash{0xff}
-	if err := api.InsertMinedBlock(block.WithSeal(header)); !errors.Is(err, consensus.ErrUnknownAncestor) {
-		t.Fatalf("consensus error was not propagated: %v", err)
-	}
-	if err := api.InsertMinedBlock(block); err != nil {
-		t.Fatal(err)
-	}
-	got, err := api.BlockByNumber(t.Context(), rpc.LatestBlockNumber)
-	if err != nil || got == nil || got.Hash() != block.Hash() {
-		t.Fatalf("latest did not advance after import: %v", err)
-	}
-	if err := stack.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := api.InsertMinedBlock(block); !errors.Is(err, context.Canceled) {
-		t.Fatalf("import after shutdown: %v", err)
-	}
-}
-
 // TestMasterRPCQueries checks real node registration, initialization-time reads,
 // hex JSON encoding, null results and exclusion of internal mutation methods.
 func TestMasterRPCQueries(t *testing.T) {
@@ -199,10 +159,10 @@ func TestMasterRPCQueries(t *testing.T) {
 		arg    interface{}
 		block  bool
 	}{
-		{"master_getHeaderByNumber", "latest", false},
-		{"master_getHeaderByHash", genesis.Hash(), false},
-		{"master_getBlockByNumber", "earliest", true},
-		{"master_getBlockByHash", genesis.Hash(), true},
+		{"root_getHeaderByNumber", "latest", false},
+		{"root_getHeaderByHash", genesis.Hash(), false},
+		{"root_getBlockByNumber", "earliest", true},
+		{"root_getBlockByHash", genesis.Hash(), true},
 	} {
 		var got map[string]interface{}
 		if err := client.CallContext(testContext(t), &got, query.method, query.arg); err != nil {
@@ -239,21 +199,21 @@ func TestMasterRPCQueries(t *testing.T) {
 		method string
 		arg    interface{}
 	}{
-		{"master_getHeaderByNumber", "0x1"},
-		{"master_getBlockByNumber", "0x1"},
-		{"master_getHeaderByHash", common.Hash{0xff}},
-		{"master_getBlockByHash", common.Hash{0xff}},
+		{"root_getHeaderByNumber", "0x1"},
+		{"root_getBlockByNumber", "0x1"},
+		{"root_getHeaderByHash", common.Hash{0xff}},
+		{"root_getBlockByHash", common.Hash{0xff}},
 	} {
 		if err := client.CallContext(testContext(t), &result, query.method, query.arg); err != nil || result != nil {
 			t.Fatalf("missing RPC data: %v, %v", result, err)
 		}
 	}
 	for _, selector := range []string{"pending", "safe", "finalized", "0x100000000"} {
-		if err := client.CallContext(testContext(t), &result, "master_getBlockByNumber", selector); err == nil {
+		if err := client.CallContext(testContext(t), &result, "root_getBlockByNumber", selector); err == nil {
 			t.Fatalf("unsupported selector accepted: %s", selector)
 		}
 	}
-	for _, method := range []string{"master_insertMinedBlock", "master_setHead"} {
+	for _, method := range []string{"root_insertMinedBlock", "root_setHead"} {
 		err := client.CallContext(testContext(t), &result, method)
 		var rpcErr rpc.Error
 		if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != -32601 {
@@ -263,11 +223,11 @@ func TestMasterRPCQueries(t *testing.T) {
 	once.Do(func() { close(release) })
 	waitBackendReady(t, b)
 	block := nextAPITestBlock(t, b, cfg)
-	if err := b.APIBackend.InsertMinedBlock(block); err != nil {
+	if err := b.RootChain().InsertBlock(block); err != nil {
 		t.Fatal(err)
 	}
 	var got map[string]interface{}
-	if err := client.CallContext(testContext(t), &got, "master_getBlockByNumber", "latest"); err != nil {
+	if err := client.CallContext(testContext(t), &got, "root_getBlockByNumber", "latest"); err != nil {
 		t.Fatal(err)
 	}
 	if got["hash"] != block.Hash().Hex() || got["number"] != "0x1" || len(got["shardBlockHeaders"].([]interface{})) != 0 {

@@ -18,7 +18,6 @@ package master
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 
@@ -27,13 +26,12 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
-// APIBackend adapts Backend's RootChain for API and internal master components.
-// It returns root types and checks query cancellation and import readiness;
-// RootChain owns validation, storage and shard delivery. API handles RPC JSON.
+// APIBackend adapts Backend's RootChain for read-only API queries.
+// It returns root types and checks query cancellation. API handles RPC JSON.
 // APIBackend itself is not registered as an RPC service.
 // Returned blocks and the latest header are shared and must not be modified.
 type APIBackend struct {
-	master *Backend
+	backend *Backend
 }
 
 // HeaderByNumber resolves latest, earliest or a canonical uint32 height, even
@@ -45,14 +43,14 @@ func (b *APIBackend) HeaderByNumber(ctx context.Context, number rpc.BlockNumber)
 	}
 	switch number {
 	case rpc.LatestBlockNumber:
-		return b.master.chain.RootTip(), nil
+		return b.backend.chain.RootTip(), nil
 	case rpc.EarliestBlockNumber:
-		return b.master.chain.GetRootHeaderByNumber(0)
+		return b.backend.chain.GetRootHeaderByNumber(0)
 	default:
 		if number < 0 || uint64(number) > math.MaxUint32 {
 			return nil, fmt.Errorf("unsupported root block number: %s", number)
 		}
-		return b.master.chain.GetRootHeaderByNumber(uint32(number))
+		return b.backend.chain.GetRootHeaderByNumber(uint32(number))
 	}
 }
 
@@ -61,7 +59,7 @@ func (b *APIBackend) HeaderByHash(ctx context.Context, hash common.Hash) (*types
 	if err := b.checkContext(ctx); err != nil {
 		return nil, err
 	}
-	return b.master.chain.GetRootHeader(hash)
+	return b.backend.chain.GetRootHeader(hash)
 }
 
 // BlockByNumber resolves latest, earliest or a canonical uint32 height, returning
@@ -72,15 +70,15 @@ func (b *APIBackend) BlockByNumber(ctx context.Context, number rpc.BlockNumber) 
 	}
 	switch number {
 	case rpc.LatestBlockNumber:
-		header := b.master.chain.RootTip()
-		return b.master.chain.GetRootBlock(header.Hash())
+		header := b.backend.chain.RootTip()
+		return b.backend.chain.GetRootBlock(header.Hash())
 	case rpc.EarliestBlockNumber:
-		return b.master.chain.GetRootBlockByNumber(0)
+		return b.backend.chain.GetRootBlockByNumber(0)
 	default:
 		if number < 0 || uint64(number) > math.MaxUint32 {
 			return nil, fmt.Errorf("unsupported root block number: %s", number)
 		}
-		return b.master.chain.GetRootBlockByNumber(uint32(number))
+		return b.backend.chain.GetRootBlockByNumber(uint32(number))
 	}
 }
 
@@ -90,7 +88,7 @@ func (b *APIBackend) BlockByHash(ctx context.Context, hash common.Hash) (*types.
 	if err := b.checkContext(ctx); err != nil {
 		return nil, err
 	}
-	return b.master.chain.GetRootBlock(hash)
+	return b.backend.chain.GetRootBlock(hash)
 }
 
 // checkContext rejects queries canceled by the caller or backend shutdown.
@@ -98,24 +96,5 @@ func (b *APIBackend) checkContext(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return b.master.ctx.Err()
-}
-
-// InsertMinedBlock requires readiness, then delegates validation, persistence
-// and shard delivery to RootChain.
-// Imports use the backend context: shutdown cancels delivery, while a caller
-// disappearing must not interrupt a block already committed locally.
-func (b *APIBackend) InsertMinedBlock(block *types.RootBlock) error {
-	if err := b.master.ctx.Err(); err != nil {
-		return err
-	}
-	if !b.master.Ready() {
-		return errors.New("master backend is not ready")
-	}
-	return b.master.chain.InsertBlock(block)
-}
-
-// SetHead preserves RootChain's unsupported rewind contract.
-func (b *APIBackend) SetHead(number uint32) error {
-	return b.master.chain.SetHead(number)
+	return b.backend.ctx.Err()
 }

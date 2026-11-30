@@ -126,7 +126,7 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
-	b.APIBackend = &APIBackend{master: b}
+	b.APIBackend = &APIBackend{backend: b}
 	stack.RegisterAPIs(b.APIs())
 	stack.RegisterProtocols(b.Protocols())
 	stack.RegisterLifecycle(b)
@@ -223,9 +223,8 @@ func (b *Backend) requestShutdown() {
 func (b *Backend) RootChain() *root.RootChain  { return b.chain }
 func (b *Backend) Engine() poswroot.RootEngine { return b.engine }
 
-// APIs exposes the read-only master RPC service for node to register and host.
-// APIBackend's internal import and rewind methods are not registered.
+// APIs exposes the read-only root RPC service for node to register and host.
 func (b *Backend) APIs() []rpc.API {
-	return []rpc.API{{Namespace: "master", Service: &API{backend: b.APIBackend}}}
+	return []rpc.API{{Namespace: "root", Service: &API{backend: b.APIBackend}}}
 }
 func (b *Backend) Protocols() []p2p.Protocol { return nil }

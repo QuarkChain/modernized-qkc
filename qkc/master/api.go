@@ -25,11 +25,10 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
-// API is the public JSON-RPC adapter registered with node under "master".
+// API is the public JSON-RPC adapter registered with node under "root".
 // It serves the same role as geth's internal/ethapi RPC services.
 // It delegates root queries to APIBackend and converts results to RPC JSON;
-// missing records become JSON null. Import and rewind methods on APIBackend
-// are not exposed by this service yet.
+// missing records become JSON null.
 type API struct {
 	backend *APIBackend
 }
@@ -72,6 +71,9 @@ func (api *API) GetBlockByHash(ctx context.Context, hash common.Hash) (map[strin
 
 // rpcMarshalRootHeader keeps RootBlockHeader's JSON field names and uses geth's
 // hex encoders for quantities and byte strings, without Python legacy aliases.
+// Root header JSON is currently used only for API responses. Storage and cluster
+// messages use SSZ, so conversion stays here instead of adding JSON methods to
+// RootBlockHeader.
 func rpcMarshalRootHeader(header *types.RootBlockHeader) map[string]interface{} {
 	return map[string]interface{}{
 		"version":          hexutil.Uint64(header.Version),
