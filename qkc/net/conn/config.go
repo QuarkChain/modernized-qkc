@@ -42,11 +42,9 @@ type Config struct {
 	// Must be safe for concurrent use: handlers may be called from multiple
 	// dispatch goroutines, in a different order from frame arrival. Business
 	// operations that require ordering must serialize their own execution.
+	// The external peer ingress layer must bound admitted work; dispatch itself
+	// does not impose a concurrency limit.
 	Handlers map[byte]TypedHandler
-
-	// LimitHandlers enables bounded dispatch and queueing for inbound requests
-	// and commands. A full queue closes the connection on the next request.
-	LimitHandlers bool
 
 	// NonRPCOps marks fire-and-forget opcodes that must use rpc_id=0.
 	// Each opcode must have a request serializer in Serializers.

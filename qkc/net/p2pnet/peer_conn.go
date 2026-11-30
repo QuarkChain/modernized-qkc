@@ -95,11 +95,12 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 			forwardOpcodes[serializer.ResponseOpCode] = struct{}{}
 		}
 	}
+	// TODO: Bound inbound root-chain work from external peers without blocking
+	// RPC response matching or shard forwarding.
 	peer.BaseConn = conn.NewBaseConn(conn.Config{
-		Transport:     transport,
-		Serializers:   serializers,
-		NonRPCOps:     nonRPCOps,
-		LimitHandlers: true,
+		Transport:   transport,
+		Serializers: serializers,
+		NonRPCOps:   nonRPCOps,
 		Handlers: map[byte]conn.TypedHandler{
 			byte(wire.CommandOpNewTip):                peer.handleNewTip,
 			byte(wire.CommandOpGetRootHeadersRequest): peer.handleGetRootHeaders,

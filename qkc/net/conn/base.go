@@ -31,14 +31,6 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 )
 
-const (
-	// Cap per-peer handler work, including response writes.
-	maxConcurrentHandlers = 8
-	// Allow two batches to wait. At wire.MaxP2PFrameSize, a full queue can retain
-	// about 220 MiB of raw frames per peer, so deeper queues are costly across peers.
-	maxQueuedHandlers = 16
-)
-
 // TypedHandler processes a deserialized request and returns a deserialized
 // response. The framework handles payload serialization/deserialization.
 // RPC handlers must return a non-nil response. Business rejections belong in
@@ -78,12 +70,6 @@ type pendingRPC struct {
 	expectedOp byte
 }
 
-type queuedRequest struct {
-	frame   wire.Frame
-	handler TypedHandler
-	ser     *OpSerializer
-}
-
 // ConnectionState is the connection lifecycle state.
 type ConnectionState int32
 
@@ -105,7 +91,7 @@ const (
 //     preserving the ordering between rpc_id allocation and serialized writes.
 //
 //   - Protocol state (mu): mu protects mutable connection state shared across goroutines:
-//     state, nextRPCID, pending, and handler admission.
+//     state, nextRPCID, and pending.
 //
 // Lock rules:
 //
@@ -137,9 +123,6 @@ type BaseConn struct {
 	state     ConnectionState
 	pending   map[uint64]*pendingRPC
 	nextRPCID uint64
-
-	handlerSlots chan struct{} // nil for unlimited dispatch
-	handlerQueue chan queuedRequest
 
 	// Owned by readerLoop. Zero value is the "no request seen yet" sentinel:
 	// rpc_id=0 is reserved for non-RPC (fire-and-forget) commands (see
@@ -206,10 +189,6 @@ func NewBaseConn(cfg Config) *BaseConn {
 		state:               ConnectionStateConnecting,
 		log:                 logger,
 	}
-	if cfg.LimitHandlers {
-		rc.handlerSlots = make(chan struct{}, maxConcurrentHandlers)
-		rc.handlerQueue = make(chan queuedRequest, maxQueuedHandlers)
-	}
 	return rc
 }
 
@@ -230,13 +209,13 @@ func (c *BaseConn) Start() {
 	go c.readerLoop()
 }
 
-// Close closes the connection, wakes pending RPCs, and discards queued requests.
-// It does not cancel or wait for running handlers.
+// Close closes the connection and wakes all pending RPCs.
+// It does not cancel or wait for handler goroutines.
 func (c *BaseConn) Close() {
 	c.shutdown(nil)
 }
 
-// WaitHandlers waits for closure and all dispatched request handlers to return.
+// WaitHandlers waits for closure and all admitted request handlers to return.
 // Close remains non-blocking with respect to handlers, so handlers may call it.
 // WaitHandlers must be called by the owner, never from a handler on this connection.
 func (c *BaseConn) WaitHandlers() {
@@ -576,48 +555,17 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 		c.mu.Unlock()
 		return
 	}
-	if c.handlerSlots != nil {
-		select {
-		case c.handlerSlots <- struct{}{}:
-		default:
-			if len(c.handlerQueue) < maxQueuedHandlers {
-				c.handlerQueue <- queuedRequest{frame, handler, ser}
-				c.mu.Unlock()
-				return
-			}
-			c.mu.Unlock()
-			c.shutdown(fmt.Errorf("inbound handler capacity reached (%d running, %d queued)", maxConcurrentHandlers, maxQueuedHandlers))
-			return
-		}
-	}
-
 	c.handlers.Add(1)
 	c.mu.Unlock()
 
+	// TODO: Bound concurrent handler dispatches to prevent unbounded goroutines.
 	go c.dispatch(frame, handler, ser)
-}
-
-func (c *BaseConn) releaseHandlerSlot() {
-	c.mu.Lock()
-	select {
-	case req := <-c.handlerQueue:
-		// Transfer the slot before the reader can admit a newer request.
-		c.handlers.Add(1)
-		c.mu.Unlock()
-		go c.dispatch(req.frame, req.handler, req.ser)
-	default:
-		<-c.handlerSlots
-		c.mu.Unlock()
-	}
 }
 
 // -- dispatch (handler execution + response write) ----------------------------
 
 func (c *BaseConn) dispatch(frame wire.Frame, handler TypedHandler, ser *OpSerializer) {
 	defer c.handlers.Done()
-	if c.handlerSlots != nil {
-		defer c.releaseHandlerSlot()
-	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			c.shutdown(fmt.Errorf("handler panic (opcode=0x%x): %v", frame.GetOpcode(), recovered))
@@ -676,7 +624,6 @@ func (c *BaseConn) shutdown(cause error) {
 		}
 
 		c.state = ConnectionStateClosed
-		c.handlerQueue = nil
 		close(c.closedChan)
 
 		clear(c.pending)
