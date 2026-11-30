@@ -291,8 +291,11 @@ func TestBuildShardBlockInputs(t *testing.T) {
 		t.Fatalf("cancellation: %v", err)
 	}
 	withoutBuilder := NewShardChain(env.db, env.chain, nil)
-	if _, err := withoutBuilder.BuildBlock(context.Background(), args); err == nil {
-		t.Fatal("accepted missing builder")
+	if _, err := withoutBuilder.BuildBlock(ctx, args); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled import-only shard: %v", err)
+	}
+	if _, err := withoutBuilder.BuildBlock(context.Background(), args); err == nil || err.Error() != "block builder not configured" {
+		t.Fatalf("import-only shard without builder: %v", err)
 	}
 	withoutPool := miner.New(miningBackend{chain: env.chain}, miner.DefaultConfig, env.engine)
 	withoutPoolChain := NewShardChain(env.db, env.chain, withoutPool)

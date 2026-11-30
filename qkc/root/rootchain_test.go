@@ -1106,3 +1106,90 @@ func TestRootCommittingRecoveryResults(t *testing.T) {
 		})
 	}
 }
+
+func TestRootInitializationRPCDeadlines(t *testing.T) {
+	for _, stage := range []string{"checkpoint", "replay"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newRootEnv(t)
+				pending := f.block(f.genesis, 2)
+				f.store(pending, false)
+				if err := qkcrawdb.WriteRootCommittingHash(f.db, pending.Hash()); err != nil {
+					t.Fatal(err)
+				}
+				var rpcCtx context.Context
+				blockedRPC := func(ctx context.Context, _ *types.RootBlock) error {
+					rpcCtx = ctx
+					deadline, ok := ctx.Deadline()
+					if !ok || deadline.Sub(time.Now()) != rpcTimeout {
+						t.Fatal("startup RPC must have its own deadline")
+					}
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				if stage == "checkpoint" {
+					f.client.onPing = blockedRPC
+				} else {
+					f.client.onPing = func(ctx context.Context, _ *types.RootBlock) error {
+						rpcCtx = ctx
+						time.Sleep(rpcTimeout / 2)
+						return nil
+					}
+					f.client.onBroadcast = func(ctx context.Context, block *types.RootBlock) error {
+						if !errors.Is(rpcCtx.Err(), context.Canceled) {
+							t.Fatal("checkpoint context not released before replay")
+						}
+						return blockedRPC(ctx, block)
+					}
+				}
+				if err := f.chain.Init(); !errors.Is(err, context.DeadlineExceeded) || f.chain.Ready() {
+					t.Fatalf("startup timeout: ready %t, error %v", f.chain.Ready(), err)
+				}
+				if f.backendCtx.Err() != nil || !errors.Is(rpcCtx.Err(), context.DeadlineExceeded) {
+					t.Fatal("RPC timeout canceled the backend or lost its cause")
+				}
+				if hash, err := qkcrawdb.ReadRootCommittingHash(f.db); err != nil || hash != pending.Hash() {
+					t.Fatalf("timeout changed the pending marker: %s, %v", hash, err)
+				}
+				if f.chain.RootTip().Hash() != f.genesis.Hash() {
+					t.Fatal("timeout changed the persisted tip")
+				}
+			})
+		})
+	}
+}
+
+func TestRootShardReportSource(t *testing.T) {
+	f := newRootEnv(t)
+	if err := f.chain.Init(); err != nil {
+		t.Fatal(err)
+	}
+	header := coretypes.CopyHeader(f.genesis.ShardBlockHeaders()[0])
+	extra, err := header.QKCExtra()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := extra.ChainID
+	// A valid report establishes the amount that rejected reports must preserve.
+	if err := f.chain.AddShardBlockHeader(id, header, uint256.NewInt(42)); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []*big.Int{nil, big.NewInt(10002)} {
+		if err := f.chain.AddShardBlockHeader(source, header, uint256.NewInt(99)); err == nil {
+			t.Fatalf("accepted reporting shard %v for header from %v", source, id)
+		}
+	}
+	if amount, err := f.chain.GetShardBlockCoinbaseAmount(header.Hash()); err != nil || amount == nil || amount.Uint64() != 42 {
+		t.Fatalf("rejected report overwrote stored amount: %v, %v", amount, err)
+	}
+	header.Extra = []byte{1}
+	if err := f.chain.AddShardBlockHeader(id, header, uint256.NewInt(99)); err == nil {
+		t.Fatal("accepted malformed QKC extra")
+	}
+	if amount, err := f.chain.GetShardBlockCoinbaseAmount(header.Hash()); err != nil || amount != nil {
+		t.Fatalf("malformed report persisted: %v, %v", amount, err)
+	}
+	if err := f.chain.AddShardBlockHeader(id, nil, uint256.NewInt(99)); err == nil {
+		t.Fatal("accepted missing header")
+	}
+}
