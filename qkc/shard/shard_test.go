@@ -131,6 +131,15 @@ func TestBackendLifecycle(t *testing.T) {
 			if _, err := s.GetUnconfirmedHeaderList(); !errors.Is(err, ErrRootChainUninitialized) {
 				t.Fatalf("uninitialized headers: %v", err)
 			}
+			// Cancellation takes precedence even before Init on import-only shards.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if block, diff, err := s.CreateBlockToMine(ctx, common.Address{}); block != nil || diff != nil || !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled mining before Init: block %v, difficulty %v, error %v", block, diff, err)
+			}
+			if block, diff, err := s.CreateBlockToMine(t.Context(), common.Address{}); block != nil || diff != nil || err == nil || err.Error() != "block builder not configured" {
+				t.Fatalf("mining without builder: block %v, difficulty %v, error %v", block, diff, err)
+			}
 			root := qkctypes.NewRootBlock(&qkctypes.RootBlockHeader{
 				Difficulty: *uint256.NewInt(1), TotalDifficulty: *uint256.NewInt(1),
 			}, qkctypes.ShardBlockHeaders{s.CurrentBlock()}, nil)
