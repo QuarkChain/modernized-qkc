@@ -52,6 +52,10 @@ type Backend struct {
 
 	initTasks    sync.WaitGroup
 	shutdownOnce sync.Once
+	// Start or initialize writes initErr once, before closing initDone.
+	// Waiters read it only after receiving the completion notification.
+	initDone chan struct{}
+	initErr  error
 }
 
 var (
@@ -71,7 +75,7 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 		return nil, errors.New("master requires a writable root database")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	b := &Backend{stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger}
+	b := &Backend{stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger, initDone: make(chan struct{})}
 	defer func() {
 		if err != nil {
 			// No lifecycle or background tasks have been registered yet.
@@ -88,8 +92,7 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	if dbOptions.MetricsNamespace == "" {
 		dbOptions.MetricsNamespace = "qkc/db/master/"
 	}
-	// Node resolves DataDir to an absolute path. Store the root DB directly there.
-	b.db, err = stack.OpenDatabaseWithOptions(stack.Config().DataDir, dbOptions)
+	b.db, err = stack.OpenDatabaseWithOptions("rootchaindata", dbOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +138,8 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 // can wait on it; the backend needs no separate lifecycle lock or state machine.
 func (b *Backend) Start() error {
 	if err := b.cluster.Start(b.chain); err != nil {
+		b.initErr = err
+		close(b.initDone)
 		return err
 	}
 	b.initTasks.Add(1)
@@ -147,7 +152,6 @@ func (b *Backend) initialize() {
 	var err error
 	select {
 	case <-b.ctx.Done():
-		return
 	case <-b.cluster.WaitForInitialization():
 		if !b.cluster.IsActive() {
 			err = errors.New("master cluster initialization failed")
@@ -155,6 +159,10 @@ func (b *Backend) initialize() {
 			err = b.chain.Init()
 		}
 	}
+	// Publish the result before shutdown cancels the backend context, so waiters
+	// retain the actual startup failure instead of seeing only cancellation.
+	b.initErr = err
+	close(b.initDone)
 	if err != nil && b.ctx.Err() == nil {
 		b.logger.Error("Master initialization failed", "err", err)
 		b.requestShutdown()
@@ -163,6 +171,24 @@ func (b *Backend) initialize() {
 
 // Ready includes shutdown cancellation as well as shard checkpoint initialization.
 func (b *Backend) Ready() bool { return b.chain.Ready() }
+
+// WaitReady waits for asynchronous startup after node.Start and returns its
+// retained error, if any. Canceling ctx stops only this wait. A backend stopped
+// after successful initialization returns its lifetime cancellation error.
+func (b *Backend) WaitReady(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-b.initDone:
+		if b.initErr != nil {
+			return b.initErr
+		}
+		return b.ctx.Err()
+	}
+}
 
 // Stop closes admission before canceling work. Service.Stop releases network
 // waits and drains report handlers before chain/engine/database resources close.

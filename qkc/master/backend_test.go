@@ -124,7 +124,7 @@ func testDatabaseOptions() node.DatabaseOptions {
 // Seed through the production genesis setup to exercise recovery separately.
 func seedRoot(t *testing.T, stack *node.Node, cfg *config.RootConfig) *qkctypes.RootBlock {
 	t.Helper()
-	db, err := stack.OpenDatabaseWithOptions(stack.Config().DataDir, testDatabaseOptions())
+	db, err := stack.OpenDatabaseWithOptions("rootchaindata", testDatabaseOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,17 +159,11 @@ func testContext(t *testing.T) context.Context {
 
 func waitBackendReady(t *testing.T, b *Backend) {
 	t.Helper()
-	ctx := testContext(t)
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for !b.Ready() {
-		select {
-		case <-ctx.Done():
-			t.Fatal("backend did not become ready")
-		case <-b.ctx.Done():
-			t.Fatal("backend stopped before becoming ready")
-		case <-ticker.C:
-		}
+	if err := b.WaitReady(testContext(t)); err != nil {
+		t.Fatalf("backend initialization: %v", err)
+	}
+	if !b.Ready() {
+		t.Fatal("backend completed initialization without becoming ready")
 	}
 }
 
@@ -235,8 +229,8 @@ func TestBackendStartupAndReports(t *testing.T) {
 	}
 }
 
-// TestBackendNodeCloseBeforeStart checks that either database engine uses DataDir
-// directly and node closes it without initialization or invoking Backend.Stop.
+// TestBackendNodeCloseBeforeStart checks that either engine uses the named
+// database directory and node closes it without invoking Backend.Stop.
 func TestBackendNodeCloseBeforeStart(t *testing.T) {
 	for _, engine := range []string{"pebble", "leveldb"} {
 		t.Run(engine, func(t *testing.T) {
@@ -245,8 +239,11 @@ func TestBackendNodeCloseBeforeStart(t *testing.T) {
 			cfg, _ := newTestConfig(t, shard)
 			seedRoot(t, stack, cfg)
 			b := newTestBackend(t, stack, cfg)
-			if got := rawdb.PreexistingDatabase(stack.Config().DataDir); got != engine {
-				t.Fatalf("database not stored directly in DataDir: got %q, want %q", got, engine)
+			if got := rawdb.PreexistingDatabase(stack.ResolvePath("rootchaindata")); got != engine {
+				t.Fatalf("database not stored in rootchaindata: got %q, want %q", got, engine)
+			}
+			if got := rawdb.PreexistingDatabase(stack.Config().DataDir); got != "" {
+				t.Fatalf("database stored at DataDir root: %q", got)
 			}
 			if err := stack.Close(); err != nil {
 				t.Fatal(err)
@@ -286,6 +283,9 @@ func TestBackendInitializationFailureClosesNode(t *testing.T) {
 			waitNodeClosed(t, stack)
 			if b.Ready() || shard.inits.Load() > 1 {
 				t.Fatal("failed startup became ready or retried Init")
+			}
+			if err := b.WaitReady(testContext(t)); err == nil {
+				t.Fatal("failed startup returned successful readiness")
 			}
 		})
 	}
@@ -331,6 +331,9 @@ func TestBackendStopDuringCheckpointInitialization(t *testing.T) {
 	releaseOnce.Do(func() { close(release) })
 	if b.Ready() {
 		t.Fatal("canceled initialization published readiness")
+	}
+	if err := b.WaitReady(testContext(t)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting after interrupted startup: %v", err)
 	}
 }
 
@@ -564,7 +567,7 @@ func TestBackendRestartWithoutRootGenesis(t *testing.T) {
 			stack := newTestNode(t, dbEngine)
 			cfg, _ := newTestConfig(t, new(testShard))
 			genesis := seedRoot(t, stack, cfg)
-			db, err := stack.OpenDatabaseWithOptions(stack.Config().DataDir, testDatabaseOptions())
+			db, err := stack.OpenDatabaseWithOptions("rootchaindata", testDatabaseOptions())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -637,6 +640,123 @@ func TestBackendRejectsGenesisMismatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitBackendReady(t, b)
+		})
+	}
+}
+
+func TestBackendWaitReady(t *testing.T) {
+	stack := newTestNode(t, "pebble")
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	cfg, _ := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
+		close(entered)
+		<-release
+		return nil
+	}})
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	b := newTestBackend(t, stack, cfg)
+	if err := stack.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-testContext(t).Done():
+		t.Fatal("checkpoint initialization did not start")
+	}
+	// A caller can time out while the shared initialization is still pending.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+	if err := b.WaitReady(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("wait timeout: %v", err)
+	}
+	if b.ctx.Err() != nil || b.Ready() {
+		t.Fatal("individual wait canceled initialization or published readiness")
+	}
+	const waiters = 4
+	results := make(chan error, waiters)
+	for range waiters {
+		go func() { results <- b.WaitReady(testContext(t)) }()
+	}
+	once.Do(func() { close(release) })
+	for range waiters {
+		if err := <-results; err != nil {
+			t.Fatalf("concurrent wait: %v", err)
+		}
+	}
+	waitBackendReady(t, b)
+	if err := stack.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitReady(testContext(t)); !errors.Is(err, context.Canceled) || b.Ready() {
+		t.Fatalf("stopped backend: ready %t, error %v", b.Ready(), err)
+	}
+}
+
+// Override only the startup RPC that fails; retain real cluster connections.
+type failingInitializationClient struct {
+	root.ClusterClient
+	pingErr   error
+	replayErr error
+}
+
+func (c failingInitializationClient) Ping(ctx context.Context, block *qkctypes.RootBlock) error {
+	if c.pingErr != nil {
+		return c.pingErr
+	}
+	return c.ClusterClient.Ping(ctx, block)
+}
+
+func (c failingInitializationClient) BroadcastRootBlock(ctx context.Context, block *qkctypes.RootBlock) error {
+	if c.replayErr != nil {
+		return c.replayErr
+	}
+	return c.ClusterClient.BroadcastRootBlock(ctx, block)
+}
+
+func TestBackendWaitReadyRetainsFailure(t *testing.T) {
+	for _, stage := range []string{"checkpoint timeout", "replay timeout", "checkpoint rejection"} {
+		t.Run(stage, func(t *testing.T) {
+			stack := newTestNode(t, "pebble")
+			cfg, _ := newTestConfig(t, new(testShard))
+			b := newTestBackend(t, stack, cfg)
+			client := failingInitializationClient{ClusterClient: b.cluster}
+			failure := error(context.DeadlineExceeded)
+			if stage == "checkpoint rejection" {
+				failure = errors.New("checkpoint rejected")
+			}
+			if stage == "replay timeout" {
+				pending := qkctypes.NewRootBlock(&qkctypes.RootBlockHeader{
+					Number: 1, ParentHash: b.chain.RootTip().Hash(), Time: 2,
+					Difficulty: *uint256.NewInt(100), TotalDifficulty: *uint256.NewInt(200),
+				}, nil, nil)
+				if err := qkcrawdb.WriteRootBlockWithError(b.db, pending); err != nil {
+					t.Fatal(err)
+				}
+				if err := qkcrawdb.WriteRootCommittingHash(b.db, pending.Hash()); err != nil {
+					t.Fatal(err)
+				}
+				client.replayErr = failure
+			} else {
+				client.pingErr = failure
+			}
+			chain, err := root.New(b.ctx, cfg.Genesis.Config, client, b.db, b.engine)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.chain.Close()
+			b.chain = chain
+			if err := stack.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.WaitReady(testContext(t)); !errors.Is(err, failure) {
+				t.Fatalf("initialization error: %v, want %v", err, failure)
+			}
+			waitNodeClosed(t, stack)
+			for range 2 {
+				if err := b.WaitReady(testContext(t)); !errors.Is(err, failure) || b.Ready() {
+					t.Fatalf("retained failure after shutdown: %v, want %v", err, failure)
+				}
+			}
 		})
 	}
 }

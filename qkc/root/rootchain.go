@@ -195,6 +195,7 @@ func (c *RootChain) readConfirmations(hash common.Hash) (map[string]common.Hash,
 // parents or required shard blocks, state or cross-shard data must return an error.
 // Connections must be ready before this call. Init records initialization after
 // PING and any pending side-root broadcast succeed. Marker cleanup is best-effort.
+// Each startup RPC has its own deadline derived from the backend lifetime.
 // Ready becomes true only while backendCtx is active and not stopping.
 // On failure, the backend must abort startup and stop the node.
 // Do not retry Init: shards may already have handled PING. Recovery requires
@@ -223,7 +224,10 @@ func (c *RootChain) Init() error {
 		return fmt.Errorf("%w: recovery checkpoint", ErrRootDataMissing)
 	}
 	// Every shard must acknowledge initialization at the master's persisted tip.
-	if err := c.client.Ping(c.backendCtx, block); err != nil {
+	ctx, cancel := context.WithTimeout(c.backendCtx, rpcTimeout)
+	err = c.client.Ping(ctx, block)
+	cancel()
+	if err != nil {
 		return fmt.Errorf("initialize shards: %w", err)
 	}
 	if err := c.replayCommittingBlock(block.Hash()); err != nil {
@@ -267,7 +271,9 @@ func (c *RootChain) replayCommittingBlock(tip common.Hash) error {
 		if types.CalcShardHeaderHash(block.ShardBlockHeaders()) != block.ShardHeaderHash() {
 			return fmt.Errorf("committing root %x shard header commitment mismatch", committingHash)
 		}
-		if err := c.client.BroadcastRootBlock(c.backendCtx, block); err != nil {
+		ctx, cancel := context.WithTimeout(c.backendCtx, rpcTimeout)
+		defer cancel()
+		if err := c.client.BroadcastRootBlock(ctx, block); err != nil {
 			return fmt.Errorf("replay committing root %x: %w", committingHash, err)
 		}
 	}
@@ -573,16 +579,27 @@ func (c *RootChain) GetLastConfirmedShardBlocks(hash common.Hash) (map[string]co
 }
 
 // AddShardBlockHeader records a block already validated by a configured shard.
-// Service verifies connection identity; root does not repeat shard validation.
+// Service supplies the configured connection identity; root binds the header's
+// chain ID to that source without repeating shard consensus validation.
 // Failures are handler errors, not recoverable business rejections. Avoid
 // chainmu because a root insertion may itself be awaiting a shard RPC. The
 // backend drains Service handlers before releasing the database.
-func (c *RootChain) AddShardBlockHeader(_ *big.Int, header *coretypes.Header, amount *uint256.Int) error {
+func (c *RootChain) AddShardBlockHeader(sourceChainID *big.Int, header *coretypes.Header, amount *uint256.Int) error {
 	if !c.Ready() {
 		return errChainNotReady
 	}
 	if header == nil {
 		return errors.New("missing shard block header")
+	}
+	if sourceChainID == nil {
+		return errors.New("missing reporting shard chain ID")
+	}
+	extra, err := header.QKCExtra()
+	if err != nil {
+		return fmt.Errorf("decode reported shard header: %w", err)
+	}
+	if sourceChainID.Cmp(extra.ChainID) != 0 {
+		return fmt.Errorf("reporting shard %s does not match header chain %s", sourceChainID, extra.ChainID)
 	}
 	return c.AddShardBlockCoinbaseAmount(header.Hash(), amount)
 }
