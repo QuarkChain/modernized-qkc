@@ -7,14 +7,12 @@ import (
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
-	"github.com/ethereum/go-ethereum/rlp"
 )
 
 // maxPeerHandlers caps in-flight root-chain requests and notifications per
@@ -31,7 +29,6 @@ const maxPeerHandlers = 8
 // PeerConn serializes handler results without automatic pagination or trimming.
 type PeerRequestHandler interface {
 	NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error
-	NewTransactions(peerID uint64, transactions types.Transactions) error
 	GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*RootHeadersResult, error)
 	GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error)
 }
@@ -110,7 +107,6 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 		MaxConcurrentHandlers: maxPeerHandlers,
 		Handlers: map[byte]conn.TypedHandler{
 			byte(wire.CommandOpNewTip):                peer.handleNewTip,
-			byte(wire.CommandOpNewTransactions):       peer.handleNewTransactions,
 			byte(wire.CommandOpGetRootHeadersRequest): peer.handleGetRootHeaders,
 			byte(wire.CommandOpGetRootBlocksRequest):  peer.handleGetRootBlocks,
 		},
@@ -158,25 +154,6 @@ func (peer *PeerConn) SendNewTip(rootTip *qkctypes.RootBlockHeader) error {
 		return fmt.Errorf("encode root tip: %w", err)
 	}
 	return peer.SendP2PCommand(wire.RootChainID(), byte(wire.CommandOpNewTip), &wire.NewTipCommand{RootTip: encoded})
-}
-
-// SendNewTransactions broadcasts transactions accepted by the master.
-// This supports pyquarkchain's centralized transaction ingress, where the master
-// submits transactions to local slaves before broadcasting them to remote masters.
-// Whether this path is needed remains undecided: shards have their own RPC
-// endpoints, and the master's RPC may serve only root-chain operations. If all
-// transaction ingress and broadcasting stay on slaves, this method is unnecessary.
-func (peer *PeerConn) SendNewTransactions(transactions types.Transactions) error {
-	for index, transaction := range transactions {
-		if transaction == nil {
-			return fmt.Errorf("nil transaction at index %d", index)
-		}
-	}
-	encoded, err := rlp.EncodeToBytes(transactions)
-	if err != nil {
-		return fmt.Errorf("encode transactions: %w", err)
-	}
-	return peer.SendP2PCommand(wire.RootChainID(), byte(wire.CommandOpNewTransactions), &wire.NewTransactionsCommand{Transactions: encoded})
 }
 
 // SendGetRootHeaders queries by hash when height is nil. Otherwise hash must be
@@ -251,15 +228,6 @@ func (peer *PeerConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, error)
 		return nil, fmt.Errorf("decode root tip: %w", err)
 	}
 	return nil, peer.handler.NewTip(peer.clusterPeerID, rootTip)
-}
-
-func (peer *PeerConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMessage, error) {
-	command := req.(*wire.NewTransactionsCommand)
-	var transactions types.Transactions
-	if err := rlp.DecodeBytes(command.Transactions, &transactions); err != nil {
-		return nil, fmt.Errorf("decode transactions: %w", err)
-	}
-	return nil, peer.handler.NewTransactions(peer.clusterPeerID, transactions)
 }
 
 func (peer *PeerConn) handleGetRootHeaders(req wire.SSZMessage) (wire.SSZMessage, error) {

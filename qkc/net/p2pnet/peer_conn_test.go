@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
@@ -34,10 +33,9 @@ func (r *receivedFrame) check(t *testing.T, peerID uint64, frame *wire.P2PFrame)
 }
 
 type peerTestHandler struct {
-	newTip          func(uint64, *qkctypes.RootBlockHeader) error
-	newTransactions func(uint64, types.Transactions) error
-	getRootHeaders  func(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*RootHeadersResult, error)
-	getRootBlocks   func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
+	newTip         func(uint64, *qkctypes.RootBlockHeader) error
+	getRootHeaders func(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*RootHeadersResult, error)
+	getRootBlocks  func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
 }
 
 func (handler *peerTestHandler) NewTip(peerID uint64, tip *qkctypes.RootBlockHeader) error {
@@ -45,13 +43,6 @@ func (handler *peerTestHandler) NewTip(peerID uint64, tip *qkctypes.RootBlockHea
 		return errors.New("unexpected root tip")
 	}
 	return handler.newTip(peerID, tip)
-}
-
-func (handler *peerTestHandler) NewTransactions(peerID uint64, transactions types.Transactions) error {
-	if handler.newTransactions == nil {
-		return errors.New("unexpected transactions")
-	}
-	return handler.newTransactions(peerID, transactions)
 }
 
 func (handler *peerTestHandler) GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*RootHeadersResult, error) {
@@ -339,8 +330,6 @@ func TestPeerRootRPC(t *testing.T) {
 
 func TestPeerRootCommands(t *testing.T) {
 	first, remote := rawPeer(t)
-	chainID := new(big.Int).Lsh(big.NewInt(1), 200)
-	transactions := types.Transactions{types.NewTx(&types.DynamicFeeTx{ChainID: chainID, Nonce: 5, Gas: 21000})}
 	rootTip := &qkctypes.RootBlockHeader{Number: 21}
 	calls := make(chan error, 1)
 	cfg := testPeerConfig(remote, 2)
@@ -353,28 +342,15 @@ func TestPeerRootCommands(t *testing.T) {
 			calls <- err
 			return err
 		},
-		newTransactions: func(peerID uint64, decoded types.Transactions) error {
-			var err error
-			if peerID != 2 || len(decoded) != 1 || decoded[0].Hash() != transactions[0].Hash() || decoded[0].ChainId().Cmp(chainID) != 0 {
-				err = errors.New("incorrect decoded transactions")
-			}
-			calls <- err
-			return err
-		},
 	}
 	second := newTestPeer(t, cfg)
 	first.Start()
 	second.Start()
-	for _, send := range []func() error{
-		func() error { return first.SendNewTip(rootTip) },
-		func() error { return first.SendNewTransactions(transactions) },
-	} {
-		if err := send(); err != nil {
-			t.Fatal(err)
-		}
-		if err := await(t, calls); err != nil {
-			t.Fatal(err)
-		}
+	if err := first.SendNewTip(rootTip); err != nil {
+		t.Fatal(err)
+	}
+	if err := await(t, calls); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -427,7 +403,6 @@ func TestPeerRootOperationsRejectInvalidArguments(t *testing.T) {
 	peer.Start()
 	for _, send := range []func() error{
 		func() error { return peer.SendNewTip(nil) },
-		func() error { return peer.SendNewTransactions(types.Transactions{nil}) },
 		func() error {
 			_, err := peer.SendGetRootHeaders(t.Context(), common.Hash{1}, big.NewInt(1), 1, 0, true)
 			return err
@@ -465,7 +440,7 @@ func TestPeerRootRejectsInvalidTraffic(t *testing.T) {
 		{"malformed SSZ", wire.CommandOpNewTip, 0, nil, 0},
 		{"malformed root tip", wire.CommandOpNewTip, 0, &wire.NewTipCommand{RootTip: []byte{0xff}}, 0},
 		{"shard tip on root", wire.CommandOpNewTip, 0, &wire.NewTipCommand{RootTip: header, ShardTip: []byte{1}}, 0},
-		{"malformed transactions", wire.CommandOpNewTransactions, 0, &wire.NewTransactionsCommand{Transactions: []byte{0xff}}, 0},
+		{"transactions on root", wire.CommandOpNewTransactions, 0, &wire.NewTransactionsCommand{Transactions: []byte{0xc0}}, 0},
 		{"invalid origin type", wire.CommandOpGetRootHeadersRequest, 1, &wire.GetRootHeadersRequest{Type: 2}, 0},
 		{"invalid direction", wire.CommandOpGetRootHeadersRequest, 1, &wire.GetRootHeadersRequest{Direction: 2}, 0},
 		{"nonzero command ID", wire.CommandOpNewTip, 1, &wire.NewTipCommand{RootTip: header}, 0},
@@ -479,10 +454,6 @@ func TestPeerRootRejectsInvalidTraffic(t *testing.T) {
 			cfg := testPeerConfig(local, 42)
 			cfg.Handler = &peerTestHandler{
 				newTip: func(uint64, *qkctypes.RootBlockHeader) error {
-					calls <- struct{}{}
-					return errors.New("business failure")
-				},
-				newTransactions: func(uint64, types.Transactions) error {
 					calls <- struct{}{}
 					return errors.New("business failure")
 				},
