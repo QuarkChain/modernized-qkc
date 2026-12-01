@@ -26,14 +26,18 @@ import (
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
-// RootClient is the root chain's outbound P2P API. The master owns the service
+// P2PClient is the master's outbound P2P API. The master owns the service
 // lifecycle. Cluster peer IDs supplied to backend callbacks identify the peers
-// to query.
-type RootClient interface {
-	BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error
-	// BroadcastShardTransactions uses the master's P2P connections to relay
-	// transactions to the shard identified by shardChainID on each remote node.
+// to query. Broadcasts write to active peers concurrently and wait for all
+// writes to finish, returning the combined errors.
+type P2PClient interface {
+	// BroadcastShardTransactions lets the master announce transactions on behalf
+	// of one shard. All transactions in the batch must belong to shardChainID.
+	// The announcement carries that ID so receiving masters can route it once
+	// shard forwarding is wired up.
 	BroadcastShardTransactions(shardChainID *big.Int, transactions types.Transactions) error
+
+	BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error
 	// SendGetRootHeaders starts at hash when height is nil. To query by height,
 	// pass a zero hash. Reverse walks toward genesis. Results may be partial.
 	SendGetRootHeaders(ctx context.Context, clusterPeerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error)

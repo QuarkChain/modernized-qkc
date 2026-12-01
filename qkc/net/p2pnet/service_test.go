@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -18,22 +19,27 @@ import (
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/p2p/enr"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
+	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rlp"
 )
 
-var _ root.RootClient = (*Service)(nil)
+var _ root.P2PClient = (*Service)(nil)
 
 type serviceTestBackend struct {
 	ready         atomic.Bool
+	checkReady    func() bool
 	tip           atomic.Pointer[qkctypes.RootBlockHeader]
 	newTip        func(uint64, *qkctypes.RootBlockHeader) error
 	getRootBlocks func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
 }
 
 func (backend *serviceTestBackend) Ready() bool {
+	if backend.checkReady != nil {
+		return backend.checkReady()
+	}
 	return backend.ready.Load()
 }
 
@@ -137,8 +143,8 @@ func TestServiceBindBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { service.Close() })
-	if err := service.BindBackend(nil); !errors.Is(err, errBackendUnbound) {
-		t.Fatalf("binding nil backend returned %v, want %v", err, errBackendUnbound)
+	if err := service.BindBackend(nil); err == nil {
+		t.Fatal("service accepted a nil backend")
 	}
 	backend := new(serviceTestBackend)
 	if err := service.BindBackend(backend); err != nil {
@@ -159,8 +165,11 @@ func TestServiceRejectsPeerWithoutBackend(t *testing.T) {
 	}
 	t.Cleanup(func() { service.Close() })
 	_, done := startServicePeer(t, service, enode.ID{31: 2})
-	if err := await(t, done); !errors.Is(err, errBackendUnbound) {
-		t.Fatalf("unbound protocol returned %v, want %v", err, errBackendUnbound)
+	if err := await(t, done); err == nil {
+		t.Fatal("protocol accepted a peer without a backend")
+	}
+	if count := countServicePeers(service); count != 0 {
+		t.Fatalf("service without a backend registered %d peers", count)
 	}
 }
 
@@ -175,8 +184,8 @@ func TestServiceRejectsPeerUntilBackendReady(t *testing.T) {
 
 	id := enode.ID{31: 2}
 	_, rejected := startServicePeer(t, service, id)
-	if err := await(t, rejected); !errors.Is(err, errBackendNotReady) {
-		t.Fatalf("unready protocol returned %v, want %v", err, errBackendNotReady)
+	if err := await(t, rejected); err == nil {
+		t.Fatal("protocol accepted a peer before the backend was ready")
 	}
 	if count := countServicePeers(service); count != 0 {
 		t.Fatalf("unready service registered %d peers", count)
@@ -438,6 +447,40 @@ func TestServiceBroadcastsNewTip(t *testing.T) {
 	}
 }
 
+func TestServiceBroadcastCombinesPeerWriteErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, backend := newTestService(t)
+		active := make(chan struct{}, 1)
+		backend.newTip = func(uint64, *qkctypes.RootBlockHeader) error {
+			active <- struct{}{}
+			return nil
+		}
+		var remotes [3]*p2p.MsgPipeRW
+		for i := range remotes {
+			id := enode.ID{31: byte(i + 2)}
+			remote, _ := startServicePeer(t, service, id)
+			replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+			await(t, active)
+			remotes[i] = remote
+		}
+
+		sent := make(chan error, 1)
+		go func() { sent <- service.BroadcastNewTip(new(qkctypes.RootBlockHeader)) }()
+		// Leave all writes pending until both failing peers are in the snapshot.
+		synctest.Wait()
+		remotes[0].Close()
+		remotes[1].Close()
+		frame, err := (&Transport{rw: remotes[2]}).ReadFrame()
+		if err != nil || frame.GetOpcode() != byte(wire.CommandOpNewTip) {
+			t.Fatalf("healthy peer received frame %v, error %v", frame, err)
+		}
+		err = await(t, sent)
+		if !errors.Is(err, p2p.ErrPipeClosed) || !strings.Contains(err.Error(), "peer 0x2:") || !strings.Contains(err.Error(), "peer 0x3:") {
+			t.Fatalf("broadcast error = %v, want write failures from peers 0x2 and 0x3", err)
+		}
+	})
+}
+
 func TestServiceBroadcastsShardTransactions(t *testing.T) {
 	service, backend := newTestService(t)
 	shardChainID := new(big.Int).Lsh(big.NewInt(1), 200)
@@ -489,6 +532,61 @@ func TestServiceBroadcastsShardTransactions(t *testing.T) {
 	if err := await(t, sent); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestServiceDisconnectsPeerWhenShardRoutingUnavailable(t *testing.T) {
+	service, _ := newTestService(t)
+	id := enode.ID{31: 2}
+	remote, done := startServicePeer(t, service, id)
+	replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+	payload, err := (&wire.NewTransactionsCommand{Transactions: []byte{0xc0}}).MarshalSSZ()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = (&Transport{rw: remote}).WriteFrame(&wire.P2PFrame{
+		ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpNewTransactions), Payload: payload,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := await(t, done); !errors.Is(err, io.EOF) {
+		t.Fatalf("peer returned %v, want EOF after receiving a shard frame", err)
+	}
+	if count := countServicePeers(service); count != 0 {
+		t.Fatalf("service kept %d peers after disconnect", count)
+	}
+}
+
+func TestServiceCloseWaitsForReadinessCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, backend := newTestService(t)
+		entered := make(chan struct{})
+		readyCtx, release := context.WithCancel(t.Context())
+		defer release()
+		backend.checkReady = func() bool {
+			close(entered)
+			<-readyCtx.Done()
+			return false
+		}
+		_, peerDone := startServicePeer(t, service, enode.ID{31: 2})
+		await(t, entered)
+
+		closed := make(chan error, 1)
+		go func() { closed <- service.Close() }()
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			t.Fatalf("Close returned during a readiness check: %v", err)
+		default:
+		}
+		release()
+		if err := await(t, peerDone); err == nil {
+			t.Fatal("service admitted a peer during shutdown")
+		}
+		if err := await(t, closed); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestServiceCloseCancelsHandshake(t *testing.T) {
@@ -629,8 +727,12 @@ func TestServiceRootRPCOverGeth(t *testing.T) {
 	ready := [2]chan uint64{make(chan uint64, 1), make(chan uint64, 1)}
 	requests := make(chan uint64, 1)
 	want := qkctypes.NewRootBlockWithHeader(&qkctypes.RootBlockHeader{Number: 7})
-	var first *Service
+	var services [2]*Service
 	var firstNode *enode.Node
+	pendingHash := common.Hash{42}
+	handlerEntered := make(chan struct{})
+	handlerCtx, release := context.WithCancel(t.Context())
+	defer release()
 	for index := range 2 {
 		network := p2p.Config{ListenAddr: "127.0.0.1:0", MaxPeers: 2, NoDiscovery: true}
 		if index == 1 {
@@ -648,6 +750,11 @@ func TestServiceRootRPCOverGeth(t *testing.T) {
 				return nil
 			},
 			getRootBlocks: func(source uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
+				if len(hashes) == 1 && hashes[0] == pendingHash {
+					close(handlerEntered)
+					<-handlerCtx.Done()
+					return nil, nil
+				}
 				if len(hashes) != 1 || hashes[0] != want.Hash() {
 					return nil, fmt.Errorf("unexpected block hashes %v", hashes)
 				}
@@ -673,15 +780,16 @@ func TestServiceRootRPCOverGeth(t *testing.T) {
 		if err := stack.Start(); err != nil {
 			t.Fatal(err)
 		}
+		services[index] = service
 		if index == 0 {
-			first, firstNode = service, stack.Server().Self()
+			firstNode = stack.Server().Self()
 		}
 	}
 	target := await(t, ready[0])
 	remoteSource := await(t, ready[1])
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	got, err := first.SendGetRootBlocks(ctx, target, []common.Hash{want.Hash()})
+	got, err := services[0].SendGetRootBlocks(ctx, target, []common.Hash{want.Hash()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,5 +798,27 @@ func TestServiceRootRPCOverGeth(t *testing.T) {
 	}
 	if await(t, requests) != remoteSource {
 		t.Fatal("root block handler received a different source than the HELLO callback")
+	}
+
+	pending := make(chan error, 1)
+	go func() {
+		_, err := services[0].SendGetRootBlocks(t.Context(), target, []common.Hash{pendingHash})
+		pending <- err
+	}()
+	await(t, handlerEntered)
+	closed := make(chan error, 1)
+	go func() { closed <- services[1].Close() }()
+	// geth must disconnect the remote peer while the local handler is still running.
+	if err := await(t, pending); !errors.Is(err, conn.ErrConnectionClosed) {
+		t.Fatalf("pending RPC returned %v, want connection closed", err)
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned while the backend handler was running: %v", err)
+	default:
+	}
+	release()
+	if err := await(t, closed); err != nil {
+		t.Fatal(err)
 	}
 }

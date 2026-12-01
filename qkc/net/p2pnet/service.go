@@ -38,20 +38,19 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 )
 
+// protocolVersion is the QKC subprotocol version advertised through devp2p
+// and checked for an exact match during the QKC HELLO handshake.
 const protocolVersion = 1
 
-var (
-	errServiceClosed   = errors.New("QKC peer service closed")
-	errBackendUnbound  = errors.New("QKC peer service has no root backend")
-	errBackendNotReady = errors.New("QKC root backend not ready")
-)
+var errServiceClosed = errors.New("QKC peer service closed")
 
-// RootBackend supplies the root-chain operations that Service calls for peers.
+// MasterBackend is the master-side interface used by Service for peer admission,
+// the local root tip and inbound root-chain messages.
 // NewTip receives the peer's HELLO head after registration and can run
 // concurrently with later announcements from the same peer. It should enqueue
 // synchronization work and ignore stale or duplicate tips.
 // Backend calls must return when the owner cancels backend work at shutdown.
-type RootBackend interface {
+type MasterBackend interface {
 	PeerRequestHandler
 
 	// Ready reports whether cluster initialization has completed and the
@@ -73,11 +72,13 @@ type ServiceConfig struct {
 	Logger    log.Logger
 }
 
-// Service owns the QKC subprotocol and its peer connections. The owner binds
-// the root backend and registers Protocols before starting geth.
+// Service owns the QKC subprotocol, peer admission and peer connections.
+// The master calls NewService and BindBackend, then registers Protocols before
+// starting the node. node.Node.Start opens the network before calling the
+// master's lifecycle Start, so Run rejects peers until the backend is ready.
 type Service struct {
 	cfg     ServiceConfig
-	backend RootBackend
+	backend MasterBackend
 	ctx     context.Context
 	cancel  context.CancelFunc
 
@@ -101,14 +102,14 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}, nil
 }
 
-// BindBackend installs the root handlers once, before concurrent use.
+// BindBackend installs the backend once, before concurrent use.
 // When the owner registers Protocols with geth, bind before starting the node.
-func (service *Service) BindBackend(backend RootBackend) error {
+func (service *Service) BindBackend(backend MasterBackend) error {
 	if backend == nil {
-		return errBackendUnbound
+		return errors.New("QKC peer service has no backend")
 	}
 	if service.backend != nil {
-		return errors.New("QKC peer service already has a root backend")
+		return errors.New("QKC peer service already has a backend")
 	}
 	service.backend = backend
 	return nil
@@ -125,8 +126,9 @@ func (service *Service) Protocols() []p2p.Protocol {
 }
 
 // Close stops admitting peers, cancels HELLO exchanges, disconnects peers and
-// waits for protocol callbacks and admitted handlers. The owner must call it
-// outside peer callbacks and wait for it before releasing backend resources.
+// waits for protocol callbacks and admitted handlers. The owner cancels backend
+// work first and calls Close outside peer callbacks, before releasing backend
+// resources.
 func (service *Service) Close() error {
 	service.mu.Lock()
 	service.cancel()
@@ -146,7 +148,7 @@ func (service *Service) Close() error {
 
 func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 	if service.backend == nil {
-		return errBackendUnbound
+		return errors.New("QKC peer service has no backend")
 	}
 
 	service.mu.Lock()
@@ -160,7 +162,7 @@ func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 	defer service.peerRuns.Done()
 
 	if !service.backend.Ready() {
-		return errBackendNotReady
+		return errors.New("QKC peer backend not ready")
 	}
 	localHello, err := service.buildHelloMessage()
 	if err != nil {
@@ -184,16 +186,17 @@ func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 		// admitted handlers can still use it.
 		peer.Close()
 		peer.WaitHandlers()
-		// TODO: Notify all slaves to destroy this peer's virtual connections
-		// before releasing the cluster peer ID.
+		// TODO: Drain this peer's shard forwarding and destroy its virtual
+		// connections on the slaves before releasing the cluster peer ID.
 		service.mu.Lock()
 		delete(service.peers, peer.ClusterPeerID())
 		service.mu.Unlock()
 	}()
 
-	if err := service.backend.NewTip(peer.ClusterPeerID(), remoteTip); err != nil {
+	if err := service.NewTip(peer.ClusterPeerID(), remoteTip); err != nil {
 		return fmt.Errorf("handle HELLO root tip: %w", err)
 	}
+
 	<-peer.WaitUntilClosed()
 	return io.EOF
 }
@@ -206,10 +209,12 @@ func (service *Service) startPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) (*Peer
 		Remote:        remote,
 		ReadWriter:    rw,
 		ClusterPeerID: clusterPeerID,
-		Handler:       service.backend,
+		Handler:       service,
 		Logger:        service.cfg.Logger,
 		Forwarder: func(*big.Int, *wire.ClusterFrame) error {
-			// TODO: Hand off to the destination slave once shard routing is wired up.
+			// TODO: Enqueue the frame for the slave selected by ChainID.
+			// The cluster write must run outside the peer reader loop.
+			// Until then, receiving shard traffic closes the peer connection.
 			return errors.New("shard routing unavailable")
 		},
 	})
@@ -275,7 +280,6 @@ func (service *Service) peerForSend(clusterPeerID uint64) (*PeerConn, error) {
 	if service.ctx.Err() != nil {
 		return nil, errServiceClosed
 	}
-
 	if peer == nil || !peer.IsActive() {
 		return nil, errors.New("QKC peer not active")
 	}
@@ -311,14 +315,10 @@ func (service *Service) broadcast(send func(*PeerConn) error) error {
 
 // -- Outbound business API ---------------------------------------------------
 
-// BroadcastNewTip announces the current root tip to all active peers.
-func (service *Service) BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error {
-	return service.broadcast(func(peer *PeerConn) error { return peer.SendNewTip(rootTip) })
-}
-
-// BroadcastShardTransactions relays transactions accepted by a shard over the
-// master's P2P connections. Each frame carries shardChainID so the remote
-// master can route it to that shard.
+// BroadcastShardTransactions originates a one-way shard transaction announcement
+// at the local master. It uses the same master-to-master P2P connections as
+// shard-originated traffic and sets shardChainID as the destination on each peer.
+// All transactions in the batch must belong to that shard.
 func (service *Service) BroadcastShardTransactions(shardChainID *big.Int, transactions types.Transactions) error {
 	if err := conn.ValidateSlaveChainID(shardChainID); err != nil {
 		return err
@@ -338,6 +338,11 @@ func (service *Service) BroadcastShardTransactions(shardChainID *big.Int, transa
 	})
 }
 
+// BroadcastNewTip announces the current root tip to all active peers.
+func (service *Service) BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error {
+	return service.broadcast(func(peer *PeerConn) error { return peer.SendNewTip(rootTip) })
+}
+
 // SendGetRootHeaders requests headers from one peer using the caller's context.
 func (service *Service) SendGetRootHeaders(ctx context.Context, clusterPeerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
 	peer, err := service.peerForSend(clusterPeerID)
@@ -354,4 +359,21 @@ func (service *Service) SendGetRootBlocks(ctx context.Context, clusterPeerID uin
 		return nil, err
 	}
 	return peer.SendGetRootBlocks(ctx, hashes)
+}
+
+// -- Inbound business API ----------------------------------------------------
+
+// NewTip passes a peer's root tip to the master backend.
+func (service *Service) NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error {
+	return service.backend.NewTip(peerID, rootTip)
+}
+
+// GetRootHeaders serves a peer's root header query through the master backend.
+func (service *Service) GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
+	return service.backend.GetRootHeaders(peerID, hash, height, limit, skip, reverse)
+}
+
+// GetRootBlocks serves a peer's root block query through the master backend.
+func (service *Service) GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
+	return service.backend.GetRootBlocks(peerID, hashes)
 }
