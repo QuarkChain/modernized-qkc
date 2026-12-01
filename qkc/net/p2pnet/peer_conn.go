@@ -10,6 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -24,7 +25,7 @@ import (
 // PeerConn serializes handler results without automatic pagination or trimming.
 type PeerRequestHandler interface {
 	NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error
-	GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*RootHeadersResult, error)
+	GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error)
 	GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error)
 }
 
@@ -157,7 +158,7 @@ func (peer *PeerConn) SendNewTip(rootTip *qkctypes.RootBlockHeader) error {
 // limit is an upper bound; a peer may return fewer headers. The caller sizes
 // requests using estimated response bytes and handles partial or empty replies
 // without assuming that a short response means the end of the chain.
-func (peer *PeerConn) SendGetRootHeaders(ctx context.Context, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*RootHeadersResult, error) {
+func (peer *PeerConn) SendGetRootHeaders(ctx context.Context, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
 	request := &wire.GetRootHeadersRequest{
 		Type: wire.HeaderOriginHash, Data: hash, Limit: limit, Skip: skip, Direction: uint8(wire.DirectionTip),
 	}
@@ -179,7 +180,7 @@ func (peer *PeerConn) SendGetRootHeaders(ctx context.Context, hash common.Hash, 
 	if !ok {
 		return nil, fmt.Errorf("unexpected root headers response %T", response)
 	}
-	decoded := &RootHeadersResult{RootTip: new(qkctypes.RootBlockHeader), Headers: make([]*qkctypes.RootBlockHeader, len(result.Headers))}
+	decoded := &qkcnet.RootHeadersResult{RootTip: new(qkctypes.RootBlockHeader), Headers: make([]*qkctypes.RootBlockHeader, len(result.Headers))}
 	if err := decoded.RootTip.UnmarshalSSZ(result.RootTip); err != nil {
 		return nil, fmt.Errorf("decode root tip: %w", err)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -34,7 +35,7 @@ func (r *receivedFrame) check(t *testing.T, peerID uint64, frame *wire.P2PFrame)
 
 type peerTestHandler struct {
 	newTip         func(uint64, *qkctypes.RootBlockHeader) error
-	getRootHeaders func(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*RootHeadersResult, error)
+	getRootHeaders func(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*qkcnet.RootHeadersResult, error)
 	getRootBlocks  func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
 }
 
@@ -45,7 +46,7 @@ func (handler *peerTestHandler) NewTip(peerID uint64, tip *qkctypes.RootBlockHea
 	return handler.newTip(peerID, tip)
 }
 
-func (handler *peerTestHandler) GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*RootHeadersResult, error) {
+func (handler *peerTestHandler) GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
 	if handler.getRootHeaders == nil {
 		return nil, errors.New("unexpected root headers request")
 	}
@@ -280,7 +281,7 @@ func TestPeerRootRPC(t *testing.T) {
 	hash := common.Hash{1}
 	cfg := testPeerConfig(remote, 2)
 	cfg.Handler = &peerTestHandler{
-		getRootHeaders: func(peerID uint64, originHash common.Hash, originHeight *big.Int, limit, skip uint32, reverse bool) (*RootHeadersResult, error) {
+		getRootHeaders: func(peerID uint64, originHash common.Hash, originHeight *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
 			validOrigin := originHeight == nil && originHash == hash && reverse
 			if originHeight != nil {
 				validOrigin = originHeight.Cmp(height) == 0 && originHash == (common.Hash{}) && !reverse
@@ -288,7 +289,7 @@ func TestPeerRootRPC(t *testing.T) {
 			if peerID != 2 || !validOrigin || limit != 3 || skip != 4 {
 				return nil, errors.New("incorrect decoded root headers request")
 			}
-			return &RootHeadersResult{RootTip: header, Headers: []*qkctypes.RootBlockHeader{header}}, nil
+			return &qkcnet.RootHeadersResult{RootTip: header, Headers: []*qkctypes.RootBlockHeader{header}}, nil
 		},
 		getRootBlocks: func(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
 			if peerID != 2 || len(hashes) != 1 || hashes[0] != block.Hash() {
@@ -457,7 +458,7 @@ func TestPeerRootRejectsInvalidTraffic(t *testing.T) {
 					calls <- struct{}{}
 					return errors.New("business failure")
 				},
-				getRootHeaders: func(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*RootHeadersResult, error) {
+				getRootHeaders: func(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*qkcnet.RootHeadersResult, error) {
 					calls <- struct{}{}
 					return nil, errors.New("business failure")
 				},
