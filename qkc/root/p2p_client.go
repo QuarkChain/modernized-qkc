@@ -26,9 +26,10 @@ import (
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
-// Client is the root chain's outbound P2P API. Cluster peer IDs from the P2P
-// backend callbacks identify query targets.
-type Client interface {
+// RootClient is the root chain's outbound P2P API. The master owns the service
+// lifecycle. Cluster peer IDs supplied to backend callbacks identify the peers
+// to query.
+type RootClient interface {
 	BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error
 	// BroadcastShardTransactions uses the master's P2P connections to relay
 	// transactions to the shard identified by shardChainID on each remote node.

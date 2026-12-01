@@ -24,12 +24,17 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 )
 
-var _ root.Client = (*Service)(nil)
+var _ root.RootClient = (*Service)(nil)
 
 type serviceTestBackend struct {
+	ready         atomic.Bool
 	tip           atomic.Pointer[qkctypes.RootBlockHeader]
 	newTip        func(uint64, *qkctypes.RootBlockHeader) error
 	getRootBlocks func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
+}
+
+func (backend *serviceTestBackend) Ready() bool {
+	return backend.ready.Load()
 }
 
 func (backend *serviceTestBackend) RootTip() *qkctypes.RootBlockHeader {
@@ -54,6 +59,7 @@ func (backend *serviceTestBackend) GetRootBlocks(source uint64, hashes []common.
 func newTestService(t *testing.T) (*Service, *serviceTestBackend) {
 	t.Helper()
 	backend := &serviceTestBackend{}
+	backend.ready.Store(true)
 	backend.tip.Store(&qkctypes.RootBlockHeader{Number: 1})
 	backend.newTip = func(uint64, *qkctypes.RootBlockHeader) error { return nil }
 	localNode := enode.SignNull(new(enr.Record), enode.ID{31: 1})
@@ -155,6 +161,33 @@ func TestServiceRejectsPeerWithoutBackend(t *testing.T) {
 	_, done := startServicePeer(t, service, enode.ID{31: 2})
 	if err := await(t, done); !errors.Is(err, errBackendUnbound) {
 		t.Fatalf("unbound protocol returned %v, want %v", err, errBackendUnbound)
+	}
+}
+
+func TestServiceRejectsPeerUntilBackendReady(t *testing.T) {
+	service, backend := newTestService(t)
+	backend.ready.Store(false)
+	active := make(chan uint64, 1)
+	backend.newTip = func(source uint64, _ *qkctypes.RootBlockHeader) error {
+		active <- source
+		return nil
+	}
+
+	id := enode.ID{31: 2}
+	_, rejected := startServicePeer(t, service, id)
+	if err := await(t, rejected); !errors.Is(err, errBackendNotReady) {
+		t.Fatalf("unready protocol returned %v, want %v", err, errBackendNotReady)
+	}
+	if count := countServicePeers(service); count != 0 {
+		t.Fatalf("unready service registered %d peers", count)
+	}
+
+	backend.ready.Store(true)
+	remote, _ := startServicePeer(t, service, id)
+	replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+	peerID := await(t, active)
+	if _, err := service.peerForSend(peerID); err != nil {
+		t.Fatalf("ready service did not admit peer: %v", err)
 	}
 }
 
@@ -622,11 +655,12 @@ func TestServiceRootRPCOverGeth(t *testing.T) {
 				return []*qkctypes.RootBlock{want}, nil
 			},
 		}
+		backend.ready.Store(true)
 		backend.tip.Store(want.Header())
 		service, err := NewService(ServiceConfig{
 			NetworkID:   42,
 			GenesisHash: common.Hash{1},
-			LocalNode:   func() *enode.Node { return stack.Server().Self() },
+			LocalNode:   stack.Server().Self,
 		})
 		if err != nil {
 			t.Fatal(err)

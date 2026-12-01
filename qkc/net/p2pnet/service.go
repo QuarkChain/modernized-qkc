@@ -41,16 +41,22 @@ import (
 const protocolVersion = 1
 
 var (
-	errServiceClosed  = errors.New("QKC peer service closed")
-	errBackendUnbound = errors.New("QKC peer service has no root backend")
+	errServiceClosed   = errors.New("QKC peer service closed")
+	errBackendUnbound  = errors.New("QKC peer service has no root backend")
+	errBackendNotReady = errors.New("QKC root backend not ready")
 )
 
-// RootBackend supplies root-chain business operations to Service.
-// NewTip receives the peer's HELLO head after registration. It can run
-// concurrently with later tip announcements from the same peer, so the backend
-// must accept out-of-order delivery and ignore stale or duplicate tips.
+// RootBackend supplies the root-chain operations that Service calls for peers.
+// NewTip receives the peer's HELLO head after registration and can run
+// concurrently with later announcements from the same peer. It should enqueue
+// synchronization work and ignore stale or duplicate tips.
+// Backend calls must return when the owner cancels backend work at shutdown.
 type RootBackend interface {
 	PeerRequestHandler
+
+	// Ready reports whether cluster initialization has completed and the
+	// backend can serve peers. It must return promptly.
+	Ready() bool
 
 	// RootTip returns a read-only snapshot of the current local root head for
 	// each HELLO exchange.
@@ -61,13 +67,14 @@ type ServiceConfig struct {
 	NetworkID   uint64
 	GenesisHash common.Hash
 	// LocalNode supplies the advertised endpoint and authenticated identity.
-	// The owner can pass a getter for its running geth server's Self node.
+	// With geth, capture stack.Server().Self during assembly. Each HELLO then
+	// reads the current record without taking the node lock during rollback.
 	LocalNode func() *enode.Node
 	Logger    log.Logger
 }
 
-// Service owns active QKC peer connections. The node owner binds the root
-// backend and registers Protocols before starting geth.
+// Service owns the QKC subprotocol and its peer connections. The owner binds
+// the root backend and registers Protocols before starting geth.
 type Service struct {
 	cfg     ServiceConfig
 	backend RootBackend
@@ -94,8 +101,8 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}, nil
 }
 
-// BindBackend installs the root handlers. The owner calls it once after
-// construction, before starting geth or using the service concurrently.
+// BindBackend installs the root handlers once, before concurrent use.
+// When the owner registers Protocols with geth, bind before starting the node.
 func (service *Service) BindBackend(backend RootBackend) error {
 	if backend == nil {
 		return errBackendUnbound
@@ -107,6 +114,8 @@ func (service *Service) BindBackend(backend RootBackend) error {
 	return nil
 }
 
+// Protocols returns the QKC subprotocol for registration before geth starts.
+// Its Run callback rejects peers until the backend is ready.
 func (service *Service) Protocols() []p2p.Protocol {
 	// Reserve one devp2p message code (frameCode 0) for all QKC frames.
 	// The QKC opcode is carried inside each frame.
@@ -117,7 +126,7 @@ func (service *Service) Protocols() []p2p.Protocol {
 
 // Close stops admitting peers, cancels HELLO exchanges, disconnects peers and
 // waits for protocol callbacks and admitted handlers. The owner must call it
-// outside peer callbacks.
+// outside peer callbacks and wait for it before releasing backend resources.
 func (service *Service) Close() error {
 	service.mu.Lock()
 	service.cancel()
@@ -150,6 +159,9 @@ func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 	service.mu.Unlock()
 	defer service.peerRuns.Done()
 
+	if !service.backend.Ready() {
+		return errBackendNotReady
+	}
 	localHello, err := service.buildHelloMessage()
 	if err != nil {
 		return err
@@ -197,7 +209,7 @@ func (service *Service) startPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) (*Peer
 		Handler:       service.backend,
 		Logger:        service.cfg.Logger,
 		Forwarder: func(*big.Int, *wire.ClusterFrame) error {
-			// TODO: Hand off to the destination Slave once shard routing is wired up.
+			// TODO: Hand off to the destination slave once shard routing is wired up.
 			return errors.New("shard routing unavailable")
 		},
 	})

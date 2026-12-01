@@ -16,9 +16,9 @@ import (
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
-// PeerRequestHandler serves root-chain traffic received from peers. Calls may
-// run concurrently. Errors close the peer connection. peerID is the locally
-// assigned cluster peer ID; all payloads are decoded before calling the handler.
+// PeerRequestHandler handles decoded root-chain traffic from peers. Calls may
+// run concurrently. A returned error closes the peer connection. peerID is the
+// locally assigned cluster peer ID.
 // Retrieval handlers may return fewer items than requested. Business services
 // must bound lookup work and response bytes while gathering items, accounting
 // for the complete wire message, including SSZ offsets and the root tip.
@@ -56,17 +56,9 @@ type PeerConn struct {
 	handler       PeerRequestHandler
 }
 
-// NewPeerConn wraps a geth peer without starting it. On error the caller retains
-// ownership of the transport. The caller supplies a nonzero cluster peer ID.
-// The caller must complete the HELLO exchange and service-level admission checks
-// before allocating the ID, constructing this connection, and calling Start.
-// The service owns the handshake: both sides send HELLO and concurrently read
-// the first incoming frame, which must be a root-chain HELLO with RPC ID zero.
-// An overall timeout covers sending and receiving; failure or invalid HELLO
-// disconnects the geth peer. This uses the protocol MsgReadWriter directly,
-// before PeerConn starts reading. The service must also create internal virtual
-// shard connections before starting and publishing PeerConn. Keeping this setup
-// in the service avoids handshake-state checks in the business handlers.
+// NewPeerConn wraps a geth peer without starting its reader. The caller supplies
+// a nonzero cluster peer ID and completes the HELLO exchange before calling
+// Start. On error, the caller retains ownership of the transport.
 func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 	if cfg.ClusterPeerID == 0 {
 		return nil, errors.New("cluster peer ID must not be zero")
