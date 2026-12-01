@@ -28,6 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/lru"
 	posw "github.com/ethereum/go-ethereum/consensus/poswroot"
+	coretypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/internal/syncx"
@@ -498,14 +499,14 @@ func (c *RootChain) RootTip() *types.RootBlockHeader {
 }
 
 // CreateBlockToMine builds an unsigned, unsealed candidate on the initialized root tip.
-// Parent selection waits for in-flight chain writes, including root delivery.
+// It waits for in-flight root delivery before querying shards and selects the
+// parent after the header request returns.
 // TODO(sync): Skip candidate construction while the root synchronizer is running.
 func (c *RootChain) CreateBlockToMine(ctx context.Context, coinbase common.Address) (*types.RootBlock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	parent, err := c.GetRootTipWithLock()
-	if err != nil || !c.Ready() {
+	if _, err := c.GetRootTipWithLock(); err != nil || !c.Ready() {
 		return nil, errChainNotReady
 	}
 	// A pending shard RPC must stop on either request cancellation or shutdown.
@@ -513,7 +514,22 @@ func (c *RootChain) CreateBlockToMine(ctx context.Context, coinbase common.Addre
 	defer cancel()
 	stop := context.AfterFunc(c.backendCtx, cancel)
 	defer stop()
-	return c.builder.BuildBlock(ctx, RootBlockArgs{Parent: parent, Coinbase: coinbase})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	headers, err := c.client.GetUnconfirmedHeaderList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := c.GetRootTipWithLock()
+	if err != nil || !c.Ready() {
+		return nil, errChainNotReady
+	}
+	// A nil ShardHeaders argument asks the builder to fetch them again.
+	if headers == nil {
+		headers = map[string][]*coretypes.Header{}
+	}
+	return c.builder.BuildBlock(ctx, RootBlockArgs{Parent: parent, Coinbase: coinbase, ShardHeaders: headers})
 }
 
 // GetRootTipWithLock waits for chain writes, including Init and root delivery,
