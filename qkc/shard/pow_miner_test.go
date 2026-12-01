@@ -95,16 +95,18 @@ func TestPoWMinerGetWork(t *testing.T) {
 	testPoWMiner(t, func(t *testing.T) {
 		env, m := newPoWMinerEnv(t, mining.PoWMinerConfig{})
 		a, b := common.Address{0xaa}, common.Address{0xbb}
+		// The header timestamp has whole-second precision. Cache it half a second later.
+		time.Sleep(500 * time.Millisecond)
 		first := getWork(t, m, a)
-		time.Sleep(mining.DefaultWorkRefresh - time.Second)
+		time.Sleep(time.Until(time.Unix(int64(first.Time), 0).Add(mining.DefaultWorkRefresh)))
 		if work := getWork(t, m, a); work.SealHash != first.SealHash {
-			t.Fatal("current work was rebuilt")
+			t.Fatal("work was rebuilt at exactly the maximum header age")
 		}
 		other := getWork(t, m, b)
 		if other.SealHash == first.SealHash {
 			t.Fatal("coinbases share work")
 		}
-		time.Sleep(time.Second)
+		time.Sleep(time.Millisecond)
 		refreshed := getWork(t, m, a)
 		if refreshed.SealHash == first.SealHash || refreshed.Time <= first.Time {
 			t.Fatal("expired work was not rebuilt")
@@ -170,7 +172,7 @@ func TestPoWMinerSubmitWork(t *testing.T) {
 			t.Fatalf("unknown work: %v", err)
 		}
 		first := getWork(t, m, a)
-		time.Sleep(mining.DefaultWorkRefresh)
+		time.Sleep(mining.DefaultWorkRefresh + time.Millisecond)
 		second := getWork(t, m, a)
 		other := getWork(t, m, b)
 		// Superseded work is accepted while its parent is the head.
@@ -281,6 +283,9 @@ func TestPoWMinerLocal(t *testing.T) {
 		}
 		// Expired work is replaced.
 		refreshed := <-search.works
+		if until := time.Unix(int64(third.Time), 0).Add(mining.DefaultWorkRefresh); !time.Now().After(until) {
+			t.Fatalf("local search refreshed at %v, work valid through %v", time.Now(), until)
+		}
 		if refreshed.SealHash == third.SealHash || refreshed.Number != 3 {
 			t.Fatal("local search did not refresh expired work")
 		}
