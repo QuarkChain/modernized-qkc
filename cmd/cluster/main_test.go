@@ -1,0 +1,443 @@
+// Copyright 2026 The go-ethereum Authors
+// This file is part of go-ethereum.
+//
+// go-ethereum is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// go-ethereum is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with go-ethereum. If not, see <http://www.gnu.org/licenses/>.
+
+//go:build unix
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/node"
+	"github.com/ethereum/go-ethereum/qkc/config"
+	"github.com/ethereum/go-ethereum/qkc/rawdb"
+	"github.com/ethereum/go-ethereum/rpc"
+)
+
+func TestClusterDevnetRestart(t *testing.T) {
+	t.Setenv("GETH_NETWORKID", "99")
+	binDir := t.TempDir()
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", binDir+string(os.PathSeparator), "./cmd/cluster", "./cmd/geth")
+	build.Dir = filepath.Join("..", "..")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build cluster and geth: %v\n%s", err, output)
+	}
+	executable := filepath.Join(binDir, "cluster")
+	dir := t.TempDir()
+	configDir := filepath.Join("qkc", "config", "devnet")
+	dest := filepath.Join(dir, configDir)
+	if err := os.MkdirAll(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	type nodeConfig struct {
+		file, ipc            string
+		privatePort, rpcPort int
+	}
+	configs := []nodeConfig{
+		{"root.toml", "qkc-master.ipc", 18491, 18391},
+		{"shard-100001.toml", "qkc-shard-100001.ipc", 38000, 18545},
+		{"shard-100002.toml", "qkc-shard-100002.ipc", 38001, 18546},
+	}
+	ports := reserveClusterPorts(t, 2*len(configs))
+	endpoints := make([]string, len(configs))
+	for i, cfg := range configs {
+		original, err := os.ReadFile(filepath.Join("..", "..", configDir, cfg.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		replacer := strings.NewReplacer(
+			fmt.Sprintf("PrivatePort = %d", cfg.privatePort), fmt.Sprintf("PrivatePort = %d", ports[2*i]),
+			fmt.Sprintf("HTTPPort = %d", cfg.rpcPort), fmt.Sprintf("HTTPPort = %d", ports[2*i+1]),
+			"ListenAddr = \":30303\"", "ListenAddr = \"\"\nNoDial = true",
+			fmt.Sprintf("IPCPath = %q", cfg.ipc), "IPCPath = \"\"",
+		)
+		if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(replacer.Replace(string(original))), 0600); err != nil {
+			t.Fatal(err)
+		}
+		endpoints[i] = fmt.Sprintf("http://127.0.0.1:%d", ports[2*i+1])
+	}
+	// The deployment keeps its relative DataDir values and uses the CLI's default
+	// devnet location, both resolved from the temporary working directory.
+	shards := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
+		return syscall.Kill(-p.Pid, syscall.SIGINT) // Terminal Ctrl-C targets the foreground group.
+	}, "--devnet")
+	genesis := checkStoredGenesis(t, dir, shards)
+	rootPath := filepath.Join(dest, "root.toml")
+	contents, err := os.ReadFile(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutGenesis, _, found := strings.Cut(string(contents), "[Root.Genesis]")
+	if !found {
+		t.Fatal("devnet root TOML has no genesis section")
+	}
+	if err := os.WriteFile(rootPath, []byte(withoutGenesis), 0600); err != nil {
+		t.Fatal(err)
+	}
+	shards = checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
+		return p.Signal(syscall.SIGTERM)
+	}, "--config", rootPath)
+	if restarted := checkStoredGenesis(t, dir, shards); restarted != genesis {
+		t.Fatalf("root genesis changed across restart: %s -> %s", genesis, restarted)
+	}
+	t.Run("unexpected shard exit", func(t *testing.T) {
+		checkCluster(t, executable, dir, endpoints, 1, func(_ *os.Process, pids []int) error {
+			return signalProcess(pids[0], os.Kill)
+		}, "--config", rootPath)
+	})
+	t.Run("slow shutdown reports forced exit", func(t *testing.T) {
+		checkCluster(t, executable, dir, endpoints, 1, func(p *os.Process, pids []int) error {
+			if err := signalProcess(pids[0], syscall.SIGSTOP); err != nil {
+				return err
+			}
+			defer signalProcess(pids[0], syscall.SIGCONT)
+			if err := p.Signal(syscall.SIGTERM); err != nil {
+				return err
+			}
+			// Outlast the previous ten-second forced shutdown deadline.
+			time.Sleep(11 * time.Second)
+			return signalProcess(pids[0], os.Kill)
+		}, "--config", rootPath)
+	})
+	t.Run("occupied shard endpoint", func(t *testing.T) {
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: ports[2]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, executable, "--config", rootPath)
+		cmd.Dir = dir
+		output, err := cmd.CombinedOutput()
+		if err == nil || ctx.Err() != nil || !strings.Contains(string(output), "address already in use") {
+			t.Fatalf("expected a shard bind failure: %v\n%s", err, output)
+		}
+		// Any connection the master attempted is still in the listen backlog.
+		listener.SetDeadline(time.Now().Add(100 * time.Millisecond))
+		conn, err := listener.Accept()
+		if err == nil {
+			conn.Close()
+			t.Fatal("master connected to a listener owned by another process")
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("launcher exits before master connects", func(t *testing.T) {
+		// Keep the second child before its acknowledgement while the first
+		// runs real geth. No master connection can supervise the first shard.
+		bin := t.TempDir()
+		if err := os.Link(executable, filepath.Join(bin, "cluster")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("QKC_TEST_GETH", filepath.Join(binDir, "geth"))
+		shim := `#!/bin/sh
+case "$2" in
+  *100002.toml) exec cat ;;
+esac
+exec "$QKC_TEST_GETH" "$@"
+`
+		if err := os.WriteFile(filepath.Join(bin, "geth"), []byte(shim), 0700); err != nil {
+			t.Fatal(err)
+		}
+		logfile, err := os.CreateTemp(t.TempDir(), "cluster.log")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer logfile.Close()
+		cmd := exec.Command(filepath.Join(bin, "cluster"), "--config", rootPath)
+		cmd.Dir, cmd.Stdout, cmd.Stderr = dir, logfile, logfile
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if cmd.ProcessState == nil {
+				cmd.Process.Kill()
+				cmd.Wait()
+			}
+			if t.Failed() {
+				data, _ := os.ReadFile(logfile.Name())
+				for _, pid := range shardProcessIDs(string(data)) {
+					signalProcess(pid, os.Kill)
+				}
+				t.Log(string(data))
+			}
+		}()
+		client, err := rpc.Dial(endpoints[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var chainID hexutil.Uint64
+		for client.CallContext(ctx, &chainID, "eth_chainId") != nil {
+			if ctx.Err() != nil {
+				t.Fatal("first shard failed to start")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Wait(); err == nil {
+			t.Fatal("expected launcher to be killed")
+		}
+		// Node releases the data directory after closing RPC and flushing its
+		// databases. Reopening it also works when PID 1 is slow to reap.
+		shardDir := filepath.Join(dir, "qkc-data", "devnet", "shard-100001")
+		for {
+			next, err := node.New(&node.Config{Name: "geth", DataDir: shardDir})
+			if err == nil {
+				if err := next.Close(); err != nil {
+					t.Fatal(err)
+				}
+				break
+			}
+			if !errors.Is(err, node.ErrDatadirUsed) || ctx.Err() != nil {
+				t.Fatalf("reopen shard after launcher exit: %v", err)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
+}
+
+func reserveClusterPorts(t *testing.T, count int) []int {
+	t.Helper()
+	var listeners []net.Listener
+	defer func() {
+		for _, l := range listeners {
+			l.Close()
+		}
+	}()
+	var ports []int
+	for range count {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners = append(listeners, l)
+		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
+	}
+	return ports
+}
+
+func checkCluster(t *testing.T, executable, dir string, endpoints []string, wantExit int, stop func(*os.Process, []int) error, flags ...string) []common.Hash {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	output, err := os.CreateTemp(t.TempDir(), "cluster-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	logOutput := func() string {
+		data, err := os.ReadFile(output.Name())
+		if err != nil {
+			t.Error(err)
+		}
+		return string(data)
+	}
+	cmd := exec.Command(executable, flags...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, output, output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = cmd.Wait()
+	}()
+	stopRequested := false
+	defer func() {
+		if !stopRequested {
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				t.Error(err)
+			}
+		}
+		select {
+		case <-done:
+			if got := cmd.ProcessState.ExitCode(); stopRequested && got != wantExit {
+				t.Errorf("cluster exit status = %d, want %d: %v", got, wantExit, runErr)
+			}
+		case <-time.After(15 * time.Second):
+			t.Error("cluster did not finish shutdown")
+			cmd.Process.Kill()
+			<-done
+		}
+		logs := logOutput()
+		for _, pid := range shardProcessIDs(logs) {
+			if err := signalProcess(pid, syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
+				t.Errorf("shard process %d was not reaped: %v", pid, err)
+				if err == nil {
+					signalProcess(pid, os.Kill)
+				}
+			}
+		}
+		if t.Failed() {
+			t.Log(logs)
+		}
+	}()
+
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for !strings.Contains(logOutput(), "Cluster ready") {
+		select {
+		case <-done:
+			t.Fatalf("cluster exited before readiness: %v", runErr)
+		case <-ctx.Done():
+			t.Fatal("cluster did not become ready:", ctx.Err())
+		case <-tick.C:
+		}
+	}
+	pids := shardProcessIDs(logOutput())
+	if len(pids) != 2 || pids[0] == pids[1] {
+		t.Fatalf("expected two distinct shard processes, got %v", pids)
+	}
+	for _, pid := range pids {
+		if group, err := syscall.Getpgid(pid); err != nil || group == cmd.Process.Pid {
+			t.Fatalf("shard %d process group = %d, launcher group = %d: %v", pid, group, cmd.Process.Pid, err)
+		}
+		if pid == cmd.Process.Pid {
+			t.Fatalf("shard process has the root PID %d", pid)
+		}
+		if err := signalProcess(pid, syscall.Signal(0)); err != nil {
+			t.Fatalf("shard process %d is unavailable: %v", pid, err)
+		}
+	}
+
+	call := func(endpoint, method string, result any, args ...any) {
+		t.Helper()
+		client, err := rpc.DialContext(ctx, endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		if err := client.CallContext(ctx, result, method, args...); err != nil {
+			t.Fatalf("%s at %s: %v", method, endpoint, err)
+		}
+	}
+
+	var version string
+	call(endpoints[0], "web3_clientVersion", &version)
+	if version == "" {
+		t.Fatal("root returned an empty client version")
+	}
+	var shardHashes []common.Hash
+	for i, endpoint := range endpoints[1:] {
+		var network string
+		call(endpoint, "net_version", &network)
+		if network != "2" {
+			t.Fatalf("shard network = %q, want the configured network 2", network)
+		}
+		var chainID hexutil.Uint64
+		call(endpoint, "eth_chainId", &chainID)
+		if want := hexutil.Uint64(100001 + i); chainID != want {
+			t.Fatalf("shard at %s has chain ID %d, want %d", endpoint, chainID, want)
+		}
+		var genesis struct{ Hash common.Hash }
+		call(endpoint, "eth_getBlockByNumber", &genesis, "0x0", false)
+		shardHashes = append(shardHashes, genesis.Hash)
+		// The shard rejects work until it has received its root checkpoint.
+		var work struct{ SealHash common.Hash }
+		call(endpoint, "qkc_getWork", &work, common.Address{19: byte(i + 1)})
+		if work.SealHash == (common.Hash{}) {
+			t.Fatalf("shard %d returned empty mining work", chainID)
+		}
+	}
+	if err := stop(cmd.Process, pids); err != nil {
+		t.Fatal(err)
+	}
+	stopRequested = true
+	return shardHashes
+}
+
+// After shutdown, compare the persisted R0 headers with each shard's RPC response.
+func checkStoredGenesis(t *testing.T, dir string, shardHashes []common.Hash) common.Hash {
+	t.Helper()
+	cfg, err := config.LoadRoot(filepath.Join(dir, devnetConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Node.DataDir = filepath.Join(dir, cfg.Node.DataDir)
+	stack, err := node.New(&cfg.Node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stack.Close()
+	db, err := stack.OpenDatabaseWithOptions("rootchaindata", node.DatabaseOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	hash := rawdb.ReadRootCanonicalHash(db, 0)
+	genesis := rawdb.ReadRootBlock(db, hash)
+	if genesis == nil || genesis.Hash() != hash || genesis.Number() != 0 {
+		t.Fatalf("invalid canonical R0 at %s", hash)
+	}
+	headers := genesis.ShardBlockHeaders()
+	if len(headers) != len(shardHashes) {
+		t.Fatalf("R0 contains %d shard headers, want %d", len(headers), len(shardHashes))
+	}
+	for i, header := range headers {
+		if got := header.Hash(); got != shardHashes[i] {
+			t.Fatalf("R0 shard header %d has hash %s, want %s", i, got, shardHashes[i])
+		}
+	}
+	return hash
+}
+
+func shardProcessIDs(logs string) []int {
+	var pids []int
+	for line := range strings.SplitSeq(logs, "\n") {
+		if !strings.Contains(line, "Started shard process") {
+			continue
+		}
+		for _, field := range strings.Fields(line) {
+			if value, ok := strings.CutPrefix(field, "pid="); ok {
+				if pid, err := strconv.Atoi(strings.ReplaceAll(value, ",", "")); err == nil && pid > 0 {
+					pids = append(pids, pid)
+				}
+			}
+		}
+	}
+	return pids
+}
+
+func signalProcess(pid int, signal os.Signal) error {
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	defer process.Release()
+	return process.Signal(signal)
+}

@@ -18,10 +18,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"sort"
+	"syscall"
 
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/cmd/utils"
@@ -320,6 +324,33 @@ func geth(ctx *cli.Context) error {
 	defer stack.Close()
 
 	startNode(ctx, stack, false)
+	if ctx.String(configFileFlag.Name) != "" {
+		// Configured shards use stdin/stdout for launcher supervision.
+		// Start has bound the private listener. EOF on stdin requests shutdown,
+		// including if the launcher exits before the master connects.
+		signal.Ignore(syscall.SIGPIPE)
+		if _, err := fmt.Fprintln(os.Stdout, stack.Config().PrivateHost, stack.Config().PrivatePort); err != nil {
+			return err
+		}
+		parentGone := make(chan struct{})
+		go func() {
+			io.Copy(io.Discard, os.Stdin)
+			close(parentGone)
+		}()
+		stopped := make(chan struct{})
+		go func() {
+			stack.Wait()
+			close(stopped)
+		}()
+		select {
+		case <-parentGone:
+			if err := stack.Close(); err != nil && !errors.Is(err, node.ErrNodeStopped) {
+				return err
+			}
+		case <-stopped:
+		}
+		return nil
+	}
 	stack.Wait()
 	return nil
 }

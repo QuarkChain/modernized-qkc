@@ -1,5 +1,5 @@
-# Standalone chain 100001, using the native geth TOML schema.
-# Run from the repository root: build/bin/geth --config qkc/config/devnet/shard-100001.toml
+# Devnet shard 100001, using the native geth TOML schema.
+# Start the cluster from the repository root with build/bin/cluster --devnet.
 # Runtime paths are relative to the working directory.
 
 [Eth]

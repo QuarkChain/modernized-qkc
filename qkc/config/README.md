@@ -1,19 +1,45 @@
 # QKC deployment configuration
 
-## Start local devnet shards with geth
+## Start a local devnet cluster
+
+On Unix, run these commands from the repository root.
+
+```sh
+make cluster
+build/bin/cluster --devnet
+```
+
+`--devnet` selects `qkc/config/devnet/root.toml`. The launcher runs the root
+node and runs `geth --config` for each TOML in `Root.ShardConfigs`.
+The default cluster runs three processes. `make cluster` builds both
+executables in `build/bin`.
+Use `--config <root.toml>` for another deployment. Relative shard config
+paths resolve from the root TOML, and relative data directories resolve from
+the current working directory. Configure each shard in its TOML. The launcher
+clears inherited `GETH_*` flag overrides for its children.
+
+With `--config`, geth reports its private endpoint on stdout after startup and
+closes when stdin reaches EOF. The launcher owns these pipes for each shard.
+
+After `Cluster ready`, these RPC methods are available on loopback.
+
+| Node | HTTP RPC address |
+| --- | --- |
+| Root | `127.0.0.1:18391` (`web3_clientVersion`) |
+| Shard 100001 | `127.0.0.1:18545` (`eth_chainId`) |
+| Shard 100002 | `127.0.0.1:18546` (`eth_chainId`) |
+
+Ctrl-C closes root first and waits for the shards to flush their databases and
+exit. Run the same command again to reopen the databases and restore the shards
+from the root's latest checkpoint.
+
+## Devnet shard configurations
 
 The [devnet](devnet) directory contains a self-contained geth configuration for
 each shard, including its node settings, Genesis allocation and consensus rules.
 Startup loads the configuration selected by `--config`. Both configurations use
-geth's native `[Node]`, `[Eth]`, and `[Eth.Genesis]` sections. No `geth init` command is needed.
-
-```sh
-make geth
-
-# Run either shard from the repository root.
-build/bin/geth --config qkc/config/devnet/shard-100001.toml
-build/bin/geth --config qkc/config/devnet/shard-100002.toml
-```
+geth's native `[Node]`, `[Eth]`, and `[Eth.Genesis]` sections.
+The cluster launcher starts these configurations and initializes their databases.
 
 | Configuration | Chain ID | HTTP endpoint | Data directory |
 | --- | --- | --- | --- |
@@ -21,8 +47,7 @@ build/bin/geth --config qkc/config/devnet/shard-100002.toml
 | [shard-100002.toml](devnet/shard-100002.toml) | 100002 | `127.0.0.1:18546` | `./qkc-data/devnet/shard-100002` |
 
 Each shard also has its own IPC filename. Runtime data under `qkc-data/` is ignored
-by Git. With this binary on `PATH`, a configuration copied to `shard.toml` starts with
-`geth --config shard.toml`. Relative data paths resolve from the working directory.
+by Git. Relative data paths resolve from the working directory.
 
 ### Milestone 1: external mining
 
@@ -246,9 +271,9 @@ the local mining recipient.
 Load the file with `config.LoadRoot(path)` and call
 `root.BuildRootGenesis(cfg.Genesis, cfg.ShardGeneses())` to derive R0 offline.
 
-Set both `Node.PrivateHost` and `Node.PrivatePort` to configure the root private
-RPC listener. The root can bind a wildcard address. Shard endpoints require
-concrete hosts for dialing. Each configured private endpoint must be distinct.
+The master dials each shard at its `Node.PrivateHost` and `Node.PrivatePort`.
+Shard endpoints require distinct addresses and concrete hosts for dialing.
+The root node serves `web3_clientVersion` over the configured HTTP and IPC endpoints.
 
 ## Initialize a local root database
 

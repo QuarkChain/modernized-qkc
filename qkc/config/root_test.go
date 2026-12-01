@@ -77,7 +77,12 @@ func TestLoadRoot(t *testing.T) {
 		t.Fatalf("got %d shards", len(cfg.Shards))
 	}
 	for i, id := range []int64{100001, 100002} {
-		g, slave := cfg.Shards[i].Genesis, cfg.Shards[i].Slave
+		shard := cfg.Shards[i]
+		wantPath := filepath.Join(filepath.Dir(path), "shard-"+strconv.FormatInt(id, 10)+".toml")
+		if shard.Path != wantPath {
+			t.Fatalf("shard %d: TOML path = %q, want %q", id, shard.Path, wantPath)
+		}
+		g, slave := shard.Genesis, shard.Slave
 		if g.Config.ChainID.Cmp(big.NewInt(id)) != 0 || slave.ChainID.Cmp(big.NewInt(id)) != 0 ||
 			slave.Host != "127.0.0.1" || int(slave.Port) != 38000+i || !cfg.Genesis.Config.EqualNetworkRules(g.Config.QuarkChain) {
 			t.Fatalf("shard %d: got genesis for %v, endpoint %+v", id, g.Config.ChainID, slave)
