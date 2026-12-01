@@ -78,6 +78,49 @@ func newApp() *cli.App {
 }
 
 func runCluster(parent context.Context, cfg *config.RootConfig, writer io.Writer) (err error) {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+
+	// All shards inherit the read end. Closing the only writer shuts them down,
+	// including if the launcher disappears before the master connects.
+	lifetime, shutdown, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer lifetime.Close()
+	var children errgroup.Group
+	defer func() {
+		shutdown.Close()
+		if childErr := children.Wait(); childErr != nil && !errors.Is(err, childErr) {
+			err = errors.Join(err, childErr)
+		}
+	}()
+
+	if err := startShards(ctx, cancel, cfg.Shards, lifetime, &children); err != nil {
+		return err
+	}
+	if ctx.Err() == nil {
+		stack, createErr := node.New(&cfg.Node)
+		if createErr != nil {
+			return fmt.Errorf("create root node: %w", createErr)
+		}
+		defer func() {
+			if closeErr := stack.Close(); closeErr != nil && !errors.Is(closeErr, node.ErrNodeStopped) {
+				err = errors.Join(err, closeErr)
+			}
+		}()
+		if err := runRoot(ctx, cancel, stack, cfg, writer); err != nil {
+			return err
+		}
+	}
+	if parent.Err() != nil {
+		return nil // A terminal signal requests a clean shutdown.
+	}
+	return context.Cause(ctx)
+}
+
+// startShards waits for every child to confirm its private listener, or for cancellation.
+func startShards(ctx context.Context, cancel context.CancelCauseFunc, shards []config.ShardConfig, lifetime *os.File, children *errgroup.Group) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate cluster executable: %w", err)
@@ -86,39 +129,16 @@ func runCluster(parent context.Context, cfg *config.RootConfig, writer io.Writer
 	if err != nil {
 		return fmt.Errorf("locate geth alongside cluster (run make cluster): %w", err)
 	}
-	// All shards inherit the read end. Closing the only writer shuts them down,
-	// including if the launcher disappears before the master connects.
-	lifetime, shutdown, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer lifetime.Close()
-	ctx, cancel := context.WithCancelCause(parent)
-	defer cancel(nil)
-	stopReason := func() error {
-		if parent.Err() != nil {
-			return nil // A terminal signal requests a clean shutdown.
-		}
-		return context.Cause(ctx)
-	}
-	var shards errgroup.Group
-	defer func() {
-		shutdown.Close()
-		if childErr := shards.Wait(); childErr != nil && !errors.Is(err, childErr) {
-			err = errors.Join(err, childErr)
-		}
-	}()
-
 	// geth applies GETH_* flags after loading TOML. Each shard must use the
 	// deployment that LoadRoot validated, including its network and data dir.
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return strings.HasPrefix(strings.ToUpper(key), "GETH_")
 	})
-	ready := make(chan struct{}, len(cfg.Shards))
-	for _, shard := range cfg.Shards {
+	ready := make(chan struct{}, len(shards))
+	for _, shard := range shards {
 		if ctx.Err() != nil {
-			return stopReason()
+			return nil
 		}
 		id := shard.Slave.ChainID.String()
 		child := exec.Command(geth, "--config", shard.Path)
@@ -134,43 +154,40 @@ func runCluster(parent context.Context, cfg *config.RootConfig, writer io.Writer
 			return fmt.Errorf("start shard %s: %w", id, err)
 		}
 		log.Info("Started shard process", "chain", id, "pid", child.Process.Pid)
-		shards.Go(func() error {
-			output := bufio.NewReader(stdout)
-			line, _ := output.ReadString('\n')
-			if line == fmt.Sprintf("%s %d\n", shard.Slave.Host, shard.Slave.Port) {
-				ready <- struct{}{}
-			} else {
-				cancel(fmt.Errorf("shard %s did not confirm its private endpoint: %q", id, strings.TrimSpace(line)))
-			}
-			io.Copy(os.Stderr, output)
-			if err := child.Wait(); err != nil {
-				err = fmt.Errorf("shard %s: %w", id, err)
-				cancel(err)
-				return err
-			}
-			cancel(fmt.Errorf("shard %s stopped unexpectedly", id))
-			return nil
+		children.Go(func() error {
+			return waitShard(child, stdout, shard, ready, cancel)
 		})
 	}
-	for range cfg.Shards {
+	for range shards {
 		select {
 		case <-ctx.Done():
-			return stopReason()
+			return nil
 		case <-ready:
 		}
 	}
-	if ctx.Err() != nil {
-		return stopReason()
+	return nil
+}
+
+func waitShard(child *exec.Cmd, stdout io.Reader, shard config.ShardConfig, ready chan<- struct{}, cancel context.CancelCauseFunc) error {
+	id := shard.Slave.ChainID
+	output := bufio.NewReader(stdout)
+	line, _ := output.ReadString('\n')
+	if line == fmt.Sprintf("%s %d\n", shard.Slave.Host, shard.Slave.Port) {
+		ready <- struct{}{}
+	} else {
+		cancel(fmt.Errorf("shard %s did not confirm its private endpoint: %q", id, strings.TrimSpace(line)))
 	}
-	stack, err := node.New(&cfg.Node)
-	if err != nil {
-		return fmt.Errorf("create root node: %w", err)
+	io.Copy(os.Stderr, output)
+	if err := child.Wait(); err != nil {
+		err = fmt.Errorf("shard %s: %w", id, err)
+		cancel(err)
+		return err
 	}
-	defer func() {
-		if closeErr := stack.Close(); closeErr != nil && !errors.Is(closeErr, node.ErrNodeStopped) {
-			err = errors.Join(err, closeErr)
-		}
-	}()
+	cancel(fmt.Errorf("shard %s stopped unexpectedly", id))
+	return nil
+}
+
+func runRoot(ctx context.Context, cancel context.CancelCauseFunc, stack *node.Node, cfg *config.RootConfig, writer io.Writer) error {
 	backend, err := master.New(stack, cfg, node.DatabaseOptions{})
 	if err != nil {
 		return fmt.Errorf("create root backend: %w", err)
@@ -184,16 +201,16 @@ func runCluster(parent context.Context, cfg *config.RootConfig, writer io.Writer
 	}()
 	if err := backend.WaitReady(ctx); err != nil {
 		if err == context.Canceled && ctx.Err() != nil {
-			return stopReason()
+			return nil
 		}
 		return fmt.Errorf("initialize root: %w", err)
 	}
 	if ctx.Err() != nil {
-		return stopReason()
+		return nil
 	}
 	if _, err := fmt.Fprintln(writer, "Cluster ready"); err != nil {
 		return err
 	}
 	<-ctx.Done()
-	return stopReason()
+	return nil
 }
