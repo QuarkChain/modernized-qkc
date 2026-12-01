@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
@@ -39,7 +38,6 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
-	"github.com/ethereum/go-ethereum/rlp"
 )
 
 var _ root.P2PClient = (*Service)(nil)
@@ -495,59 +493,6 @@ func TestServiceBroadcastCombinesPeerWriteErrors(t *testing.T) {
 			t.Fatalf("broadcast error = %v, want write failures from peers 0x2 and 0x3", err)
 		}
 	})
-}
-
-func TestServiceBroadcastsShardTransactions(t *testing.T) {
-	service, backend := newTestService(t)
-	shardChainID := new(big.Int).Lsh(big.NewInt(1), 200)
-	tx := types.NewTx(&types.DynamicFeeTx{ChainID: shardChainID, Nonce: 4})
-	transactions := types.Transactions{tx}
-	if err := service.BroadcastShardTransactions(wire.RootChainID(), transactions); err == nil {
-		t.Fatal("accepted root chain ID for a transaction broadcast")
-	}
-
-	active := make(chan struct{})
-	backend.newTip = func(uint64, *qkctypes.RootBlockHeader) error {
-		close(active)
-		return nil
-	}
-	id := enode.ID{31: 2}
-	remote, _ := startServicePeer(t, service, id)
-	replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
-	await(t, active)
-	sent := make(chan error, 1)
-	go func() { sent <- service.BroadcastShardTransactions(shardChainID, transactions) }()
-	type readResult struct {
-		frame wire.Frame
-		err   error
-	}
-	read := make(chan readResult, 1)
-	go func() {
-		frame, err := (&Transport{rw: remote}).ReadFrame()
-		read <- readResult{frame, err}
-	}()
-	result := await(t, read)
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
-	frame := result.frame.(*wire.P2PFrame)
-	if frame.ChainID.Cmp(shardChainID) != 0 || frame.Opcode != byte(wire.CommandOpNewTransactions) || frame.RPCID != 0 {
-		t.Fatalf("unexpected shard transaction frame: %+v", frame)
-	}
-	var command wire.NewTransactionsCommand
-	if err := command.UnmarshalSSZ(frame.Payload); err != nil {
-		t.Fatal(err)
-	}
-	var decoded types.Transactions
-	if err := rlp.DecodeBytes(command.Transactions, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if len(decoded) != 1 || decoded[0] == nil || decoded[0].Hash() != tx.Hash() {
-		t.Fatalf("decoded transactions = %v, want transaction %s", decoded, tx.Hash())
-	}
-	if err := await(t, sent); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestServiceDisconnectsPeerWhenShardRoutingUnavailable(t *testing.T) {

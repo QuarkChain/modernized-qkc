@@ -21,7 +21,6 @@ import (
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
@@ -31,12 +30,6 @@ import (
 // to query. Broadcasts write to active peers concurrently and wait for all
 // writes to finish, returning the combined errors.
 type P2PClient interface {
-	// BroadcastShardTransactions lets the master announce transactions on behalf
-	// of one shard. All transactions in the batch must belong to shardChainID.
-	// The announcement carries that ID so receiving masters can route it once
-	// shard forwarding is wired up.
-	BroadcastShardTransactions(shardChainID *big.Int, transactions types.Transactions) error
-
 	BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error
 	// SendGetRootHeaders starts at hash when height is nil. To query by height,
 	// pass a zero hash. Reverse walks toward genesis. Results may be partial.

@@ -27,15 +27,12 @@ import (
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
-	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
-	"github.com/ethereum/go-ethereum/rlp"
 )
 
 // protocolVersion is the QKC subprotocol version advertised through devp2p
@@ -314,29 +311,6 @@ func (service *Service) broadcast(send func(*PeerConn) error) error {
 }
 
 // -- Outbound business API ---------------------------------------------------
-
-// BroadcastShardTransactions originates a one-way shard transaction announcement
-// at the local master. It uses the same master-to-master P2P connections as
-// shard-originated traffic and sets shardChainID as the destination on each peer.
-// All transactions in the batch must belong to that shard.
-func (service *Service) BroadcastShardTransactions(shardChainID *big.Int, transactions types.Transactions) error {
-	if err := conn.ValidateSlaveChainID(shardChainID); err != nil {
-		return err
-	}
-	for i, tx := range transactions {
-		if tx == nil {
-			return fmt.Errorf("nil transaction at index %d", i)
-		}
-	}
-	encoded, err := rlp.EncodeToBytes(transactions)
-	if err != nil {
-		return fmt.Errorf("encode transactions: %w", err)
-	}
-	command := &wire.NewTransactionsCommand{Transactions: encoded}
-	return service.broadcast(func(peer *PeerConn) error {
-		return peer.SendP2PCommand(shardChainID, byte(wire.CommandOpNewTransactions), command)
-	})
-}
 
 // BroadcastNewTip announces the current root tip to all active peers.
 func (service *Service) BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error {
