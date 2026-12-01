@@ -170,7 +170,7 @@ func TestMasterRPCQueries(t *testing.T) {
 		}
 		for field, want := range map[string]interface{}{
 			"hash": genesis.Hash().Hex(), "version": "0x0", "number": "0x0",
-			"timestamp": "0x1", "difficulty": "0x64", "total_difficulty": "0x64",
+			"timestamp": "0x1", "difficulty": "0x64", "totalDifficulty": "0x64",
 			"coinbaseAmount": "0x0", "extraData": "0x", "nonce": "0x0",
 			"signature": "0x" + strings.Repeat("00", 65),
 		} {

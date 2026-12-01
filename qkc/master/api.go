@@ -76,20 +76,20 @@ func (api *API) GetBlockByHash(ctx context.Context, hash common.Hash) (map[strin
 // RootBlockHeader.
 func rpcMarshalRootHeader(header *types.RootBlockHeader) map[string]interface{} {
 	return map[string]interface{}{
-		"version":          hexutil.Uint64(header.Version),
-		"number":           hexutil.Uint64(header.Number),
-		"hash":             header.Hash(),
-		"parentHash":       header.ParentHash,
-		"shardHeaderHash":  header.ShardHeaderHash,
-		"miner":            header.Coinbase,
-		"coinbaseAmount":   hexutil.U256(header.CoinbaseAmount),
-		"timestamp":        hexutil.Uint64(header.Time),
-		"difficulty":       hexutil.U256(header.Difficulty),
-		"total_difficulty": hexutil.U256(header.TotalDifficulty),
-		"extraData":        hexutil.Bytes(header.Extra),
-		"nonce":            hexutil.Uint64(header.Nonce),
-		"mixHash":          header.MixDigest,
-		"signature":        hexutil.Bytes(header.Signature[:]),
+		"version":         hexutil.Uint64(header.Version),
+		"number":          hexutil.Uint64(header.Number),
+		"hash":            header.Hash(),
+		"parentHash":      header.ParentHash,
+		"shardHeaderHash": header.ShardHeaderHash,
+		"miner":           header.Coinbase,
+		"coinbaseAmount":  hexutil.U256(header.CoinbaseAmount),
+		"timestamp":       hexutil.Uint64(header.Time),
+		"difficulty":      hexutil.U256(header.Difficulty),
+		"totalDifficulty": hexutil.U256(header.TotalDifficulty),
+		"extraData":       hexutil.Bytes(header.Extra),
+		"nonce":           hexutil.Uint64(header.Nonce),
+		"mixHash":         header.MixDigest,
+		"signature":       hexutil.Bytes(header.Signature[:]),
 	}
 }
 
