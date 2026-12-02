@@ -32,7 +32,7 @@ import (
 	coretypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/types"
@@ -50,7 +50,7 @@ type rootClient struct {
 	onHeaders    func(context.Context) error
 	broadcastErr error
 	onBroadcast  func(context.Context, *types.RootBlock) error
-	onStakes     func(context.Context, *big.Int, common.Address, common.Hash) (*clusternet.RootChainStakesResult, error)
+	onStakes     func(context.Context, *big.Int, common.Address, common.Hash) (*qkcnet.RootChainStakesResult, error)
 }
 
 func (c *rootClient) Ping(ctx context.Context, block *types.RootBlock) error {
@@ -85,7 +85,7 @@ func (c *rootClient) GetUnconfirmedHeaderList(ctx context.Context) (map[string][
 	return nil, ctx.Err()
 }
 
-func (c *rootClient) GetRootChainStakes(ctx context.Context, chainID *big.Int, coinbase common.Address, hash common.Hash) (*clusternet.RootChainStakesResult, error) {
+func (c *rootClient) GetRootChainStakes(ctx context.Context, chainID *big.Int, coinbase common.Address, hash common.Hash) (*qkcnet.RootChainStakesResult, error) {
 	c.calls = append(c.calls, "stakes")
 	if c.onStakes != nil {
 		return c.onStakes(ctx, chainID, coinbase, hash)
@@ -908,9 +908,9 @@ func TestRootTipWithLockWaitsForWrites(t *testing.T) {
 func TestRootChainStakeQuery(t *testing.T) {
 	f := newRootEnv(t)
 	id, hash, coinbase := big.NewInt(10002), common.Hash{9}, common.Address{10}
-	want := &clusternet.RootChainStakesResult{Stakes: uint256.NewInt(123), Signer: common.Address{11}}
+	want := &qkcnet.RootChainStakesResult{Stakes: uint256.NewInt(123), Signer: common.Address{11}}
 	var rpcCtx context.Context
-	f.client.onStakes = func(ctx context.Context, gotID *big.Int, gotCoinbase common.Address, gotHash common.Hash) (*clusternet.RootChainStakesResult, error) {
+	f.client.onStakes = func(ctx context.Context, gotID *big.Int, gotCoinbase common.Address, gotHash common.Hash) (*qkcnet.RootChainStakesResult, error) {
 		rpcCtx = ctx
 		if gotID.Cmp(id) != 0 || gotCoinbase != coinbase || gotHash != hash {
 			t.Fatal("stake query changed the requested shard, block or account")
@@ -937,16 +937,16 @@ func TestRootChainStakeQuery(t *testing.T) {
 	}
 	failure := &wire.RemoteError{Code: 7}
 	for _, stage := range []string{"zero", "missing response", "missing stakes", "rpc error"} {
-		f.client.onStakes = func(context.Context, *big.Int, common.Address, common.Hash) (*clusternet.RootChainStakesResult, error) {
+		f.client.onStakes = func(context.Context, *big.Int, common.Address, common.Hash) (*qkcnet.RootChainStakesResult, error) {
 			switch stage {
 			case "missing response":
 				return nil, nil
 			case "missing stakes":
-				return &clusternet.RootChainStakesResult{}, nil
+				return &qkcnet.RootChainStakesResult{}, nil
 			case "rpc error":
 				return nil, failure
 			default:
-				return &clusternet.RootChainStakesResult{Stakes: uint256.NewInt(0)}, nil
+				return &qkcnet.RootChainStakesResult{Stakes: uint256.NewInt(0)}, nil
 			}
 		}
 		amount, signer, err := f.chain.GetRootChainStakes(id, hash, coinbase)
@@ -974,7 +974,7 @@ func TestRootChainStakeQueryCancellation(t *testing.T) {
 				if stage == "already canceled" {
 					f.cancel()
 				}
-				f.client.onStakes = func(ctx context.Context, _ *big.Int, _ common.Address, _ common.Hash) (*clusternet.RootChainStakesResult, error) {
+				f.client.onStakes = func(ctx context.Context, _ *big.Int, _ common.Address, _ common.Hash) (*qkcnet.RootChainStakesResult, error) {
 					if stage == "backend shutdown" {
 						f.cancel()
 					}
@@ -994,8 +994,8 @@ func TestRootChainStakeQueryCancellation(t *testing.T) {
 				if stage == "timeout" {
 					// A read timeout expires only this query, not the backend or
 					// future queries against the same confirmed shard state.
-					f.client.onStakes = func(ctx context.Context, _ *big.Int, _ common.Address, _ common.Hash) (*clusternet.RootChainStakesResult, error) {
-						return &clusternet.RootChainStakesResult{Stakes: uint256.NewInt(1)}, ctx.Err()
+					f.client.onStakes = func(ctx context.Context, _ *big.Int, _ common.Address, _ common.Hash) (*qkcnet.RootChainStakesResult, error) {
+						return &qkcnet.RootChainStakesResult{Stakes: uint256.NewInt(1)}, ctx.Err()
 					}
 					if amount, _, err := f.chain.GetRootChainStakes(big.NewInt(10001), common.Hash{9}, common.Address{}); err != nil || amount == nil || amount.Uint64() != 1 {
 						t.Fatal("query timeout affected subsequent stake queries", amount, err)

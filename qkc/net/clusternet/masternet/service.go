@@ -28,7 +28,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
@@ -213,7 +213,7 @@ func (s *Service) connectSlaves(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) connectSlave(ctx context.Context, info clusternet.SlaveInfo) error {
+func (s *Service) connectSlave(ctx context.Context, info qkcnet.SlaveInfo) error {
 	addr := net.JoinHostPort(info.Host, strconv.Itoa(int(info.Port)))
 	dialer := net.Dialer{Timeout: startupNetworkTimeout}
 	var nc net.Conn
@@ -370,7 +370,7 @@ func (s *Service) GetUnconfirmedHeaderList(ctx context.Context) (map[string][]*t
 }
 
 // GetRootChainStakes routes a query to the configured chain.
-func (s *Service) GetRootChainStakes(ctx context.Context, chainID *big.Int, address common.Address, hash common.Hash) (*clusternet.RootChainStakesResult, error) {
+func (s *Service) GetRootChainStakes(ctx context.Context, chainID *big.Int, address common.Address, hash common.Hash) (*qkcnet.RootChainStakesResult, error) {
 	if !s.IsActive() {
 		return nil, errors.New("master service is not ready")
 	}
