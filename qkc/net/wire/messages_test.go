@@ -491,11 +491,7 @@ func TestConnectToSlavesSSZRoundTrip(t *testing.T) {
 func TestHelloCommandSSZRoundTrip(t *testing.T) {
 	for _, networkID := range []uint64{2, 1<<32 + 1, math.MaxUint64} {
 		msg := &HelloCommand{
-			Version:              1,
 			NetworkID:            networkID,
-			PeerID:               common.Hash{1, 2, 3},
-			PeerIP:               [UInt128Length]byte{127, 0, 0, 1},
-			PeerPort:             38291,
 			RootBlockHeader:      []byte{0xaa, 0xbb},
 			GenesisRootBlockHash: common.Hash{4, 5, 6},
 		}
@@ -532,7 +528,7 @@ func TestGeneratedCodecsRejectMalformedPayloads(t *testing.T) {
 		{"ConnectToSlavesResponse", 0, func() SSZMessage { return new(ConnectToSlavesResponse) }},
 		{"AddRootBlockRequest", 0, func() SSZMessage { return new(AddRootBlockRequest) }},
 		{"AddRootBlockResponse", -1, func() SSZMessage { return new(AddRootBlockResponse) }},
-		{"HelloCommand", 62, func() SSZMessage { return new(HelloCommand) }},
+		{"HelloCommand", 8, func() SSZMessage { return new(HelloCommand) }},
 		{"AddShardBlockHeaderRequest", 0, func() SSZMessage { return new(AddShardBlockHeaderRequest) }},
 		{"AddShardBlockHeaderResponse", -1, func() SSZMessage { return new(AddShardBlockHeaderResponse) }},
 		{"AddXshardTxListRequest", 64, func() SSZMessage { return new(AddXshardTxListRequest) }},
@@ -636,24 +632,15 @@ func TestResultListGoldenEncoding(t *testing.T) {
 
 func TestHelloCommandGoldenEncoding(t *testing.T) {
 	msg := &HelloCommand{
-		Version:              1,
 		NetworkID:            0x0102030405060708,
-		PeerID:               common.Hash{1, 2, 3},
-		PeerIP:               [UInt128Length]byte{127, 0, 0, 1},
-		PeerPort:             38291,
 		RootBlockHeader:      []byte{0xaa, 0xbb},
 		GenesisRootBlockHash: common.Hash{4, 5, 6},
 	}
-	// The fixed section is 98 bytes. NetworkID occupies eight little-endian
-	// bytes after Version, and RootBlockHeader's offset starts at byte 62.
-	want := make([]byte, 100)
-	copy(want, []byte{1, 0, 0, 0, 8, 7, 6, 5, 4, 3, 2, 1})
-	want[12], want[13], want[14] = 1, 2, 3
-	want[44], want[47] = 127, 1
-	want[60], want[61] = 0x93, 0x95
-	want[62] = 98
-	want[66], want[67], want[68] = 4, 5, 6
-	want[98], want[99] = 0xaa, 0xbb
+	want := make([]byte, 46)
+	copy(want, []byte{8, 7, 6, 5, 4, 3, 2, 1})
+	want[8] = 44
+	want[12], want[13], want[14] = 4, 5, 6
+	want[44], want[45] = 0xaa, 0xbb
 	if got := mustMarshalSSZ(t, msg); !bytes.Equal(got, want) {
 		t.Fatalf("HELLO encoding mismatch:\n  got  %x\n  want %x", got, want)
 	}

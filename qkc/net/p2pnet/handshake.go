@@ -23,7 +23,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 )
@@ -66,7 +65,7 @@ func handshake(ctx context.Context, remote *p2p.Peer, rw p2p.MsgReadWriter, loca
 		})
 	})
 	workers.Go(func() {
-		hello, err := readHello(transport, local, common.Hash(remote.ID()))
+		hello, err := readHello(transport, local)
 		remoteHello = hello
 		results <- err
 	})
@@ -93,7 +92,7 @@ func handshake(ctx context.Context, remote *p2p.Peer, rw p2p.MsgReadWriter, loca
 	return remoteHello, nil
 }
 
-func readHello(transport *Transport, local *wire.HelloCommand, remoteID common.Hash) (*wire.HelloCommand, error) {
+func readHello(transport *Transport, local *wire.HelloCommand) (*wire.HelloCommand, error) {
 	value, err := transport.ReadFrame()
 	if err != nil {
 		return nil, fmt.Errorf("read HELLO: %w", err)
@@ -106,11 +105,8 @@ func readHello(transport *Transport, local *wire.HelloCommand, remoteID common.H
 	if err := hello.UnmarshalSSZ(frame.Payload); err != nil {
 		return nil, fmt.Errorf("decode HELLO: %w", err)
 	}
-	if hello.Version != local.Version || hello.NetworkID != local.NetworkID || hello.GenesisRootBlockHash != local.GenesisRootBlockHash {
-		return nil, errors.New("HELLO version, network ID or genesis mismatch")
-	}
-	if hello.PeerID != remoteID {
-		return nil, errors.New("HELLO identity does not match geth peer")
+	if hello.NetworkID != local.NetworkID || hello.GenesisRootBlockHash != local.GenesisRootBlockHash {
+		return nil, errors.New("HELLO network ID or genesis mismatch")
 	}
 	return hello, nil
 }

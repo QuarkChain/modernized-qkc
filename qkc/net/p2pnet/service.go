@@ -29,14 +29,12 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p"
-	"github.com/ethereum/go-ethereum/p2p/enode"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
-// protocolVersion is the QKC subprotocol version advertised through devp2p
-// and checked for an exact match during the QKC HELLO handshake.
+// protocolVersion is the QKC subprotocol version negotiated through devp2p.
 const protocolVersion = 1
 
 var errServiceClosed = errors.New("QKC peer service closed")
@@ -62,11 +60,7 @@ type MasterBackend interface {
 type ServiceConfig struct {
 	NetworkID   uint64
 	GenesisHash common.Hash
-	// LocalNode supplies the advertised endpoint and authenticated identity.
-	// With geth, capture stack.Server().Self during assembly. Each HELLO then
-	// reads the current record without taking the node lock during rollback.
-	LocalNode func() *enode.Node
-	Logger    log.Logger
+	Logger      log.Logger
 }
 
 // Service owns the QKC subprotocol, peer admission and peer connections.
@@ -87,9 +81,6 @@ type Service struct {
 // -- Service lifecycle and protocol registration ------------------------------
 
 func NewService(cfg ServiceConfig) (*Service, error) {
-	if cfg.LocalNode == nil {
-		return nil, errors.New("missing local node provider")
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
 		cfg:    cfg,
@@ -245,26 +236,11 @@ func (service *Service) buildHelloMessage() (*wire.HelloCommand, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode local root tip: %w", err)
 	}
-	node := service.cfg.LocalNode()
-	if node == nil {
-		return nil, errors.New("missing local node")
-	}
-	hello := &wire.HelloCommand{
-		Version:              protocolVersion,
+	return &wire.HelloCommand{
 		NetworkID:            service.cfg.NetworkID,
-		PeerID:               common.Hash(node.ID()),
-		PeerPort:             uint16(node.TCP()),
 		RootBlockHeader:      rootHeader,
 		GenesisRootBlockHash: service.cfg.GenesisHash,
-	}
-	ip := node.IPAddr().Unmap()
-	if ip.Is4() {
-		ip4 := ip.As4()
-		copy(hello.PeerIP[12:], ip4[:])
-	} else if ip.Is6() {
-		hello.PeerIP = ip.As16()
-	}
-	return hello, nil
+	}, nil
 }
 
 // -- Private send helpers ----------------------------------------------------

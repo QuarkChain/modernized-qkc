@@ -32,7 +32,6 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
-	"github.com/ethereum/go-ethereum/p2p/enr"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
@@ -82,10 +81,8 @@ func newTestService(t *testing.T) (*Service, *serviceTestBackend) {
 	backend.ready.Store(true)
 	backend.tip.Store(&qkctypes.RootBlockHeader{Number: 1})
 	backend.newTip = func(uint64, *qkctypes.RootBlockHeader) error { return nil }
-	localNode := enode.SignNull(new(enr.Record), enode.ID{31: 1})
 	service, err := NewService(ServiceConfig{
 		NetworkID: 42, GenesisHash: common.Hash{1},
-		LocalNode: func() *enode.Node { return localNode },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -123,20 +120,19 @@ func readServiceHello(t *testing.T, remote *p2p.MsgPipeRW) wire.HelloCommand {
 	return hello
 }
 
-func replyServiceHello(t *testing.T, remote *p2p.MsgPipeRW, hello wire.HelloCommand, id enode.ID, tip *qkctypes.RootBlockHeader) {
+func replyServiceHello(t *testing.T, remote *p2p.MsgPipeRW, hello wire.HelloCommand, tip *qkctypes.RootBlockHeader) {
 	t.Helper()
-	if err := (&Transport{rw: remote}).WriteFrame(serviceHelloReply(t, hello, id, tip)); err != nil {
+	if err := (&Transport{rw: remote}).WriteFrame(serviceHelloReply(t, hello, tip)); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func serviceHelloReply(t *testing.T, hello wire.HelloCommand, id enode.ID, tip *qkctypes.RootBlockHeader) *wire.P2PFrame {
+func serviceHelloReply(t *testing.T, hello wire.HelloCommand, tip *qkctypes.RootBlockHeader) *wire.P2PFrame {
 	t.Helper()
 	header, err := tip.MarshalSSZ()
 	if err != nil {
 		t.Fatal(err)
 	}
-	hello.PeerID = common.Hash(id)
 	hello.RootBlockHeader = header
 	payload, err := hello.MarshalSSZ()
 	if err != nil {
@@ -152,7 +148,7 @@ func countServicePeers(service *Service) int {
 }
 
 func TestServiceBindBackend(t *testing.T) {
-	service, err := NewService(ServiceConfig{LocalNode: func() *enode.Node { return nil }})
+	service, err := NewService(ServiceConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +169,7 @@ func TestServiceBindBackend(t *testing.T) {
 }
 
 func TestServiceRejectsPeerWithoutBackend(t *testing.T) {
-	service, err := NewService(ServiceConfig{LocalNode: func() *enode.Node { return nil }})
+	service, err := NewService(ServiceConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +203,7 @@ func TestServiceRejectsPeerUntilBackendReady(t *testing.T) {
 
 	backend.ready.Store(true)
 	remote, _ := startServicePeer(t, service, id)
-	replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+	replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 	peerID := await(t, active)
 	if _, err := service.peerForSend(peerID); err != nil {
 		t.Fatalf("ready service did not admit peer: %v", err)
@@ -238,10 +234,13 @@ func TestServiceAdvertisesCurrentRootTip(t *testing.T) {
 		if err := header.UnmarshalSSZ(hello.RootBlockHeader); err != nil {
 			t.Fatal(err)
 		}
-		if header.Number != height || hello.PeerID != (common.Hash{31: 1}) {
-			t.Fatalf("HELLO tip %d and ID %s at current height %d", header.Number, hello.PeerID, height)
+		if header.Number != height {
+			t.Fatalf("HELLO tip %d at current height %d", header.Number, height)
 		}
-		replyServiceHello(t, remote, hello, id, &qkctypes.RootBlockHeader{Number: height + 10})
+		if hello.NetworkID != service.cfg.NetworkID || hello.GenesisRootBlockHash != service.cfg.GenesisHash {
+			t.Fatalf("unexpected HELLO network ID or genesis: %+v", hello)
+		}
+		replyServiceHello(t, remote, hello, &qkctypes.RootBlockHeader{Number: height + 10})
 		got := await(t, tips)
 		if got.height != height+10 {
 			t.Fatalf("backend saw remote tip %d, want %d", got.height, height+10)
@@ -271,7 +270,7 @@ func TestServiceRejectsUnavailableClusterPeerID(t *testing.T) {
 	}
 	id := enode.ID{0: 1, 31: 2}
 	remote, _ := startServicePeer(t, service, id)
-	replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+	replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 	clusterPeerID := await(t, active)
 	original, err := service.peerForSend(clusterPeerID)
 	if err != nil {
@@ -286,7 +285,7 @@ func TestServiceRejectsUnavailableClusterPeerID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote, done := startServicePeer(t, service, tc.id)
-			replyServiceHello(t, remote, readServiceHello(t, remote), tc.id, new(qkctypes.RootBlockHeader))
+			replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 			if err := await(t, done); err == nil {
 				t.Fatal("unavailable cluster peer ID was accepted")
 			}
@@ -308,7 +307,7 @@ func TestServiceConcurrentClusterPeerIDCollision(t *testing.T) {
 			id := enode.ID{0: byte(i + 1), 31: 2}
 			remote, done := startServicePeer(t, service, id)
 			peers[i] = done
-			reply := serviceHelloReply(t, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+			reply := serviceHelloReply(t, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 			go func() {
 				<-start
 				sent <- (&Transport{rw: remote}).WriteFrame(reply)
@@ -351,7 +350,8 @@ func TestServiceRejectsInvalidHello(t *testing.T) {
 		name   string
 		mutate func(*wire.HelloCommand)
 	}{
-		{"wrong peer ID", func(hello *wire.HelloCommand) { hello.PeerID[0] ^= 1 }},
+		{"wrong network ID", func(hello *wire.HelloCommand) { hello.NetworkID++ }},
+		{"wrong genesis", func(hello *wire.HelloCommand) { hello.GenesisRootBlockHash[0] ^= 1 }},
 		{"malformed root tip", func(hello *wire.HelloCommand) { hello.RootBlockHeader = wire.Data{1} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -359,7 +359,6 @@ func TestServiceRejectsInvalidHello(t *testing.T) {
 			id := enode.ID{31: 2}
 			remote, done := startServicePeer(t, service, id)
 			hello := readServiceHello(t, remote)
-			hello.PeerID = common.Hash(id)
 			tc.mutate(&hello)
 			sendRaw(t, remote, byte(wire.CommandOpHello), 0, &hello)
 			if err := await(t, done); err == nil {
@@ -381,7 +380,7 @@ func TestServiceRootRPCUsesCallerContext(t *testing.T) {
 	}
 	id := enode.ID{31: 2}
 	remote, _ := startServicePeer(t, service, id)
-	replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+	replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 	peerID := await(t, active)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -428,7 +427,7 @@ func TestServiceBroadcastsNewTip(t *testing.T) {
 	remotes := make(map[uint64]*p2p.MsgPipeRW)
 	for _, id := range []enode.ID{{31: 2}, {31: 3}} {
 		remote, _ := startServicePeer(t, service, id)
-		replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+		replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 		remotes[await(t, active)] = remote
 	}
 	tip := &qkctypes.RootBlockHeader{Number: 2}
@@ -473,7 +472,7 @@ func TestServiceBroadcastCombinesPeerWriteErrors(t *testing.T) {
 		for i := range remotes {
 			id := enode.ID{31: byte(i + 2)}
 			remote, _ := startServicePeer(t, service, id)
-			replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+			replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 			await(t, active)
 			remotes[i] = remote
 		}
@@ -499,7 +498,7 @@ func TestServiceDisconnectsPeerWhenShardRoutingUnavailable(t *testing.T) {
 	service, _ := newTestService(t)
 	id := enode.ID{31: 2}
 	remote, done := startServicePeer(t, service, id)
-	replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+	replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 	payload, err := (&wire.NewTransactionsCommand{Transactions: []byte{0xc0}}).MarshalSSZ()
 	if err != nil {
 		t.Fatal(err)
@@ -582,7 +581,7 @@ func TestServiceCloseRejectsStartAfterHandshake(t *testing.T) {
 		_, err := handshake(service.ctx, gethPeer, local, hello)
 		exchanged <- err
 	}()
-	replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+	replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 	if err := await(t, exchanged); err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +601,7 @@ func TestServiceCloseRacesPeerAdmission(t *testing.T) {
 		service, _ := newTestService(t)
 		id := enode.ID{31: 2}
 		remote, peerDone := startServicePeer(t, service, id)
-		reply := serviceHelloReply(t, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+		reply := serviceHelloReply(t, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 		closed := make(chan error, 1)
 		start := make(chan struct{})
 		go func() {
@@ -639,7 +638,7 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 
 		id := enode.ID{31: 2}
 		remote, peerDone := startServicePeer(t, service, id)
-		replyServiceHello(t, remote, readServiceHello(t, remote), id, new(qkctypes.RootBlockHeader))
+		replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 		sendRaw(t, remote, byte(wire.CommandOpGetRootBlocksRequest), 1, &wire.GetRootBlocksRequest{})
 		await(t, entered)
 		remote.Close()
@@ -651,7 +650,7 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 		// A distinct geth peer with the same cluster peer ID must wait for drain.
 		conflictingID := enode.ID{0: 1, 31: 2}
 		conflicting, rejected := startServicePeer(t, service, conflictingID)
-		replyServiceHello(t, conflicting, readServiceHello(t, conflicting), conflictingID, new(qkctypes.RootBlockHeader))
+		replyServiceHello(t, conflicting, readServiceHello(t, conflicting), new(qkctypes.RootBlockHeader))
 		synctest.Wait()
 		select {
 		case err := <-rejected:
@@ -728,7 +727,6 @@ func TestServiceRootRPCOverGeth(t *testing.T) {
 		service, err := NewService(ServiceConfig{
 			NetworkID:   42,
 			GenesisHash: common.Hash{1},
-			LocalNode:   stack.Server().Self,
 		})
 		if err != nil {
 			t.Fatal(err)

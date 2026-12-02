@@ -1464,7 +1464,7 @@ func (c *GetRootChainStakesResponse) HashTreeRootWith(hh *ssz.Hasher) (err error
 }
 
 func (c *HelloCommand) SizeSSZ() int {
-	size := 98
+	size := 44
 	size += len(c.RootBlockHeader)
 	return size
 }
@@ -1476,40 +1476,22 @@ func (c *HelloCommand) MarshalSSZ() ([]byte, error) {
 
 func (c *HelloCommand) MarshalSSZTo(dst []byte) ([]byte, error) {
 	var err error
-	offset := 98
+	offset := 44
 
-	// Field 0: Version
-	dst = binary.LittleEndian.AppendUint32(dst, c.Version)
-
-	// Field 1: NetworkID
+	// Field 0: NetworkID
 	dst = binary.LittleEndian.AppendUint64(dst, c.NetworkID)
 
-	// Field 2: PeerID
-	if len(c.PeerID) != 32 {
-		return nil, ssz.ErrBytesLength
-	}
-	dst = append(dst, c.PeerID[:]...)
-
-	// Field 3: PeerIP
-	if len(c.PeerIP) != 16 {
-		return nil, ssz.ErrBytesLength
-	}
-	dst = append(dst, c.PeerIP[:]...)
-
-	// Field 4: PeerPort
-	dst = binary.LittleEndian.AppendUint16(dst, c.PeerPort)
-
-	// Field 5: RootBlockHeader
-	dst = ssz.WriteOffset(dst, offset)
-	offset += len(c.RootBlockHeader)
-
-	// Field 6: GenesisRootBlockHash
+	// Field 1: GenesisRootBlockHash
 	if len(c.GenesisRootBlockHash) != 32 {
 		return nil, ssz.ErrBytesLength
 	}
 	dst = append(dst, c.GenesisRootBlockHash[:]...)
 
-	// Field 5: RootBlockHeader
+	// Field 2: RootBlockHeader
+	dst = ssz.WriteOffset(dst, offset)
+	offset += len(c.RootBlockHeader)
+
+	// Field 2: RootBlockHeader
 	if len(c.RootBlockHeader) > 4294967295 {
 		return nil, ssz.ErrListTooBig
 	}
@@ -1520,46 +1502,30 @@ func (c *HelloCommand) MarshalSSZTo(dst []byte) ([]byte, error) {
 func (c *HelloCommand) UnmarshalSSZ(buf []byte) error {
 	var err error
 	size := uint64(len(buf))
-	if size < 98 {
+	if size < 44 {
 		return ssz.ErrSize
 	}
 
-	sszSlice0 := buf[0:4]   // c.Version
-	sszSlice1 := buf[4:12]  // c.NetworkID
-	sszSlice2 := buf[12:44] // c.PeerID
-	sszSlice3 := buf[44:60] // c.PeerIP
-	sszSlice4 := buf[60:62] // c.PeerPort
-	sszSlice6 := buf[66:98] // c.GenesisRootBlockHash
+	sszSlice0 := buf[0:8]  // c.NetworkID
+	sszSlice1 := buf[8:40] // c.GenesisRootBlockHash
 
-	sszVarOffset5 := ssz.ReadOffset(buf[62:66]) // c.RootBlockHeader
-	if sszVarOffset5 != 98 {
+	sszVarOffset2 := ssz.ReadOffset(buf[40:44]) // c.RootBlockHeader
+	if sszVarOffset2 != 44 {
 		return ssz.ErrInvalidVariableOffset
 	}
-	if sszVarOffset5 > size {
+	if sszVarOffset2 > size {
 		return ssz.ErrOffset
 	}
-	sszSlice5 := buf[sszVarOffset5:] // c.RootBlockHeader
+	sszSlice2 := buf[sszVarOffset2:] // c.RootBlockHeader
 
-	// Field 0: Version
-	c.Version = binary.LittleEndian.Uint32(sszSlice0)
+	// Field 0: NetworkID
+	c.NetworkID = binary.LittleEndian.Uint64(sszSlice0)
 
-	// Field 1: NetworkID
-	c.NetworkID = binary.LittleEndian.Uint64(sszSlice1)
+	// Field 1: GenesisRootBlockHash
+	copy(c.GenesisRootBlockHash[:], sszSlice1)
 
-	// Field 2: PeerID
-	copy(c.PeerID[:], sszSlice2)
-
-	// Field 3: PeerIP
-	copy(c.PeerIP[:], sszSlice3)
-
-	// Field 4: PeerPort
-	c.PeerPort = binary.LittleEndian.Uint16(sszSlice4)
-
-	// Field 5: RootBlockHeader
-	c.RootBlockHeader = append([]byte{}, Data(sszSlice5)...)
-
-	// Field 6: GenesisRootBlockHash
-	copy(c.GenesisRootBlockHash[:], sszSlice6)
+	// Field 2: RootBlockHeader
+	c.RootBlockHeader = append([]byte{}, Data(sszSlice2)...)
 	return err
 }
 
@@ -1576,23 +1542,14 @@ func (c *HelloCommand) HashTreeRoot() ([32]byte, error) {
 
 func (c *HelloCommand) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	indx := hh.Index()
-	// Field 0: Version
-	hh.PutUint32(c.Version)
-	// Field 1: NetworkID
+	// Field 0: NetworkID
 	hh.PutUint64(c.NetworkID)
-	// Field 2: PeerID
-	if len(c.PeerID) != 32 {
+	// Field 1: GenesisRootBlockHash
+	if len(c.GenesisRootBlockHash) != 32 {
 		return ssz.ErrBytesLength
 	}
-	hh.PutBytes(c.PeerID[:])
-	// Field 3: PeerIP
-	if len(c.PeerIP) != 16 {
-		return ssz.ErrBytesLength
-	}
-	hh.PutBytes(c.PeerIP[:])
-	// Field 4: PeerPort
-	hh.PutUint16(c.PeerPort)
-	// Field 5: RootBlockHeader
+	hh.PutBytes(c.GenesisRootBlockHash[:])
+	// Field 2: RootBlockHeader
 
 	{
 		if len(c.RootBlockHeader) > 4294967295 {
@@ -1604,11 +1561,6 @@ func (c *HelloCommand) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 		hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
 	}
 
-	// Field 6: GenesisRootBlockHash
-	if len(c.GenesisRootBlockHash) != 32 {
-		return ssz.ErrBytesLength
-	}
-	hh.PutBytes(c.GenesisRootBlockHash[:])
 	hh.Merkleize(indx)
 	return nil
 }

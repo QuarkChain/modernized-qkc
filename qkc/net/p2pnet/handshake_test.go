@@ -51,12 +51,11 @@ func startHandshake(test *testing.T, rw *p2p.MsgPipeRW, ctx context.Context, hel
 
 func TestHandshakeExchange(test *testing.T) {
 	firstRW, secondRW := p2p.MsgPipe()
-	firstHello := &wire.HelloCommand{Version: 1, NetworkID: 42, PeerID: common.Hash{1}, RootBlockHeader: wire.Data{2}, GenesisRootBlockHash: common.Hash{3}}
+	firstHello := &wire.HelloCommand{NetworkID: 42, RootBlockHeader: wire.Data{2}, GenesisRootBlockHash: common.Hash{3}}
 	secondHello := *firstHello
-	secondHello.PeerID = common.Hash{4}
 	secondHello.RootBlockHeader = wire.Data{5}
-	first := startHandshake(test, firstRW, context.Background(), firstHello, enode.ID(secondHello.PeerID))
-	second := startHandshake(test, secondRW, context.Background(), &secondHello, enode.ID(firstHello.PeerID))
+	first := startHandshake(test, firstRW, context.Background(), firstHello, enode.ID{4})
+	second := startHandshake(test, secondRW, context.Background(), &secondHello, enode.ID{1})
 	for _, entry := range []struct {
 		result <-chan handshakeResult
 		want   *wire.HelloCommand
@@ -76,7 +75,7 @@ func TestHandshakeLeavesBusinessFrameForPeerConn(test *testing.T) {
 	if _, err := (&Transport{rw: remote}).ReadFrame(); err != nil {
 		test.Fatal(err)
 	}
-	sendRaw(test, remote, byte(wire.CommandOpHello), 0, &wire.HelloCommand{NetworkID: 42, PeerID: common.Hash(remoteID)})
+	sendRaw(test, remote, byte(wire.CommandOpHello), 0, &wire.HelloCommand{NetworkID: 42})
 	header := &qkctypes.RootBlockHeader{Number: 7}
 	encoded, err := header.MarshalSSZ()
 	if err != nil {
@@ -127,16 +126,14 @@ func TestHandshakeRejectsFirstFrame(test *testing.T) {
 		{name: "HELLO with RPC ID", mutate: func(frame *wire.P2PFrame, _ *wire.HelloCommand) { frame.RPCID = 1 }},
 		{name: "shard HELLO", mutate: func(frame *wire.P2PFrame, _ *wire.HelloCommand) { frame.ChainID = big.NewInt(1) }},
 		{name: "malformed HELLO", mutate: func(frame *wire.P2PFrame, _ *wire.HelloCommand) { frame.Payload = []byte{1} }},
-		{name: "version mismatch", mutate: func(_ *wire.P2PFrame, hello *wire.HelloCommand) { hello.Version++ }},
 		{name: "network mismatch", mutate: func(_ *wire.P2PFrame, hello *wire.HelloCommand) { hello.NetworkID++ }},
 		{name: "genesis mismatch", mutate: func(_ *wire.P2PFrame, hello *wire.HelloCommand) { hello.GenesisRootBlockHash[0]++ }},
-		{name: "identity mismatch", mutate: func(_ *wire.P2PFrame, hello *wire.HelloCommand) { hello.PeerID[0]++ }},
 		{name: "geth message code", code: frameCode + 1, mutate: func(*wire.P2PFrame, *wire.HelloCommand) {}},
 	} {
 		test.Run(entry.name, func(test *testing.T) {
 			local, remote := p2p.MsgPipe()
 			defer remote.Close()
-			hello := &wire.HelloCommand{Version: 1, NetworkID: 42}
+			hello := &wire.HelloCommand{NetworkID: 42}
 			results := startHandshake(test, local, context.Background(), hello, enode.ID{})
 			if _, err := (&Transport{rw: remote}).ReadFrame(); err != nil {
 				test.Fatal(err)
