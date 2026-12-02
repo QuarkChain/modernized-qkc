@@ -266,9 +266,7 @@ func (service *Service) broadcast(send func(*PeerConn) error) error {
 	service.mu.Lock()
 	peers := make([]*PeerConn, 0, len(service.peers))
 	for _, peer := range service.peers {
-		if peer.IsActive() {
-			peers = append(peers, peer)
-		}
+		peers = append(peers, peer)
 	}
 	service.mu.Unlock()
 
@@ -277,11 +275,15 @@ func (service *Service) broadcast(send func(*PeerConn) error) error {
 	}
 
 	for _, peer := range peers {
-		go func() {
+		if !peer.IsActive() {
+			continue
+		}
+
+		go func(peer *PeerConn) {
 			if err := send(peer); err != nil {
 				peer.Logger().Warn("peer broadcast failed", "peer", peer.ID(), "err", err)
 			}
-		}()
+		}(peer)
 	}
 	return nil
 }
