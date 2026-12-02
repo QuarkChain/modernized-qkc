@@ -23,11 +23,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -39,8 +41,6 @@ import (
 	"github.com/urfave/cli/v2"
 	"golang.org/x/sync/errgroup"
 )
-
-const devnetConfig = "qkc/config/devnet/root.toml"
 
 func main() {
 	log.SetDefault(log.NewLogger(log.NewTerminalHandlerWithLevel(os.Stderr, log.LevelInfo, false)))
@@ -56,16 +56,12 @@ func newApp() *cli.App {
 	app := flags.NewApp("Start a local QuarkChain root node and its shards")
 	app.Name = "cluster"
 	app.Flags = []cli.Flag{
-		&cli.BoolFlag{Name: "devnet", Usage: "Use " + devnetConfig + " from the working directory"},
-		&cli.PathFlag{Name: "config", Usage: "Use the specified root TOML"},
+		&cli.PathFlag{Name: "config", Usage: "Root TOML configuration file"},
 	}
 	app.Action = func(ctx *cli.Context) error {
 		path := ctx.Path("config")
-		if ctx.NArg() != 0 || ctx.Bool("devnet") == (path != "") {
-			return errors.New("specify either --devnet or --config <root.toml>")
-		}
-		if ctx.Bool("devnet") {
-			path = devnetConfig
+		if ctx.NArg() != 0 || path == "" {
+			return errors.New("specify --config <root.toml>")
 		}
 		cfg, err := config.LoadRoot(path)
 		if err != nil {
@@ -113,6 +109,21 @@ func runCluster(parent context.Context, cfg *config.RootConfig, writer io.Writer
 	return context.Cause(ctx)
 }
 
+// checkShardEndpoints holds all private addresses until the last bind is checked.
+// Dialing an existing shard here would make it treat the launcher as its master.
+func checkShardEndpoints(ctx context.Context, shards []config.ShardConfig) error {
+	var lc net.ListenConfig
+	for _, shard := range shards {
+		addr := net.JoinHostPort(shard.Slave.Host, strconv.Itoa(int(shard.Slave.Port)))
+		listener, err := lc.Listen(ctx, "tcp", addr)
+		if err != nil {
+			return fmt.Errorf("check shard %s private endpoint: %w", shard.Slave.ChainID, err)
+		}
+		defer listener.Close()
+	}
+	return nil
+}
+
 // startShards starts the processes. Master checks their readiness over RPC.
 func startShards(ctx, shardCtx context.Context, cancel context.CancelCauseFunc, shards []config.ShardConfig, children *errgroup.Group) error {
 	executable, err := os.Executable()
@@ -122,6 +133,9 @@ func startShards(ctx, shardCtx context.Context, cancel context.CancelCauseFunc, 
 	geth, err := exec.LookPath(filepath.Join(filepath.Dir(executable), "geth"))
 	if err != nil {
 		return fmt.Errorf("locate geth alongside cluster (run make cluster): %w", err)
+	}
+	if err := checkShardEndpoints(ctx, shards); err != nil && ctx.Err() == nil {
+		return err
 	}
 	// geth applies GETH_* flags after loading TOML. Each shard must use the
 	// deployment that LoadRoot validated, including its network and data dir.
@@ -146,29 +160,25 @@ func startShards(ctx, shardCtx context.Context, cancel context.CancelCauseFunc, 
 		}
 		log.Info("Started shard process", "chain", id, "pid", child.Process.Pid)
 		children.Go(func() error {
-			return waitShard(shardCtx, child, id, cancel)
-		})
-	}
-	return nil
-}
-
-func waitShard(shardCtx context.Context, child *exec.Cmd, id string, cancel context.CancelCauseFunc) error {
-	if err := child.Wait(); err != nil {
-		if shardCtx.Err() != nil {
-			// A clean exit after Cancel reports context.Canceled. During
-			// startup, geth can also exit before installing its signal handler.
-			var exitErr *exec.ExitError
-			if errors.Is(err, context.Canceled) ||
-				(errors.As(err, &exitErr) && exitErr.Sys().(syscall.WaitStatus).Signal() == syscall.SIGTERM) {
-				return nil
+			if err := child.Wait(); err != nil {
+				if shardCtx.Err() != nil {
+					// A clean exit after Cancel reports context.Canceled. During
+					// startup, geth can also exit before installing its signal handler.
+					var exitErr *exec.ExitError
+					if errors.Is(err, context.Canceled) ||
+						(errors.As(err, &exitErr) && exitErr.Sys().(syscall.WaitStatus).Signal() == syscall.SIGTERM) {
+						return nil
+					}
+				}
+				err = fmt.Errorf("shard %s: %w", id, err)
+				cancel(err)
+				return err
 			}
-		}
-		err = fmt.Errorf("shard %s: %w", id, err)
-		cancel(err)
-		return err
-	}
-	if shardCtx.Err() == nil {
-		cancel(fmt.Errorf("shard %s stopped unexpectedly", id))
+			if shardCtx.Err() == nil {
+				cancel(fmt.Errorf("shard %s stopped unexpectedly", id))
+			}
+			return nil
+		})
 	}
 	return nil
 }

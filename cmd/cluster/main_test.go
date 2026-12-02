@@ -82,13 +82,13 @@ func TestClusterDevnetRestart(t *testing.T) {
 		}
 		endpoints[i] = fmt.Sprintf("http://127.0.0.1:%d", ports[2*i+1])
 	}
-	// The deployment keeps its relative DataDir values and uses the CLI's default
-	// devnet location, both resolved from the temporary working directory.
+	rootPath := filepath.Join(dest, "root.toml")
+	// The supplied configuration path and DataDir are relative to the temporary
+	// working directory.
 	shards := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 		return syscall.Kill(-p.Pid, syscall.SIGINT) // Terminal Ctrl-C targets the foreground group.
-	}, "--devnet")
-	genesis := checkStoredGenesis(t, dir, shards)
-	rootPath := filepath.Join(dest, "root.toml")
+	}, "--config", filepath.Join(configDir, "root.toml"))
+	genesis := checkStoredGenesis(t, dir, rootPath, shards)
 	contents, err := os.ReadFile(rootPath)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 	shards = checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 		return p.Signal(syscall.SIGTERM)
 	}, "--config", rootPath)
-	if restarted := checkStoredGenesis(t, dir, shards); restarted != genesis {
+	if restarted := checkStoredGenesis(t, dir, rootPath, shards); restarted != genesis {
 		t.Fatalf("root genesis changed across restart: %s -> %s", genesis, restarted)
 	}
 	t.Run("any node exit stops the cluster", func(t *testing.T) {
@@ -123,7 +123,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 			shards := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 				return p.Signal(syscall.SIGTERM)
 			}, "--config", rootPath)
-			if restarted := checkStoredGenesis(t, dir, shards); restarted != genesis {
+			if restarted := checkStoredGenesis(t, dir, rootPath, shards); restarted != genesis {
 				t.Fatalf("root genesis changed after failures: %s -> %s", genesis, restarted)
 			}
 		})
@@ -143,7 +143,8 @@ func TestClusterDevnetRestart(t *testing.T) {
 		}, "--config", rootPath)
 	})
 	t.Run("occupied shard endpoint", func(t *testing.T) {
-		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: ports[2]})
+		// Occupy the second shard's endpoint so even the first shard must stay stopped.
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: ports[4]})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,8 +157,20 @@ func TestClusterDevnetRestart(t *testing.T) {
 		if err == nil || ctx.Err() != nil || !strings.Contains(string(output), "address already in use") {
 			t.Fatalf("expected a shard bind failure: %v\n%s", err, output)
 		}
+		if pids := shardProcessIDs(string(output)); len(pids) != 0 {
+			t.Errorf("started shard processes despite an occupied endpoint: %v", pids)
+		}
 		if strings.Contains(string(output), "Cluster ready") {
-			t.Fatal("cluster reported readiness despite a shard bind failure")
+			t.Error("cluster reported readiness despite a shard bind failure")
+		}
+		if err := listener.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		if conn, err := listener.Accept(); err == nil {
+			conn.Close()
+			t.Fatal("launcher connected to the existing endpoint owner")
+		} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal(err)
 		}
 	})
 	t.Run("shutdown while waiting for a shard", func(t *testing.T) {
@@ -437,9 +450,9 @@ func waitForShardDatadirs(t *testing.T, dir string) error {
 }
 
 // After shutdown, compare the persisted R0 headers with each shard's RPC response.
-func checkStoredGenesis(t *testing.T, dir string, shardHashes []common.Hash) common.Hash {
+func checkStoredGenesis(t *testing.T, dir, rootPath string, shardHashes []common.Hash) common.Hash {
 	t.Helper()
-	cfg, err := config.LoadRoot(filepath.Join(dir, devnetConfig))
+	cfg, err := config.LoadRoot(rootPath)
 	if err != nil {
 		t.Fatal(err)
 	}

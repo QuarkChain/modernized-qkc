@@ -6,17 +6,15 @@ On Unix, run these commands from the repository root.
 
 ```sh
 make cluster
-build/bin/cluster --devnet
+build/bin/cluster --config qkc/config/devnet/root.toml
 ```
 
-`--devnet` selects `qkc/config/devnet/root.toml`. The launcher runs the root
-node and runs `geth --config` for each TOML in `Root.ShardConfigs`.
-The default cluster runs three processes. `make cluster` builds both
-executables in `build/bin`.
-Use `--config <root.toml>` for another deployment. Relative shard config
-paths resolve from the root TOML, and relative data directories resolve from
-the current working directory. Configure each shard in its TOML. The launcher
-clears inherited `GETH_*` flag overrides for its children.
+The launcher reads the root TOML passed to `--config` and runs `geth --config`
+for each TOML in `Root.ShardConfigs`. The devnet example runs three processes.
+`make cluster` builds both executables in `build/bin`. Relative shard config
+paths resolve from the root TOML, and relative data directories resolve from the
+current working directory. The launcher clears inherited `GETH_*` flag overrides
+for its children.
 
 The root connects to the shards over their private RPC endpoints. The launcher
 prints `Cluster ready` once the root has initialized all shard checkpoints.
