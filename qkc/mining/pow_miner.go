@@ -38,7 +38,7 @@ type MinerBackend interface {
 	// MiningHead returns the canonical head used to check a candidate's parent.
 	MiningHead() common.Hash
 	// MiningAnchor returns the root tip for shard work, or zero for root work.
-	// GetWork uses it to decide whether to reuse a cached candidate.
+	// GetWork checks it before serving new or cached work.
 	MiningAnchor() common.Hash
 	// SubscribeMiningHead signals head changes on a buffered channel. A pending
 	// wakeup covers further changes. It returns nil if the chain is closed.
@@ -141,8 +141,8 @@ func NewPoWMiner(backend MinerBackend, config PoWMinerConfig) *PoWMiner {
 
 // GetWork returns the current work for coinbase, building it on the chain head
 // if coinbase has none, its work has expired, or the head or referenced root has
-// changed since it was built. If the new candidate's parent is stale, GetWork
-// rebuilds once and returns ErrStaleWork if the second candidate is also stale.
+// changed since it was built. If a new candidate has a stale parent or root
+// reference, GetWork rebuilds once and returns ErrStaleWork if the retry is stale.
 func (m *PoWMiner) GetWork(ctx context.Context, coinbase common.Address) (*MiningWork, error) {
 	w, err := m.getWork(ctx, coinbase)
 	if err != nil {
@@ -176,7 +176,7 @@ func (m *PoWMiner) getWork(ctx context.Context, coinbase common.Address) (*Candi
 		if err != nil {
 			return nil, err
 		}
-		if candidate.Parent != m.backend.MiningHead() {
+		if candidate.Parent != m.backend.MiningHead() || candidate.Anchor != m.backend.MiningAnchor() {
 			continue
 		}
 		// Give local sealing a full interval after the build. A future-dated
