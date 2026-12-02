@@ -40,33 +40,48 @@ func ClusterSerializers() map[byte]*OpSerializer {
 	}
 }
 
-// NewMasterSlaveTransport creates the peer-ID frame transport. A zero payload
-// limit uses the protocol maximum. On error the caller retains ownership of nc.
-func NewMasterSlaveTransport(nc net.Conn, maxPayloadSize uint32) (FrameTransport, error) {
+// P2PSerializers returns an independent registry for peer commands and RPCs
+// after handshake. HELLO is excluded because the service exchanges and validates
+// it directly before constructing PeerConn.
+func P2PSerializers() map[byte]*OpSerializer {
+	return map[byte]*OpSerializer{
+		byte(wire.CommandOpNewTip):                 OpSerializerFor[wire.NewTipCommand, wire.NewTipCommand](byte(wire.CommandOpNewTip)),
+		byte(wire.CommandOpNewTransactions):        OpSerializerFor[wire.NewTransactionsCommand, wire.NewTransactionsCommand](byte(wire.CommandOpNewTransactions)),
+		byte(wire.CommandOpGetRootHeadersRequest):  OpSerializerFor[wire.GetRootHeadersRequest, wire.GetRootHeadersResponse](byte(wire.CommandOpGetRootHeadersResponse)),
+		byte(wire.CommandOpGetRootBlocksRequest):   OpSerializerFor[wire.GetRootBlocksRequest, wire.GetRootBlocksResponse](byte(wire.CommandOpGetRootBlocksResponse)),
+		byte(wire.CommandOpGetShardHeadersRequest): OpSerializerFor[wire.GetShardHeadersRequest, wire.GetShardHeadersResponse](byte(wire.CommandOpGetShardHeadersResponse)),
+		byte(wire.CommandOpGetShardBlocksRequest):  OpSerializerFor[wire.GetShardBlocksRequest, wire.GetShardBlocksResponse](byte(wire.CommandOpGetShardBlocksResponse)),
+	}
+}
+
+// P2PNonRPCOps returns the peer opcodes that do not expect a response after
+// handshake. HELLO is excluded for the same reason as in P2PSerializers.
+func P2PNonRPCOps() map[byte]struct{} {
+	return map[byte]struct{}{
+		byte(wire.CommandOpNewTip):          {},
+		byte(wire.CommandOpNewTransactions): {},
+	}
+}
+
+// NewMasterSlaveTransport creates a cluster frame transport with peer IDs.
+// On error the caller retains ownership of nc.
+func NewMasterSlaveTransport(nc net.Conn) (FrameTransport, error) {
 	if nc == nil {
 		return nil, fmt.Errorf("master-slave connection must not be nil")
 	}
-	maxPayloadSize, err := ClusterPayloadSize(maxPayloadSize)
-	if err != nil {
-		return nil, err
-	}
 	return NewTCPTransport(nc, func(r io.Reader) (wire.Frame, error) {
-		return wire.ReadClusterFrameWithPeerID(r, maxPayloadSize)
+		return wire.ReadClusterFrameWithPeerID(r)
 	}, wire.WriteClusterFrameWithPeerID), nil
 }
 
-// NewXshardTransport creates a slave-to-slave frame transport without peer IDs.
-// On error the caller retains ownership of nc.
-func NewXshardTransport(nc net.Conn, maxPayloadSize uint32) (FrameTransport, error) {
+// NewXshardTransport creates an internal slave-to-slave frame transport without
+// peer IDs. On error the caller retains ownership of nc.
+func NewXshardTransport(nc net.Conn) (FrameTransport, error) {
 	if nc == nil {
 		return nil, fmt.Errorf("xshard connection must not be nil")
 	}
-	maxPayloadSize, err := ClusterPayloadSize(maxPayloadSize)
-	if err != nil {
-		return nil, err
-	}
 	return NewTCPTransport(nc, func(r io.Reader) (wire.Frame, error) {
-		return wire.ReadClusterFrame(r, maxPayloadSize)
+		return wire.ReadClusterFrame(r)
 	}, wire.WriteClusterFrame), nil
 }
 
@@ -76,16 +91,4 @@ func ValidateSlaveChainID(id *big.Int) error {
 		return fmt.Errorf("invalid slave chain ID: %v", id)
 	}
 	return nil
-}
-
-// ClusterPayloadSize resolves the default payload size and enforces the
-// cluster protocol limit.
-func ClusterPayloadSize(size uint32) (uint32, error) {
-	if size == 0 {
-		return wire.MaxFramePayloadLen, nil
-	}
-	if size > wire.MaxFramePayloadLen {
-		return 0, fmt.Errorf("max payload size %d exceeds protocol limit %d", size, wire.MaxFramePayloadLen)
-	}
-	return size, nil
 }
