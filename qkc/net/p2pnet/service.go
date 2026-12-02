@@ -181,7 +181,7 @@ func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 		service.mu.Unlock()
 	}()
 
-	if err := service.NewTip(peer.ClusterPeerID(), remoteTip); err != nil {
+	if err := service.backend.NewTip(peer.ClusterPeerID(), remoteTip); err != nil {
 		return fmt.Errorf("handle HELLO root tip: %w", err)
 	}
 
@@ -197,7 +197,7 @@ func (service *Service) startPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) (*Peer
 		Remote:        remote,
 		ReadWriter:    rw,
 		ClusterPeerID: clusterPeerID,
-		Handler:       service,
+		Handler:       service.backend,
 		Logger:        service.cfg.Logger,
 		Forwarder: func(*big.Int, *wire.ClusterFrame) error {
 			// TODO: Enqueue the frame for the slave selected by ChainID.
@@ -259,6 +259,9 @@ func (service *Service) peerForSend(clusterPeerID uint64) (*PeerConn, error) {
 	return peer, nil
 }
 
+// broadcast deliberately detaches per-peer sends: broadcasts are best-effort,
+// so callers neither wait for delivery nor receive per-peer errors. Failed
+// network writes close the affected peer through the connection's write path.
 func (service *Service) broadcast(send func(*PeerConn) error) error {
 	service.mu.Lock()
 	peers := make([]*PeerConn, 0, len(service.peers))
@@ -273,23 +276,26 @@ func (service *Service) broadcast(send func(*PeerConn) error) error {
 		return errServiceClosed
 	}
 
-	errs := make([]error, len(peers))
-	var wg sync.WaitGroup
-	for i, peer := range peers {
-		wg.Go(func() {
+	for _, peer := range peers {
+		go func() {
 			if err := send(peer); err != nil {
-				errs[i] = fmt.Errorf("peer %#x: %w", peer.ClusterPeerID(), err)
+				peer.Logger().Warn("peer broadcast failed", "peer", peer.ID(), "err", err)
 			}
-		})
+		}()
 	}
-	wg.Wait()
-	return errors.Join(errs...)
+	return nil
 }
 
 // -- Outbound business API ---------------------------------------------------
 
-// BroadcastNewTip announces the current root tip to all active peers.
+// BroadcastNewTip checks root tip encoding before scheduling best-effort delivery
+// to active peers without waiting for writes. The root tip and its referenced
+// data must remain immutable after the call. Errors report invalid input, local
+// encoding failures or a closed service, never per-peer delivery failures.
 func (service *Service) BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error {
+	if rootTip == nil {
+		return errors.New("root tip must not be nil")
+	}
 	return service.broadcast(func(peer *PeerConn) error { return peer.SendNewTip(rootTip) })
 }
 
@@ -309,21 +315,4 @@ func (service *Service) SendGetRootBlocks(ctx context.Context, clusterPeerID uin
 		return nil, err
 	}
 	return peer.SendGetRootBlocks(ctx, hashes)
-}
-
-// -- Inbound business API ----------------------------------------------------
-
-// NewTip passes a peer's root tip to the master backend.
-func (service *Service) NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error {
-	return service.backend.NewTip(peerID, rootTip)
-}
-
-// GetRootHeaders serves a peer's root header query through the master backend.
-func (service *Service) GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
-	return service.backend.GetRootHeaders(peerID, hash, height, limit, skip, reverse)
-}
-
-// GetRootBlocks serves a peer's root block query through the master backend.
-func (service *Service) GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
-	return service.backend.GetRootBlocks(peerID, hashes)
 }

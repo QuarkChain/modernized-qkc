@@ -27,8 +27,11 @@ import (
 
 // P2PClient is the master's outbound P2P API. The master owns the service
 // lifecycle. Cluster peer IDs supplied to backend callbacks identify the peers
-// to query. Broadcasts write to active peers concurrently and wait for all
-// writes to finish, returning the combined errors.
+// to query. Broadcasts are best-effort: they schedule delivery without waiting
+// for per-peer encoding or writes and do not report those errors to the caller.
+// Failed writes close the affected peer. Broadcast inputs and their referenced
+// data must remain immutable after the call. Errors report invalid input, local
+// encoding failures or a closed service, never per-peer delivery failures.
 type P2PClient interface {
 	BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error
 	// SendGetRootHeaders starts at hash when height is nil. To query by height,

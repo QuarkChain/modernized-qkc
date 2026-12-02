@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"io"
 	"math/big"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -430,9 +429,12 @@ func TestServiceBroadcastsNewTip(t *testing.T) {
 		replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 		remotes[await(t, active)] = remote
 	}
-	tip := &qkctypes.RootBlockHeader{Number: 2}
+	tip := &qkctypes.RootBlockHeader{Number: 2, Extra: []byte{1}}
 	sent := make(chan error, 1)
 	go func() { sent <- service.BroadcastNewTip(tip) }()
+	if err := await(t, sent); err != nil {
+		t.Fatal(err)
+	}
 
 	type readResult struct {
 		frame wire.Frame
@@ -454,13 +456,21 @@ func TestServiceBroadcastsNewTip(t *testing.T) {
 		if got.frame.GetRPCID() != 0 {
 			t.Fatalf("peer %#x received announcement with RPC ID %d", id, got.frame.GetRPCID())
 		}
-	}
-	if err := await(t, sent); err != nil {
-		t.Fatal(err)
+		var command wire.NewTipCommand
+		if err := command.UnmarshalSSZ(got.frame.GetPayload()); err != nil {
+			t.Fatal(err)
+		}
+		var header qkctypes.RootBlockHeader
+		if err := header.UnmarshalSSZ(command.RootTip); err != nil {
+			t.Fatal(err)
+		}
+		if header.Number != 2 || len(header.Extra) != 1 || header.Extra[0] != 1 {
+			t.Fatalf("peer %#x received incorrect root tip: %+v", id, header)
+		}
 	}
 }
 
-func TestServiceBroadcastCombinesPeerWriteErrors(t *testing.T) {
+func TestServiceBroadcastIgnoresPeerWriteErrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, backend := newTestService(t)
 		active := make(chan struct{}, 1)
@@ -479,19 +489,37 @@ func TestServiceBroadcastCombinesPeerWriteErrors(t *testing.T) {
 
 		sent := make(chan error, 1)
 		go func() { sent <- service.BroadcastNewTip(new(qkctypes.RootBlockHeader)) }()
-		// Leave all writes pending until both failing peers are in the snapshot.
+		if err := await(t, sent); err != nil {
+			t.Fatal(err)
+		}
 		synctest.Wait()
-		remotes[0].Close()
-		remotes[1].Close()
 		frame, err := (&Transport{rw: remotes[2]}).ReadFrame()
 		if err != nil || frame.GetOpcode() != byte(wire.CommandOpNewTip) {
 			t.Fatalf("healthy peer received frame %v, error %v", frame, err)
 		}
-		err = await(t, sent)
-		if !errors.Is(err, p2p.ErrPipeClosed) || !strings.Contains(err.Error(), "peer 0x2:") || !strings.Contains(err.Error(), "peer 0x3:") {
-			t.Fatalf("broadcast error = %v, want write failures from peers 0x2 and 0x3", err)
+		for index := range 2 {
+			peer, err := service.peerForSend(uint64(index + 2))
+			if err != nil {
+				t.Fatal(err)
+			}
+			remotes[index].Close()
+			await(t, peer.WaitUntilClosed())
 		}
 	})
+}
+
+func TestServiceBroadcastRejectsInvalidInputAndClosedService(t *testing.T) {
+	service, _ := newTestService(t)
+	if err := service.BroadcastNewTip(nil); err == nil {
+		t.Fatal("broadcast accepted a nil root tip without peers")
+	}
+	if err := service.BroadcastNewTip(new(qkctypes.RootBlockHeader)); err != nil {
+		t.Fatalf("broadcast without peers returned %v", err)
+	}
+	service.Close()
+	if err := service.BroadcastNewTip(new(qkctypes.RootBlockHeader)); !errors.Is(err, errServiceClosed) {
+		t.Fatalf("broadcast after close returned %v, want service closed", err)
+	}
 }
 
 func TestServiceDisconnectsPeerWhenShardRoutingUnavailable(t *testing.T) {

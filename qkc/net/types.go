@@ -14,8 +14,8 @@
 // You should have received a copy of the GNU Lesser General Public License
 // along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
 
-// Package net contains types shared by QKC network services and their clients.
-package net
+// Package qkcnet contains types shared by QKC network services and their clients.
+package qkcnet
 
 import qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 
