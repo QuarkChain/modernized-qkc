@@ -575,6 +575,62 @@ func TestRootPoWMinerTipChange(t *testing.T) {
 	}
 }
 
+func TestRootPoWMinerTipChangeDuringStakeQuery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, _ := newInsertEnv(t, func(cfg *params.PoSWConfig) {
+			cfg.StakingEnabled = true
+			cfg.WindowSize, cfg.DiffDivider = 1, 2
+			cfg.StakePerBlock = big.NewInt(1)
+		})
+		coinbase := common.Address{42}
+		// With the clock fixed, GetWork will build this same candidate before querying stakes.
+		stale, err := f.chain.CreateBlockToMine(t.Context(), coinbase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tip := f.genesis
+		changesLeft, queries := 1, 0
+		f.client.onStakes = func(context.Context, *big.Int, common.Address, common.Hash) (*clusternet.RootChainStakesResult, error) {
+			queries++
+			if changesLeft > 0 {
+				changesLeft--
+				tip = f.block(tip, 1)
+				if err := f.chain.InsertBlock(tip); err != nil {
+					return nil, err
+				}
+			}
+			return &clusternet.RootChainStakesResult{Stakes: new(uint256.Int)}, nil
+		}
+		search := new(waitingRootSearch)
+		m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{Coinbase: coinbase, Search: search})
+		work, err := m.GetWork(t.Context(), coinbase)
+		if err != nil || work == nil || work.Number != tip.NumberU64()+1 || queries != 2 {
+			t.Fatalf("one tip change: got work %+v, error %v, queries %d, want height %d after two queries", work, err, queries, tip.NumberU64()+1)
+		}
+		if err := m.SubmitWork(stale.Header().SealHash(), coretypes.BlockNonce{}, common.Hash{}); !errors.Is(err, mining.ErrUnknownWork) {
+			t.Fatalf("submit discarded candidate: got %v, want ErrUnknownWork", err)
+		}
+		if cached, err := m.GetWork(t.Context(), coinbase); err != nil || cached == nil || cached.SealHash != work.SealHash || queries != 2 {
+			t.Fatalf("cached retry: got %+v, error %v, queries %d, want seal hash %s and two queries", cached, err, queries, work.SealHash)
+		}
+		// A different coinbase forces a new build. Move the head on both attempts.
+		changesLeft, queries = 2, 0
+		if work, err := m.GetWork(t.Context(), common.Address{43}); work != nil || !errors.Is(err, mining.ErrStaleWork) || queries != 2 {
+			t.Fatalf("two tip changes: got work %+v, error %v, queries %d, want nil, ErrStaleWork and two queries", work, err, queries)
+		}
+		// The local miner can request fresh work immediately after exhausting its retry.
+		changesLeft = 2
+		if err := m.StartLocalMining(); err != nil {
+			t.Fatal(err)
+		}
+		defer m.StopLocalMining()
+		synctest.Wait()
+		if search.work == nil || search.work.Number != tip.NumberU64()+1 {
+			t.Fatalf("local work before retry timer: got %+v, want height %d", search.work, tip.NumberU64()+1)
+		}
+	})
+}
+
 // waitingRootSearch holds the local work until the search is canceled.
 type waitingRootSearch struct{ work *mining.MiningWork }
 

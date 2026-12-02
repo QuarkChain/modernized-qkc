@@ -27,6 +27,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	posw "github.com/ethereum/go-ethereum/consensus/poswroot"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/params"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
@@ -49,9 +50,9 @@ func (e *insertEngine) VerifyBlock(_ context.Context, chain posw.RootChainReader
 	return err
 }
 
-func newInsertEnv(t *testing.T) (*rootEnv, *insertEngine) {
+func newInsertEnv(t *testing.T, configure ...func(*params.PoSWConfig)) (*rootEnv, *insertEngine) {
 	t.Helper()
-	f := newRootEnv(t)
+	f := newRootEnvWithConsensus(t, params.ConsensusEthash, configure...)
 	e := &insertEngine{RootEngine: f.engine}
 	f.engine, f.chain.engine = e, e
 	if err := f.chain.Init(); err != nil {

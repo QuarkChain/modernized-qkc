@@ -143,6 +143,56 @@ func TestPoWMinerGetWorkRootReorg(t *testing.T) {
 	})
 }
 
+type shardWithBuildHook struct {
+	*Shard
+	afterBuild func(*mining.Candidate)
+}
+
+func (s *shardWithBuildHook) BuildMiningWork(ctx context.Context, coinbase common.Address) (*mining.Candidate, error) {
+	work, err := s.Shard.BuildMiningWork(ctx, coinbase)
+	if err == nil {
+		s.afterBuild(work)
+	}
+	return work, err
+}
+
+func TestPoWMinerRootReorgDuringBuild(t *testing.T) {
+	testPoWMiner(t, func(t *testing.T) {
+		env, _, _ := newMiningEnv(t, 10002)
+		parent := env.sc.RootBlock(env.sc.RootTip().ParentHash).Header()
+		var discarded []common.Hash
+		backend := &shardWithBuildHook{
+			Shard: newMiningShard(env.sc),
+			afterBuild: func(work *mining.Candidate) {
+				// Replace the root with a heavier sibling on both attempts of
+				// the first request and on the first attempt of the next one.
+				if len(discarded) == 3 {
+					return
+				}
+				discarded = append(discarded, work.SealHash)
+				fork := parent.CreateBlockToAppend(nil, uint256.NewInt(uint64(len(discarded))), nil, nil, nil)
+				env.insertRoot(fork, true)
+				env.checkHead(env.genesis)
+			},
+		}
+		m := mining.NewPoWMiner(backend, mining.PoWMinerConfig{})
+		coinbase := common.Address{0xaa}
+		if work, err := m.GetWork(t.Context(), coinbase); work != nil || !errors.Is(err, mining.ErrStaleWork) || len(discarded) != 2 {
+			t.Fatalf("two root changes: got work %+v, error %v, builds %d", work, err, len(discarded))
+		}
+		work := getWork(t, m, coinbase)
+		for _, hash := range discarded {
+			if err := m.SubmitWork(hash, types.BlockNonce{}, common.Hash{}); !errors.Is(err, mining.ErrUnknownWork) {
+				t.Fatalf("submit discarded work %s: got %v, want ErrUnknownWork", hash, err)
+			}
+		}
+		root := env.sc.RootTip().Hash()
+		if extra, err := submitWork(t, env, m, work).QKCExtra(); err != nil || extra.PrevRootBlock != root {
+			t.Fatalf("submitted shard block: extra %+v, error %v, want root %s", extra, err, root)
+		}
+	})
+}
+
 func TestPoWMinerSubmitWorkAfterRootAdvance(t *testing.T) {
 	testPoWMiner(t, func(t *testing.T) {
 		env, m := newPoWMinerEnv(t, mining.PoWMinerConfig{})

@@ -38,7 +38,7 @@ type MinerBackend interface {
 	// MiningHead returns the canonical head used to check a candidate's parent.
 	MiningHead() common.Hash
 	// MiningAnchor returns the root tip for shard work, or zero for root work.
-	// GetWork uses it to decide whether to reuse a cached candidate.
+	// GetWork checks it before serving new or cached work.
 	MiningAnchor() common.Hash
 	// SubscribeMiningHead signals head changes on a buffered channel. A pending
 	// wakeup covers further changes. It returns nil if the chain is closed.
@@ -64,8 +64,8 @@ var (
 	// already been imported, or has been evicted.
 	ErrUnknownWork = errors.New("unknown mining work")
 
-	// ErrStaleWork is returned when submitting work whose parent is no longer
-	// the canonical head.
+	// ErrStaleWork is returned when both build attempts produce stale work or
+	// when submitted work no longer extends the canonical head.
 	ErrStaleWork = errors.New("stale mining work")
 )
 
@@ -141,7 +141,8 @@ func NewPoWMiner(backend MinerBackend, config PoWMinerConfig) *PoWMiner {
 
 // GetWork returns the current work for coinbase, building it on the chain head
 // if coinbase has none, its work has expired, or the head or referenced root has
-// changed since it was built.
+// changed since it was built. If a new candidate has a stale parent or root
+// reference, GetWork rebuilds once and returns ErrStaleWork if the retry is stale.
 func (m *PoWMiner) GetWork(ctx context.Context, coinbase common.Address) (*MiningWork, error) {
 	w, err := m.getWork(ctx, coinbase)
 	if err != nil {
@@ -167,16 +168,25 @@ func (m *PoWMiner) getWork(ctx context.Context, coinbase common.Address) (*Candi
 	if w := m.currentWork(coinbase); w != nil {
 		return w, nil
 	}
-	candidate, err := m.backend.BuildMiningWork(ctx, coinbase)
-	if err != nil {
-		return nil, err
+	for range 2 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		candidate, err := m.backend.BuildMiningWork(ctx, coinbase)
+		if err != nil {
+			return nil, err
+		}
+		if candidate.Parent != m.backend.MiningHead() || candidate.Anchor != m.backend.MiningAnchor() {
+			continue
+		}
+		candidate.refreshAt = time.Now().Add(m.config.WorkRefresh)
+		m.mu.Lock()
+		m.works.Add(candidate.SealHash, candidate)
+		m.current.Add(coinbase, candidate.SealHash)
+		m.mu.Unlock()
+		return candidate, nil
 	}
-	candidate.refreshAt = time.Now().Add(m.config.WorkRefresh)
-	m.mu.Lock()
-	m.works.Add(candidate.SealHash, candidate)
-	m.current.Add(coinbase, candidate.SealHash)
-	m.mu.Unlock()
-	return candidate, nil
+	return nil, ErrStaleWork
 }
 
 // A root reorg can orphan the root referenced by shard work without moving the shard head.
@@ -308,6 +318,9 @@ func (m *PoWMiner) mine(ctx context.Context, changed <-chan struct{}) {
 	for ctx.Err() == nil {
 		w, err := m.getWork(ctx, m.config.Coinbase)
 		if err != nil {
+			if errors.Is(err, ErrStaleWork) {
+				continue
+			}
 			if ctx.Err() == nil {
 				log.Warn("Failed to get mining work", "err", err)
 			}
