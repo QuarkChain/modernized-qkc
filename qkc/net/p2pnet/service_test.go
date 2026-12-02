@@ -711,6 +711,135 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 	})
 }
 
+func TestServiceDiscoveryOverGeth(t *testing.T) {
+	for _, discovery := range []struct {
+		name string
+		v4   bool
+		v5   bool
+	}{
+		{name: "discv4", v4: true},
+		{name: "discv5", v5: true},
+	} {
+		t.Run(discovery.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			bootstrap, err := node.New(&node.Config{
+				Name: "qkc-bootstrap",
+				P2P: p2p.Config{
+					DiscAddr: "127.0.0.1:0", NoDial: true,
+					DiscoveryV4: discovery.v4, DiscoveryV5: discovery.v5,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { bootstrap.Close() })
+			if err := bootstrap.Start(); err != nil {
+				t.Fatal(err)
+			}
+			seed := bootstrap.Server().Self()
+			if seed.UDP() == 0 || seed.TCP() != 0 {
+				t.Fatalf("bootstrap must advertise only a UDP endpoint: %v", seed)
+			}
+
+			type announcement struct {
+				source uint64
+				tip    *qkctypes.RootBlockHeader
+			}
+			tips := [2]chan announcement{make(chan announcement, 2), make(chan announcement, 2)}
+			headers := [2]*qkctypes.RootBlockHeader{{Number: 1}, {Number: 2}}
+			want := qkctypes.NewRootBlockWithHeader(&qkctypes.RootBlockHeader{Number: 7})
+			var stacks [2]*node.Node
+			var services [2]*Service
+			for index := range stacks {
+				network := p2p.Config{
+					ListenAddr: "127.0.0.1:0", MaxPeers: 2,
+					DiscoveryV4: discovery.v4, DiscoveryV5: discovery.v5,
+				}
+				if discovery.v4 {
+					network.BootstrapNodes = []*enode.Node{seed}
+				}
+				if discovery.v5 {
+					network.BootstrapNodesV5 = []*enode.Node{seed}
+				}
+				stack, err := node.New(&node.Config{Name: fmt.Sprint("qkc-discovery-", index), P2P: network})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { stack.Close() })
+				backend := &serviceTestBackend{
+					newTip: func(source uint64, tip *qkctypes.RootBlockHeader) error {
+						select {
+						case tips[index] <- announcement{source: source, tip: tip}:
+							return nil
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					},
+					getRootBlocks: func(_ uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
+						if len(hashes) != 1 || hashes[0] != want.Hash() {
+							return nil, fmt.Errorf("unexpected block hashes %v", hashes)
+						}
+						return []*qkctypes.RootBlock{want}, nil
+					},
+				}
+				backend.ready.Store(true)
+				backend.tip.Store(headers[index])
+				service, err := NewService(ServiceConfig{NetworkID: 42, GenesisHash: common.Hash{1}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { service.Close() })
+				if err := service.BindBackend(backend); err != nil {
+					t.Fatal(err)
+				}
+				stack.RegisterProtocols(service.Protocols())
+				if err := stack.Start(); err != nil {
+					t.Fatal(err)
+				}
+				stacks[index], services[index] = stack, service
+			}
+
+			receiveTip := func(index int) announcement {
+				select {
+				case tip := <-tips[index]:
+					return tip
+				case <-ctx.Done():
+					t.Fatalf("node %d did not receive a tip through discovered peer: %v", index, ctx.Err())
+					return announcement{}
+				}
+			}
+			var peerIDs [2]uint64
+			for index, service := range services {
+				hello := receiveTip(index)
+				remote := stacks[1-index].Server().Self()
+				peer, err := service.peerForSend(hello.source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if peer.ID() != remote.ID() || hello.tip.Hash() != headers[1-index].Hash() {
+					t.Fatalf("node %d admitted an unexpected peer or HELLO tip", index)
+				}
+				peerIDs[index] = hello.source
+				blocks, err := service.SendGetRootBlocks(ctx, hello.source, []common.Hash{want.Hash()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(blocks) != 1 || blocks[0].Hash() != want.Hash() {
+					t.Fatalf("node %d received unexpected root blocks: %v", index, blocks)
+				}
+			}
+			announced := &qkctypes.RootBlockHeader{Number: 20}
+			if err := services[0].BroadcastNewTip(announced); err != nil {
+				t.Fatal(err)
+			}
+			if got := receiveTip(1); got.source != peerIDs[1] || got.tip.Hash() != announced.Hash() {
+				t.Fatalf("unexpected broadcast from discovered peer: %+v", got)
+			}
+		})
+	}
+}
+
 func TestServiceRootRPCOverGeth(t *testing.T) {
 	ready := [2]chan uint64{make(chan uint64, 1), make(chan uint64, 1)}
 	requests := make(chan uint64, 1)
