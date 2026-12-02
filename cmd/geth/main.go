@@ -19,9 +19,11 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"sort"
+	"syscall"
 
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/cmd/utils"
@@ -313,6 +315,20 @@ func prepare(ctx *cli.Context) {
 func geth(ctx *cli.Context) error {
 	if args := ctx.Args().Slice(); len(args) > 0 {
 		return fmt.Errorf("invalid command: %q", args[0])
+	}
+	if os.Getenv("QKC_EXIT_ON_STDIN_CLOSE") == "1" {
+		// Watch before opening the datadir so launcher death also interrupts startup.
+		self, err := os.FindProcess(os.Getpid())
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer self.Release()
+			io.Copy(io.Discard, os.Stdin)
+			if err := self.Signal(syscall.SIGTERM); err != nil {
+				utils.Fatalf("Failed to stop after launcher exit: %v", err)
+			}
+		}()
 	}
 
 	prepare(ctx)

@@ -64,7 +64,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 		{"shard-100001.toml", "qkc-shard-100001.ipc", 38000, 18545},
 		{"shard-100002.toml", "qkc-shard-100002.ipc", 38001, 18546},
 	}
-	ports := reserveClusterPorts(t, 2*len(configs))
+	ports := reserveClusterPorts(t, 2*len(configs)+1)
 	endpoints := make([]string, len(configs))
 	for i, cfg := range configs {
 		original, err := os.ReadFile(filepath.Join("..", "..", configDir, cfg.file))
@@ -128,18 +128,26 @@ func TestClusterDevnetRestart(t *testing.T) {
 			}
 		})
 	})
-	t.Run("slow shutdown reports forced exit", func(t *testing.T) {
+	t.Run("second interrupt forces a stopped shard to exit", func(t *testing.T) {
 		checkCluster(t, executable, dir, endpoints, 1, func(p *os.Process, pids []int) error {
 			if err := signalProcess(pids[0], syscall.SIGSTOP); err != nil {
 				return err
 			}
-			defer signalProcess(pids[0], syscall.SIGCONT)
-			if err := p.Signal(syscall.SIGTERM); err != nil {
+			if err := p.Signal(os.Interrupt); err != nil {
 				return err
 			}
-			// Outlast the previous ten-second forced shutdown deadline.
-			time.Sleep(11 * time.Second)
-			return signalProcess(pids[0], os.Kill)
+			// Wait for the responsive shard to exit on the first interrupt.
+			deadline := time.Now().Add(15 * time.Second)
+			for !errors.Is(syscall.Kill(pids[1], 0), syscall.ESRCH) {
+				if time.Now().After(deadline) {
+					return errors.New("first interrupt did not stop the responsive shard")
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if err := signalProcess(pids[0], syscall.Signal(0)); err != nil {
+				return fmt.Errorf("stopped shard exited before second interrupt: %w", err)
+			}
+			return p.Signal(os.Interrupt)
 		}, "--config", rootPath)
 	})
 	t.Run("occupied shard endpoint", func(t *testing.T) {
@@ -173,20 +181,30 @@ func TestClusterDevnetRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("shutdown while waiting for a shard", func(t *testing.T) {
-		// Keep the second child from accepting connections while the first
-		// runs real geth. The cluster must stop both children during startup.
+	shutdownWhileWaiting := func(t *testing.T, sig syscall.Signal) {
+		t.Helper()
+		// Move the first shard's private listener. The master retries its original
+		// address before dialing the second shard, leaving both geths unconnected.
 		bin := t.TempDir()
 		if err := os.Link(executable, filepath.Join(bin, "cluster")); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("QKC_TEST_GETH", filepath.Join(binDir, "geth"))
-		shim := `#!/bin/sh
-case "$2" in
-  *100002.toml) exec sleep 60 ;;
+		shim := "#!/bin/sh\n"
+		if sig == syscall.SIGTERM {
+			// Graceful shutdown must also work for shards that ignore stdin.
+			shim += "unset QKC_EXIT_ON_STDIN_CLOSE\n"
+		}
+		shim += fmt.Sprintf(`case "$2" in
+  *100001.toml)
+    config="$2.isolated"
+    sed 's/^PrivatePort = .*/PrivatePort = %d/' "$2" > "$config" || exit 1
+    shift 2
+    set -- --config "$config" "$@"
+    ;;
 esac
 exec "$QKC_TEST_GETH" "$@"
-`
+`, ports[len(ports)-1])
 		if err := os.WriteFile(filepath.Join(bin, "geth"), []byte(shim), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -215,22 +233,30 @@ exec "$QKC_TEST_GETH" "$@"
 				t.Log(string(data))
 			}
 		}()
-		client, err := rpc.Dial(endpoints[1])
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.Close()
-		var chainID hexutil.Uint64
-		for client.CallContext(ctx, &chainID, "eth_chainId") != nil {
-			if ctx.Err() != nil {
-				t.Fatal("first shard failed to start")
+		for _, endpoint := range endpoints[1:] {
+			client, err := rpc.Dial(endpoint)
+			if err != nil {
+				t.Fatal(err)
 			}
-			time.Sleep(50 * time.Millisecond)
+			defer client.Close()
+			var chainID hexutil.Uint64
+			for client.CallContext(ctx, &chainID, "eth_chainId") != nil {
+				if ctx.Err() != nil {
+					t.Fatalf("shard at %s failed to start", endpoint)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
 		}
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		if err := cmd.Process.Signal(sig); err != nil {
 			t.Fatal(err)
 		}
-		if err := cmd.Wait(); err != nil {
+		err = cmd.Wait()
+		if sig == syscall.SIGKILL {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.Sys().(syscall.WaitStatus).Signal() != sig {
+				t.Fatalf("expected launcher to be killed: %v", err)
+			}
+		} else if err != nil {
 			t.Fatalf("stop launcher during startup: %v", err)
 		}
 		data, err := os.ReadFile(logfile.Name())
@@ -245,11 +271,26 @@ exec "$QKC_TEST_GETH" "$@"
 		if len(pids) != 2 {
 			t.Fatalf("expected two shard processes, got %v", pids)
 		}
+		if sig == syscall.SIGKILL {
+			if err := waitForShardDatadirs(t, dir); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
 		for _, pid := range pids {
 			if err := signalProcess(pid, syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
 				t.Errorf("shard process %d was not reaped: %v", pid, err)
 			}
 		}
+	}
+	t.Run("shutdown while waiting for a shard without stdin monitoring", func(t *testing.T) {
+		shutdownWhileWaiting(t, syscall.SIGTERM)
+	})
+	t.Run("launcher killed before master connects", func(t *testing.T) {
+		shutdownWhileWaiting(t, syscall.SIGKILL)
+		checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
+			return p.Signal(syscall.SIGTERM)
+		}, "--config", rootPath)
 	})
 }
 

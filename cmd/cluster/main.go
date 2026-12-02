@@ -44,9 +44,7 @@ import (
 
 func main() {
 	log.SetDefault(log.NewLogger(log.NewTerminalHandlerWithLevel(os.Stderr, log.LevelInfo, false)))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := newApp().RunContext(ctx, os.Args); err != nil {
+	if err := newApp().Run(os.Args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -72,41 +70,52 @@ func newApp() *cli.App {
 	return app
 }
 
-func runCluster(parent context.Context, cfg *config.RootConfig, writer io.Writer) (err error) {
-	ctx, cancel := context.WithCancelCause(parent)
-	defer cancel(nil)
+func runCluster(parent context.Context, cfg *config.RootConfig, writer io.Writer) error {
+	rootCtx, stopRoot := context.WithCancel(parent)
+	defer stopRoot()
+	killCtx, killShards := context.WithCancel(context.Background())
+	defer killShards()
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
 
-	// Close the root before asking the shards to stop.
-	shardCtx, stopShards := context.WithCancel(context.Background())
-	var children errgroup.Group
-	defer func() {
-		stopShards()
-		if childErr := children.Wait(); childErr != nil && !errors.Is(err, childErr) {
-			err = errors.Join(err, childErr)
+	done := make(chan error, 1)
+	go func() { done <- runNodes(rootCtx, killCtx, cfg, writer) }()
+	select {
+	case err := <-done:
+		return err
+	case <-signals:
+		stopRoot()
+		log.Info("Shutting down cluster, interrupt again to force remaining shards to exit")
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-signals:
+		killShards()
+		return <-done
+	}
+}
+
+func runNodes(parent, killCtx context.Context, cfg *config.RootConfig, writer io.Writer) error {
+	lifetime, stop := context.WithCancel(parent)
+	children, ctx := errgroup.WithContext(lifetime)
+	processes, err := startShards(ctx, killCtx, cfg.Shards, children)
+	if err == nil && ctx.Err() == nil {
+		err = runRoot(ctx, cfg, writer)
+	}
+	// The root has finished closing its shard connections.
+	stop()
+	for _, p := range processes {
+		if sigErr := p.Signal(syscall.SIGTERM); sigErr != nil && !errors.Is(sigErr, os.ErrProcessDone) {
+			err = errors.Join(err, fmt.Errorf("stop shard process %d: %w", p.Pid, sigErr))
 		}
-	}()
-
-	if err := startShards(ctx, shardCtx, cancel, cfg.Shards, &children); err != nil {
+	}
+	childErr := children.Wait()
+	if err != nil {
 		return err
 	}
-	if ctx.Err() == nil {
-		stack, createErr := node.New(&cfg.Node)
-		if createErr != nil {
-			return fmt.Errorf("create root node: %w", createErr)
-		}
-		defer func() {
-			if closeErr := stack.Close(); closeErr != nil && !errors.Is(closeErr, node.ErrNodeStopped) {
-				err = errors.Join(err, closeErr)
-			}
-		}()
-		if err := runRoot(ctx, cancel, stack, cfg, writer); err != nil {
-			return err
-		}
-	}
-	if parent.Err() != nil {
-		return nil // A terminal signal requests a clean shutdown.
-	}
-	return context.Cause(ctx)
+	return childErr
 }
 
 // checkShardEndpoints holds all private addresses until the last bind is checked.
@@ -124,18 +133,18 @@ func checkShardEndpoints(ctx context.Context, shards []config.ShardConfig) error
 	return nil
 }
 
-// startShards starts the processes. Master checks their readiness over RPC.
-func startShards(ctx, shardCtx context.Context, cancel context.CancelCauseFunc, shards []config.ShardConfig, children *errgroup.Group) error {
+// startShards returns every process it started, even if a later shard fails to start.
+func startShards(ctx, killCtx context.Context, shards []config.ShardConfig, children *errgroup.Group) ([]*os.Process, error) {
 	executable, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("locate cluster executable: %w", err)
+		return nil, fmt.Errorf("locate cluster executable: %w", err)
 	}
 	geth, err := exec.LookPath(filepath.Join(filepath.Dir(executable), "geth"))
 	if err != nil {
-		return fmt.Errorf("locate geth alongside cluster (run make cluster): %w", err)
+		return nil, fmt.Errorf("locate geth alongside cluster (run make cluster): %w", err)
 	}
 	if err := checkShardEndpoints(ctx, shards); err != nil && ctx.Err() == nil {
-		return err
+		return nil, err
 	}
 	// geth applies GETH_* flags after loading TOML. Each shard must use the
 	// deployment that LoadRoot validated, including its network and data dir.
@@ -143,47 +152,54 @@ func startShards(ctx, shardCtx context.Context, cancel context.CancelCauseFunc, 
 		key, _, _ := strings.Cut(entry, "=")
 		return strings.HasPrefix(strings.ToUpper(key), "GETH_")
 	})
+	env = append(env, "QKC_EXIT_ON_STDIN_CLOSE=1")
+	var processes []*os.Process
 	for _, shard := range shards {
 		if ctx.Err() != nil {
-			return nil
+			break
 		}
 		id := shard.Slave.ChainID.String()
-		child := exec.CommandContext(shardCtx, geth, "--config", shard.Path)
+		child := exec.CommandContext(killCtx, geth, "--config", shard.Path)
 		// Keep terminal interrupts in the launcher so it can stop the root first.
 		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		child.Env, child.Stdout, child.Stderr = env, os.Stdout, os.Stderr
-		child.Cancel = func() error {
-			return child.Process.Signal(syscall.SIGTERM)
+		// Wait keeps the writer open until geth exits. Earlier EOF means the launcher died.
+		if _, err := child.StdinPipe(); err != nil {
+			return processes, fmt.Errorf("open stdin for shard %s: %w", id, err)
 		}
 		if err := child.Start(); err != nil {
-			return fmt.Errorf("start shard %s: %w", id, err)
+			return processes, fmt.Errorf("start shard %s: %w", id, err)
 		}
+		processes = append(processes, child.Process)
 		log.Info("Started shard process", "chain", id, "pid", child.Process.Pid)
 		children.Go(func() error {
 			if err := child.Wait(); err != nil {
-				if shardCtx.Err() != nil {
-					// A clean exit after Cancel reports context.Canceled. During
-					// startup, geth can also exit before installing its signal handler.
-					var exitErr *exec.ExitError
-					if errors.Is(err, context.Canceled) ||
-						(errors.As(err, &exitErr) && exitErr.Sys().(syscall.WaitStatus).Signal() == syscall.SIGTERM) {
-						return nil
-					}
+				// During startup SIGTERM can arrive before geth installs its handler.
+				var exitErr *exec.ExitError
+				if ctx.Err() != nil && errors.As(err, &exitErr) && exitErr.Sys().(syscall.WaitStatus).Signal() == syscall.SIGTERM {
+					return nil
 				}
-				err = fmt.Errorf("shard %s: %w", id, err)
-				cancel(err)
-				return err
+				return fmt.Errorf("shard %s: %w", id, err)
 			}
-			if shardCtx.Err() == nil {
-				cancel(fmt.Errorf("shard %s stopped unexpectedly", id))
+			if ctx.Err() == nil {
+				return fmt.Errorf("shard %s stopped unexpectedly", id)
 			}
 			return nil
 		})
 	}
-	return nil
+	return processes, nil
 }
 
-func runRoot(ctx context.Context, cancel context.CancelCauseFunc, stack *node.Node, cfg *config.RootConfig, writer io.Writer) error {
+func runRoot(ctx context.Context, cfg *config.RootConfig, writer io.Writer) (err error) {
+	stack, err := node.New(&cfg.Node)
+	if err != nil {
+		return fmt.Errorf("create root node: %w", err)
+	}
+	defer func() {
+		if closeErr := stack.Close(); closeErr != nil && !errors.Is(closeErr, node.ErrNodeStopped) {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	backend, err := master.New(stack, cfg, node.DatabaseOptions{})
 	if err != nil {
 		return fmt.Errorf("create root backend: %w", err)
@@ -191,10 +207,6 @@ func runRoot(ctx context.Context, cancel context.CancelCauseFunc, stack *node.No
 	if err := stack.Start(); err != nil {
 		return fmt.Errorf("start root: %w", err)
 	}
-	go func() {
-		stack.Wait()
-		cancel(errors.New("root node stopped unexpectedly"))
-	}()
 	if err := backend.WaitReady(ctx); err != nil {
 		if err == context.Canceled && ctx.Err() != nil {
 			return nil
@@ -207,6 +219,15 @@ func runRoot(ctx context.Context, cancel context.CancelCauseFunc, stack *node.No
 	if _, err := fmt.Fprintln(writer, "Cluster ready"); err != nil {
 		return err
 	}
-	<-ctx.Done()
-	return nil
+	stopped := make(chan struct{})
+	go func() {
+		stack.Wait()
+		close(stopped)
+	}()
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-stopped:
+		return errors.New("root node stopped unexpectedly")
+	}
 }

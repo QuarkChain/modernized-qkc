@@ -27,14 +27,17 @@ After `Cluster ready`, these RPC methods are available on loopback.
 | Shard 100001 | `127.0.0.1:18545` (`eth_chainId`) |
 | Shard 100002 | `127.0.0.1:18546` (`eth_chainId`) |
 
-Ctrl-C closes the root first, sends SIGTERM to the shards, and waits for them to
-exit. After `Cluster ready`, an unexpected exit of the root or any shard stops
+On Ctrl-C or SIGTERM, the launcher closes the root, sends SIGTERM to the
+remaining shards, and waits for them to exit. A second Ctrl-C or SIGTERM
+kills any remaining shards. The launcher reaps them and returns a nonzero
+status if a shard was killed.
+After `Cluster ready`, an unexpected exit of the root or any shard stops
 the entire cluster and releases its data directories for restart. Run the same
 command again to reopen the databases and restore the shards from the root's
 latest checkpoint.
 
-An external process supervisor can cover a launcher killed before the shards
-connect to the root.
+If the launcher is killed, its shards see EOF on stdin and shut down, even
+during startup before the root has connected.
 
 ## Devnet shard configurations
 
