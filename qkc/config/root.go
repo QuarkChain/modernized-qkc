@@ -112,6 +112,8 @@ func LoadRoot(file string) (*RootConfig, error) {
 		}
 	}
 	spec.Node = node.DefaultConfig
+	spec.Node.HTTPModules = append(spec.Node.HTTPModules, "root")
+	spec.Node.WSModules = append(spec.Node.WSModules, "root")
 	spec.Node.Name = rootNodeName
 	spec.Node.IPCPath = rootNodeName + ".ipc"
 	if spec.Node.DataDir != "" {
