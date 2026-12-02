@@ -50,6 +50,8 @@ type Backend struct {
 	db      ethdb.Database
 	logger  log.Logger
 
+	APIBackend *APIBackend
+
 	initTasks    sync.WaitGroup
 	shutdownOnce sync.Once
 	// Start or initialize writes initErr once, before closing initDone.
@@ -124,6 +126,7 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
+	b.APIBackend = &APIBackend{backend: b}
 	stack.RegisterAPIs(b.APIs())
 	stack.RegisterProtocols(b.Protocols())
 	stack.RegisterLifecycle(b)
@@ -219,5 +222,9 @@ func (b *Backend) requestShutdown() {
 // coordinate their work with the backend lifecycle; they must not close them.
 func (b *Backend) RootChain() *root.RootChain  { return b.chain }
 func (b *Backend) Engine() poswroot.RootEngine { return b.engine }
-func (b *Backend) APIs() []rpc.API             { return nil }
-func (b *Backend) Protocols() []p2p.Protocol   { return nil }
+
+// APIs exposes the read-only root RPC service for node to register and host.
+func (b *Backend) APIs() []rpc.API {
+	return []rpc.API{{Namespace: "root", Service: &API{backend: b.APIBackend}}}
+}
+func (b *Backend) Protocols() []p2p.Protocol { return nil }

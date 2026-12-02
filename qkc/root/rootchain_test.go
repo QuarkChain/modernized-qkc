@@ -30,8 +30,10 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
@@ -186,6 +188,11 @@ type rootEnv struct {
 // Unlike Python's empty-DB startup, root genesis already confirms every member.
 func newRootEnv(t *testing.T) *rootEnv {
 	t.Helper()
+	return newRootEnvWithConsensus(t, params.ConsensusEthash)
+}
+
+func newRootEnvWithConsensus(t *testing.T, consensus params.ConsensusType, configure ...func(*params.PoSWConfig)) *rootEnv {
+	t.Helper()
 	f := &rootEnv{
 		t: t, config: params.NewTestQuarkChainConfig(10001, 10001, 10002).QuarkChain,
 		db: &rootDB{Database: rawdb.NewMemoryDatabase()}, client: new(rootClient),
@@ -194,7 +201,15 @@ func newRootEnv(t *testing.T) *rootEnv {
 	t.Cleanup(func() { f.db.Close() })
 	// An old parent brings a candidate down to difficulty one for the Ethash test.
 	f.config.PoSW.AdjustmentFactor = 1
-	engine, err := posw.New(f.config)
+	for _, apply := range configure {
+		apply(f.config.PoSW)
+	}
+	f.config.ConsensusType = consensus
+	newEngine := posw.New
+	if consensus == params.ConsensusSimulate {
+		newEngine = posw.NewSimulate
+	}
+	engine, err := newEngine(f.config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,11 +331,11 @@ func TestRootCreateBlockToMine(t *testing.T) {
 		t.Fatal("Ethash search failed")
 	}
 	sealed := block.WithMiningResult(nonce.Uint64(), mix, nil)
-	if err := f.engine.VerifyBlock(chain, sealed); err != nil {
+	if err := f.engine.VerifyBlock(t.Context(), chain, sealed); err != nil {
 		t.Fatalf("valid Ethash seal rejected: %v", err)
 	}
 	mix[0] ^= 1
-	if err := f.engine.VerifyBlock(chain, block.WithMiningResult(nonce.Uint64(), mix, nil)); err == nil {
+	if err := f.engine.VerifyBlock(t.Context(), chain, block.WithMiningResult(nonce.Uint64(), mix, nil)); err == nil {
 		t.Fatal("invalid Ethash mix digest accepted")
 	}
 	if block.Nonce() != 0 || block.MixDigest() != (common.Hash{}) || block.Signature() != ([65]byte{}) {
@@ -328,6 +343,360 @@ func TestRootCreateBlockToMine(t *testing.T) {
 	}
 	if chain.RootTip().Hash() != parent.Hash() || qkcrawdb.HasRootBlock(f.db, block.Hash()) || len(f.client.broadcasts) != 0 {
 		t.Fatal("candidate construction advanced the tip, stored or broadcast the block")
+	}
+}
+
+func TestRootPoWMiner(t *testing.T) {
+	f := newRootEnv(t)
+	if err := f.chain.Init(); err != nil {
+		t.Fatal(err)
+	}
+	m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{})
+	coinbase := common.Address{42}
+	work, err := m.GetWork(t.Context(), coinbase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work.DiffDivider != 0 {
+		t.Fatalf("staking disabled: got divider %d, want 0", work.DiffDivider)
+	}
+	search := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
+	defer search.Close()
+	nonce, mix, ok := search.SearchNonce(t.Context(), work.Number, work.SealHash, work.Difficulty, 1)
+	if !ok {
+		t.Fatal("Ethash search failed")
+	}
+	badMix := mix
+	badMix[0] ^= 1
+	if err := m.SubmitWork(work.SealHash, nonce, badMix); err == nil || len(f.client.broadcasts) != 0 {
+		t.Fatal("invalid seal was accepted or broadcast")
+	}
+	if err := m.SubmitWork(work.SealHash, nonce, mix); err != nil {
+		t.Fatal(err)
+	}
+	tip := f.chain.RootTip()
+	if tip.ParentHash != f.genesis.Hash() || tip.Coinbase != coinbase || tip.SealHash() != work.SealHash ||
+		uint64(tip.Number) != work.Number || tip.Time != work.Time || tip.Difficulty.ToBig().Cmp(work.Difficulty) != 0 ||
+		tip.Nonce != nonce.Uint64() || tip.MixDigest != mix || tip.Signature != ([65]byte{}) {
+		t.Fatal("root tip does not match the unsigned work and submitted seal")
+	}
+	if !qkcrawdb.HasRootBlock(f.db, tip.Hash()) || len(f.client.broadcasts) != 1 || f.client.broadcasts[0] != tip.Hash() {
+		t.Fatal("sealed root was not persisted and broadcast")
+	}
+}
+
+func TestRootPoSWMiner(t *testing.T) {
+	synctest.Test(t, testRootPoSWMiner)
+}
+
+func testRootPoSWMiner(t *testing.T) {
+	f := newRootEnvWithConsensus(t, params.ConsensusEthash, func(cfg *params.PoSWConfig) {
+		cfg.StakingEnabled = true
+		cfg.WindowSize, cfg.DiffDivider = 2, 10
+		cfg.StakePerBlock, cfg.MinimumDifficulty = big.NewInt(100), big.NewInt(10)
+	})
+	if err := f.chain.Init(); err != nil {
+		t.Fatal(err)
+	}
+	staker, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	coinbase := crypto.PubkeyToAddress(staker.PublicKey)
+	local := new(waitingRootSearch)
+	m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{Coinbase: coinbase, Search: local})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.client.onStakes = func(rpcCtx context.Context, _ *big.Int, _ common.Address, _ common.Hash) (*qkcnet.RootChainStakesResult, error) {
+		cancel()
+		<-rpcCtx.Done()
+		return nil, rpcCtx.Err()
+	}
+	if work, err := m.GetWork(ctx, coinbase); work != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled stake lookup: got work %+v, err %v", work, err)
+	}
+	f.client.onStakes = func(_ context.Context, id *big.Int, addr common.Address, hash common.Hash) (*qkcnet.RootChainStakesResult, error) {
+		if id.Cmp(f.config.ChainIDs[0]) != 0 || hash != f.confirmed[id.String()] {
+			t.Fatalf("unexpected staking snapshot: chain %v, block %v", id, hash)
+		}
+		result := &qkcnet.RootChainStakesResult{Stakes: uint256.NewInt(100)}
+		if addr == coinbase {
+			result.Signer = crypto.PubkeyToAddress(signer.PublicKey)
+		}
+		return result, nil
+	}
+	if work, err := m.GetWork(t.Context(), common.Address{42}); err != nil || work.DiffDivider != 0 {
+		t.Fatalf("stake with no signer: got work %+v, err %v", work, err)
+	}
+	work, err := m.GetWork(t.Context(), coinbase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work.Difficulty.Cmp(big.NewInt(10)) != 0 || work.DiffDivider != 10 {
+		t.Fatalf("eligible root work: base %v, divider %d, want 10, 10", work.Difficulty, work.DiffDivider)
+	}
+	if err := m.StartLocalMining(); err != nil {
+		t.Fatal(err)
+	}
+	defer m.StopLocalMining()
+	synctest.Wait()
+	if local.work == nil || local.work.SealHash != work.SealHash || local.work.DiffDivider != 0 || local.work.Difficulty.Cmp(work.Difficulty) != 0 {
+		t.Fatalf("unsigned local search: got %+v, want the same work at base difficulty", local.work)
+	}
+	m.StopLocalMining()
+	if current, err := m.GetWork(t.Context(), coinbase); err != nil || current.DiffDivider != work.DiffDivider {
+		t.Fatalf("remote work after unsigned local search: got %+v, err %v", current, err)
+	}
+	// Find a real Ethash seal that only passes at the advertised discount.
+	search := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
+	defer search.Close()
+	discount := poswshard.DiscountDifficulty(work.DiffDivider, work.Difficulty)
+	var nonce coretypes.BlockNonce
+	var mix common.Hash
+	for start := uint64(0); ; start = nonce.Uint64() + 1 {
+		var ok bool
+		nonce, mix, ok = search.SearchNonce(t.Context(), work.Number, work.SealHash, discount, start)
+		if !ok {
+			t.Fatal("discounted Ethash search failed")
+		}
+		if search.Verify(work.Number, work.SealHash, nonce.Uint64(), mix, work.Difficulty) != nil {
+			break
+		}
+	}
+	if err := m.SubmitWork(work.SealHash, nonce, mix); err == nil {
+		t.Fatal("unsigned discounted seal accepted")
+	}
+	wrong, err := crypto.Sign(work.SealHash[:], staker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SubmitWorkWithSignature(work.SealHash, nonce, mix, (*[65]byte)(wrong)); err == nil {
+		t.Fatal("discounted seal signed by the staker instead of the authorized signer accepted")
+	}
+	valid, err := crypto.Sign(work.SealHash[:], signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SubmitWorkWithSignature(work.SealHash, nonce, mix, (*[65]byte)(valid)); err != nil {
+		t.Fatal(err)
+	}
+	tip := f.chain.RootTip()
+	if tip.SealHash() != work.SealHash || tip.Signature != [65]byte(valid) || tip.Difficulty.Uint64() != 10 ||
+		tip.TotalDifficulty.Uint64() != f.genesis.TotalDifficulty().Uint64()+10 || len(f.client.broadcasts) != 1 {
+		t.Fatal("signed root was not imported and broadcast at base difficulty")
+	}
+	next, err := m.GetWork(t.Context(), coinbase)
+	if err != nil || next.DiffDivider != 0 {
+		t.Fatalf("exhausted quota: got work %+v, err %v", next, err)
+	}
+	nonce, mix, ok := search.SearchNonce(t.Context(), next.Number, next.SealHash, next.Difficulty, 0)
+	if !ok {
+		t.Fatal("base-difficulty Ethash search failed")
+	}
+	if err := m.SubmitWork(next.SealHash, nonce, mix); err != nil {
+		t.Fatalf("unsigned full-difficulty work after exhausting quota: %v", err)
+	}
+	f.client.onStakes = func(ctx context.Context, _ *big.Int, _ common.Address, _ common.Hash) (*qkcnet.RootChainStakesResult, error) {
+		f.cancel()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if work, err := m.GetWork(t.Context(), coinbase); work != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("backend stopped during stake lookup: got work %+v, err %v", work, err)
+	}
+}
+
+func TestRootPoWMinerSimulated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newRootEnvWithConsensus(t, params.ConsensusSimulate)
+		if err := f.chain.Init(); err != nil {
+			t.Fatal(err)
+		}
+		coinbase := common.Address{42}
+		m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{
+			Coinbase: coinbase, Search: mining.NewSimulatedSearch(time.Second),
+		})
+		if err := m.StartLocalMining(); err != nil {
+			t.Fatal(err)
+		}
+		const wantHeight = 3
+		deadline := time.Now().Add(time.Minute)
+		for f.chain.RootTip().Number < wantHeight && time.Now().Before(deadline) {
+			time.Sleep(time.Second)
+		}
+		m.StopLocalMining()
+
+		height := f.chain.RootTip().Number
+		if height < wantHeight || len(f.client.broadcasts) != int(height) {
+			t.Fatalf("root tip #%d, %d broadcasts, want at least %d blocks and one broadcast per block", height, len(f.client.broadcasts), wantHeight)
+		}
+		parent := f.genesis
+		for n := uint32(1); n <= height; n++ {
+			block, err := f.chain.GetRootBlockByNumber(n)
+			if err != nil || block == nil {
+				t.Fatalf("read canonical root #%d: block %v, err %v", n, block, err)
+			}
+			if block.ParentHash() != parent.Hash() {
+				t.Fatalf("root #%d has parent %s, want %s", n, block.ParentHash(), parent.Hash())
+			}
+			if got := f.client.broadcasts[n-1]; got != block.Hash() {
+				t.Fatalf("broadcast root #%d has hash %s, want %s", n, got, block.Hash())
+			}
+			if block.Coinbase() != coinbase || block.Time() <= parent.Time() || block.Time() > uint64(time.Now().Unix()) {
+				t.Fatalf("root #%d has coinbase %s and time %d after parent time %d", n, block.Coinbase(), block.Time(), parent.Time())
+			}
+			parent = block
+		}
+	})
+}
+
+func TestRootPoWMinerTipChange(t *testing.T) {
+	f, _ := newInsertEnv(t)
+	m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{WorkRefresh: time.Hour})
+	coinbase := common.Address{42}
+	old, err := m.GetWork(t.Context(), coinbase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tip := f.block(f.genesis, 1)
+	if err := f.chain.InsertBlock(tip); err != nil {
+		t.Fatal(err)
+	}
+	// Request work while the old candidate is still cached for this coinbase.
+	if next, err := m.GetWork(t.Context(), coinbase); err != nil || next.Number != tip.NumberU64()+1 || next.SealHash == old.SealHash {
+		t.Fatalf("work after tip change: got %+v, err %v", next, err)
+	}
+	if err := m.SubmitWork(old.SealHash, coretypes.BlockNonce{}, common.Hash{}); !errors.Is(err, mining.ErrStaleWork) {
+		t.Fatalf("submit work on old tip: got %v, want ErrStaleWork", err)
+	}
+}
+
+func TestRootPoWMinerTipChangeDuringStakeQuery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, _ := newInsertEnv(t, func(cfg *params.PoSWConfig) {
+			cfg.StakingEnabled = true
+			cfg.WindowSize, cfg.DiffDivider = 1, 2
+			cfg.StakePerBlock = big.NewInt(1)
+		})
+		coinbase := common.Address{42}
+		// With the clock fixed, GetWork will build this same candidate before querying stakes.
+		stale, err := f.chain.CreateBlockToMine(t.Context(), coinbase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tip := f.genesis
+		changesLeft, queries := 1, 0
+		f.client.onStakes = func(context.Context, *big.Int, common.Address, common.Hash) (*qkcnet.RootChainStakesResult, error) {
+			queries++
+			if changesLeft > 0 {
+				changesLeft--
+				tip = f.block(tip, 1)
+				if err := f.chain.InsertBlock(tip); err != nil {
+					return nil, err
+				}
+			}
+			return &qkcnet.RootChainStakesResult{Stakes: new(uint256.Int)}, nil
+		}
+		search := new(waitingRootSearch)
+		m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{Coinbase: coinbase, Search: search})
+		work, err := m.GetWork(t.Context(), coinbase)
+		if err != nil || work == nil || work.Number != tip.NumberU64()+1 || queries != 2 {
+			t.Fatalf("one tip change: got work %+v, error %v, queries %d, want height %d after two queries", work, err, queries, tip.NumberU64()+1)
+		}
+		if err := m.SubmitWork(stale.Header().SealHash(), coretypes.BlockNonce{}, common.Hash{}); !errors.Is(err, mining.ErrUnknownWork) {
+			t.Fatalf("submit discarded candidate: got %v, want ErrUnknownWork", err)
+		}
+		if cached, err := m.GetWork(t.Context(), coinbase); err != nil || cached == nil || cached.SealHash != work.SealHash || queries != 2 {
+			t.Fatalf("cached retry: got %+v, error %v, queries %d, want seal hash %s and two queries", cached, err, queries, work.SealHash)
+		}
+		// A different coinbase forces a new build. Move the head on both attempts.
+		changesLeft, queries = 2, 0
+		if work, err := m.GetWork(t.Context(), common.Address{43}); work != nil || !errors.Is(err, mining.ErrStaleWork) || queries != 2 {
+			t.Fatalf("two tip changes: got work %+v, error %v, queries %d, want nil, ErrStaleWork and two queries", work, err, queries)
+		}
+		// The local miner can request fresh work immediately after exhausting its retry.
+		changesLeft = 2
+		if err := m.StartLocalMining(); err != nil {
+			t.Fatal(err)
+		}
+		defer m.StopLocalMining()
+		synctest.Wait()
+		if search.work == nil || search.work.Number != tip.NumberU64()+1 {
+			t.Fatalf("local work before retry timer: got %+v, want height %d", search.work, tip.NumberU64()+1)
+		}
+	})
+}
+
+// waitingRootSearch holds the local work until the search is canceled.
+type waitingRootSearch struct{ work *mining.MiningWork }
+
+func (s *waitingRootSearch) Search(ctx context.Context, work *mining.MiningWork) (coretypes.BlockNonce, common.Hash, bool) {
+	s.work = work
+	<-ctx.Done()
+	s.work = nil
+	return coretypes.BlockNonce{}, common.Hash{}, false
+}
+
+func TestRootPoWMinerLocalHeadChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, _ := newInsertEnv(t)
+		search := new(waitingRootSearch)
+		m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{Search: search, WorkRefresh: time.Hour})
+		if err := m.StartLocalMining(); err != nil {
+			t.Fatal(err)
+		}
+		defer m.StopLocalMining()
+		synctest.Wait()
+		if search.work == nil || search.work.Number != 1 {
+			t.Fatalf("local work on genesis: got %+v, want height 1", search.work)
+		}
+		tip := f.block(f.genesis, 1)
+		if err := f.chain.InsertBlock(tip); err != nil {
+			t.Fatal(err)
+		}
+		// Drain the head event without advancing the work refresh timer.
+		synctest.Wait()
+		if search.work == nil || search.work.Number != tip.NumberU64()+1 {
+			t.Fatalf("local work after head change: got %+v, want height %d", search.work, tip.NumberU64()+1)
+		}
+		f.cancel()
+		f.chain.Close()
+		synctest.Wait()
+		if search.work != nil {
+			t.Fatalf("still mining height %d after closing the chain", search.work.Number)
+		}
+		m.StopLocalMining()
+		if err := m.StartLocalMining(); err == nil {
+			t.Fatal("started mining on a closed root chain")
+		}
+	})
+}
+
+func TestRootPoWMinerNotReady(t *testing.T) {
+	f := newRootEnv(t)
+	m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{WorkRefresh: time.Hour})
+	coinbase := common.Address{42}
+	if work, err := m.GetWork(t.Context(), coinbase); work != nil || !errors.Is(err, errChainNotReady) {
+		t.Fatalf("work before Init: got %+v, err %v", work, err)
+	}
+	if err := f.chain.Init(); err != nil {
+		t.Fatal(err)
+	}
+	cached, err := m.GetWork(t.Context(), coinbase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cancel the backend with the same tip and unexpired work in the cache.
+	f.cancel()
+	if work, err := m.GetWork(t.Context(), coinbase); work != nil || !errors.Is(err, errChainNotReady) {
+		t.Fatalf("cached work after shutdown: got %+v, err %v", work, err)
+	}
+	if err := m.SubmitWork(cached.SealHash, coretypes.BlockNonce{}, common.Hash{}); !errors.Is(err, mining.ErrStaleWork) {
+		t.Fatalf("submit work after shutdown: got %v, want ErrStaleWork", err)
 	}
 }
 
@@ -927,7 +1296,7 @@ func TestRootChainStakeQuery(t *testing.T) {
 	if !f.chain.chainmu.TryLock() {
 		t.Fatal("chain already closed")
 	}
-	amount, signer, err := f.chain.GetRootChainStakes(id, hash, coinbase)
+	amount, signer, err := f.chain.GetRootChainStakes(t.Context(), id, hash, coinbase)
 	f.chain.chainmu.Unlock()
 	if err != nil || amount == nil || !amount.Eq(want.Stakes) || signer != want.Signer {
 		t.Fatal("stake response changed", amount, signer, err)
@@ -949,7 +1318,7 @@ func TestRootChainStakeQuery(t *testing.T) {
 				return &qkcnet.RootChainStakesResult{Stakes: uint256.NewInt(0)}, nil
 			}
 		}
-		amount, signer, err := f.chain.GetRootChainStakes(id, hash, coinbase)
+		amount, signer, err := f.chain.GetRootChainStakes(t.Context(), id, hash, coinbase)
 		if stage == "zero" {
 			if err != nil || amount == nil || !amount.IsZero() || signer != (common.Address{}) {
 				t.Fatal("valid zero stakes or unset signer rejected", amount, signer, err)
@@ -985,7 +1354,7 @@ func TestRootChainStakeQueryCancellation(t *testing.T) {
 				if stage == "timeout" {
 					want = context.DeadlineExceeded
 				}
-				if amount, _, err := f.chain.GetRootChainStakes(big.NewInt(10001), common.Hash{9}, common.Address{}); amount != nil || !errors.Is(err, want) {
+				if amount, _, err := f.chain.GetRootChainStakes(t.Context(), big.NewInt(10001), common.Hash{9}, common.Address{}); amount != nil || !errors.Is(err, want) {
 					t.Fatal("stake query did not observe cancellation", amount, err)
 				}
 				if stage == "already canceled" && len(f.client.calls) != 0 {
@@ -997,7 +1366,7 @@ func TestRootChainStakeQueryCancellation(t *testing.T) {
 					f.client.onStakes = func(ctx context.Context, _ *big.Int, _ common.Address, _ common.Hash) (*qkcnet.RootChainStakesResult, error) {
 						return &qkcnet.RootChainStakesResult{Stakes: uint256.NewInt(1)}, ctx.Err()
 					}
-					if amount, _, err := f.chain.GetRootChainStakes(big.NewInt(10001), common.Hash{9}, common.Address{}); err != nil || amount == nil || amount.Uint64() != 1 {
+					if amount, _, err := f.chain.GetRootChainStakes(t.Context(), big.NewInt(10001), common.Hash{9}, common.Address{}); err != nil || amount == nil || amount.Uint64() != 1 {
 						t.Fatal("query timeout affected subsequent stake queries", amount, err)
 					}
 				}

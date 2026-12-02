@@ -96,8 +96,9 @@ IDs must be positive and fit in 256 bits.
 
 `HelloCommand.NetworkID` is a `uint64` P2P network identifier, independent of
 the uint256 chain ID. HELLO encodes it as eight little-endian bytes and has a
-44-byte fixed section containing only NetworkID, the root header offset and
-the genesis root hash. The root header follows as variable-length data.
+44-byte fixed section containing NetworkID (bytes 0–7), the genesis root hash
+(bytes 8–39), and the root header offset (bytes 40–43). The root header follows
+as variable-length data starting at byte 44.
 devp2p handles protocol version negotiation, authenticated peer identity and
 peer discovery, so HELLO carries no version, peer ID or endpoint fields.
 This format is incompatible with earlier HELLO layouts; all peers must use
