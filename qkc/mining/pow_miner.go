@@ -46,7 +46,8 @@ type MinerBackend interface {
 }
 
 const (
-	// DefaultWorkRefresh is the maximum header age for reusing cached work.
+	// DefaultWorkRefresh sets the maximum header age for cache reuse and the
+	// search interval allotted to newly built local work.
 	DefaultWorkRefresh = 10 * time.Second
 
 	// miningWorkCacheSize bounds the candidates kept for submission and the
@@ -87,7 +88,7 @@ type Candidate struct {
 	Anchor common.Hash // Referenced root for shard work, zero for root work
 	Submit func(nonce types.BlockNonce, mixHash common.Hash, signature *[65]byte) error
 
-	freshUntil time.Time // Inclusive deadline for reusing this candidate in GetWork.
+	searchUntil time.Time // Local search deadline, set when the candidate is built.
 }
 
 // NonceSearch finds seals for local mining.
@@ -100,7 +101,7 @@ type NonceSearch interface {
 // PoWMinerConfig configures a PoWMiner.
 type PoWMinerConfig struct {
 	Coinbase    common.Address // Recipient of locally mined blocks
-	WorkRefresh time.Duration  // Maximum header age for reuse (zero selects DefaultWorkRefresh)
+	WorkRefresh time.Duration  // Work refresh interval (zero selects DefaultWorkRefresh)
 	Search      NonceSearch    // Local seal search; nil disables StartLocalMining
 }
 
@@ -178,7 +179,13 @@ func (m *PoWMiner) getWork(ctx context.Context, coinbase common.Address) (*Candi
 		if candidate.Parent != m.backend.MiningHead() {
 			continue
 		}
-		candidate.freshUntil = time.Unix(int64(candidate.Time), 0).Add(m.config.WorkRefresh)
+		// Give local sealing a full interval after the build. A future-dated
+		// header also remains reusable through its exact cache cutoff.
+		start := time.Now().Round(0) // Use the same wall clock as the header.
+		if headerTime := time.Unix(int64(candidate.Time), 0); headerTime.After(start) {
+			start = headerTime
+		}
+		candidate.searchUntil = start.Add(m.config.WorkRefresh).Add(time.Nanosecond)
 		m.mu.Lock()
 		m.works.Add(candidate.SealHash, candidate)
 		m.current.Add(coinbase, candidate.SealHash)
@@ -199,7 +206,11 @@ func (m *PoWMiner) currentWork(coinbase common.Address) *Candidate {
 		return nil
 	}
 	w, ok := m.works.Peek(hash)
-	if !ok || w.Parent != head || w.Anchor != anchor || time.Now().After(w.freshUntil) {
+	if !ok || w.Parent != head || w.Anchor != anchor {
+		return nil
+	}
+	headerTime := time.Unix(int64(w.Time), 0)
+	if time.Now().After(headerTime.Add(m.config.WorkRefresh)) {
 		return nil
 	}
 	return w
@@ -353,8 +364,7 @@ func waitForMiningRetry(ctx context.Context) {
 // search runs the local search on w until it finds a seal, the head moves away
 // from w's parent or the work is due for refresh.
 func (m *PoWMiner) search(ctx context.Context, w *Candidate, changed <-chan struct{}) (types.BlockNonce, common.Hash, bool) {
-	// At freshUntil, GetWork still returns this candidate.
-	ctx, cancel := context.WithDeadline(ctx, w.freshUntil.Add(time.Nanosecond))
+	ctx, cancel := context.WithDeadline(ctx, w.searchUntil)
 	var watcher sync.WaitGroup
 	defer func() {
 		cancel()

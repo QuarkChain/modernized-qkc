@@ -655,6 +655,56 @@ func TestRootPoWMinerTipChangeDuringStakeQuery(t *testing.T) {
 	})
 }
 
+// delayedRootSearch seals a candidate after a fixed amount of local search time.
+type delayedRootSearch time.Duration
+
+func (delay delayedRootSearch) Search(ctx context.Context, _ *mining.MiningWork) (coretypes.BlockNonce, common.Hash, bool) {
+	select {
+	case <-time.After(time.Duration(delay)):
+		return coretypes.EncodeNonce(1), common.Hash{}, true
+	case <-ctx.Done():
+		return coretypes.BlockNonce{}, common.Hash{}, false
+	}
+}
+
+func TestRootPoWMinerLocalSlowStakeQuery(t *testing.T) {
+	const sealTime = 2 * time.Second
+	for _, delay := range []time.Duration{mining.DefaultWorkRefresh - time.Second, mining.DefaultWorkRefresh + time.Second} {
+		t.Run(delay.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newRootEnvWithConsensus(t, params.ConsensusSimulate, func(cfg *params.PoSWConfig) {
+					cfg.StakingEnabled = true
+					cfg.WindowSize, cfg.DiffDivider = 1, 2
+					cfg.StakePerBlock = big.NewInt(1)
+				})
+				if err := f.chain.Init(); err != nil {
+					t.Fatal(err)
+				}
+				f.client.onStakes = func(ctx context.Context, _ *big.Int, _ common.Address, _ common.Hash) (*clusternet.RootChainStakesResult, error) {
+					select {
+					case <-time.After(delay):
+						return &clusternet.RootChainStakesResult{Stakes: new(uint256.Int)}, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{Search: delayedRootSearch(sealTime)})
+				if err := m.StartLocalMining(); err != nil {
+					t.Fatal(err)
+				}
+				defer m.StopLocalMining()
+
+				// Both building the candidate and verifying its seal query stakes.
+				time.Sleep(delay + sealTime + delay)
+				synctest.Wait()
+				if got := f.chain.RootTip().Number; got != 1 {
+					t.Fatalf("root height after sealing with a %v stake query: got %d, want 1", delay, got)
+				}
+			})
+		})
+	}
+}
+
 // waitingRootSearch holds the local work until the search is canceled.
 type waitingRootSearch struct{ work *mining.MiningWork }
 
