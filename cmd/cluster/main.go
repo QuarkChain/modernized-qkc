@@ -19,7 +19,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -81,22 +80,17 @@ func runCluster(parent context.Context, cfg *config.RootConfig, writer io.Writer
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 
-	// All shards inherit the read end. Closing the only writer shuts them down,
-	// including if the launcher disappears before the master connects.
-	lifetime, shutdown, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer lifetime.Close()
+	// Close the root before asking the shards to stop.
+	shardCtx, stopShards := context.WithCancel(context.Background())
 	var children errgroup.Group
 	defer func() {
-		shutdown.Close()
+		stopShards()
 		if childErr := children.Wait(); childErr != nil && !errors.Is(err, childErr) {
 			err = errors.Join(err, childErr)
 		}
 	}()
 
-	if err := startShards(ctx, cancel, cfg.Shards, lifetime, &children); err != nil {
+	if err := startShards(ctx, shardCtx, cancel, cfg.Shards, &children); err != nil {
 		return err
 	}
 	if ctx.Err() == nil {
@@ -119,8 +113,8 @@ func runCluster(parent context.Context, cfg *config.RootConfig, writer io.Writer
 	return context.Cause(ctx)
 }
 
-// startShards waits for every child to confirm its private listener, or for cancellation.
-func startShards(ctx context.Context, cancel context.CancelCauseFunc, shards []config.ShardConfig, lifetime *os.File, children *errgroup.Group) error {
+// startShards starts the processes. Master checks their readiness over RPC.
+func startShards(ctx, shardCtx context.Context, cancel context.CancelCauseFunc, shards []config.ShardConfig, children *errgroup.Group) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate cluster executable: %w", err)
@@ -135,55 +129,47 @@ func startShards(ctx context.Context, cancel context.CancelCauseFunc, shards []c
 		key, _, _ := strings.Cut(entry, "=")
 		return strings.HasPrefix(strings.ToUpper(key), "GETH_")
 	})
-	ready := make(chan struct{}, len(shards))
 	for _, shard := range shards {
 		if ctx.Err() != nil {
 			return nil
 		}
 		id := shard.Slave.ChainID.String()
-		child := exec.Command(geth, "--config", shard.Path)
+		child := exec.CommandContext(shardCtx, geth, "--config", shard.Path)
 		// Keep terminal interrupts in the launcher so it can stop the root first.
 		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		child.Env, child.Stdin, child.Stderr = env, lifetime, os.Stderr
-		stdout, err := child.StdoutPipe()
-		if err != nil {
-			return err
+		child.Env, child.Stdout, child.Stderr = env, os.Stdout, os.Stderr
+		child.Cancel = func() error {
+			return child.Process.Signal(syscall.SIGTERM)
 		}
 		if err := child.Start(); err != nil {
-			stdout.Close()
 			return fmt.Errorf("start shard %s: %w", id, err)
 		}
 		log.Info("Started shard process", "chain", id, "pid", child.Process.Pid)
 		children.Go(func() error {
-			return waitShard(child, stdout, shard, ready, cancel)
+			return waitShard(shardCtx, child, id, cancel)
 		})
-	}
-	for range shards {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ready:
-		}
 	}
 	return nil
 }
 
-func waitShard(child *exec.Cmd, stdout io.Reader, shard config.ShardConfig, ready chan<- struct{}, cancel context.CancelCauseFunc) error {
-	id := shard.Slave.ChainID
-	output := bufio.NewReader(stdout)
-	line, _ := output.ReadString('\n')
-	if line == fmt.Sprintf("%s %d\n", shard.Slave.Host, shard.Slave.Port) {
-		ready <- struct{}{}
-	} else {
-		cancel(fmt.Errorf("shard %s did not confirm its private endpoint: %q", id, strings.TrimSpace(line)))
-	}
-	io.Copy(os.Stderr, output)
+func waitShard(shardCtx context.Context, child *exec.Cmd, id string, cancel context.CancelCauseFunc) error {
 	if err := child.Wait(); err != nil {
+		if shardCtx.Err() != nil {
+			// A clean exit after Cancel reports context.Canceled. During
+			// startup, geth can also exit before installing its signal handler.
+			var exitErr *exec.ExitError
+			if errors.Is(err, context.Canceled) ||
+				(errors.As(err, &exitErr) && exitErr.Sys().(syscall.WaitStatus).Signal() == syscall.SIGTERM) {
+				return nil
+			}
+		}
 		err = fmt.Errorf("shard %s: %w", id, err)
 		cancel(err)
 		return err
 	}
-	cancel(fmt.Errorf("shard %s stopped unexpectedly", id))
+	if shardCtx.Err() == nil {
+		cancel(fmt.Errorf("shard %s stopped unexpectedly", id))
+	}
 	return nil
 }
 

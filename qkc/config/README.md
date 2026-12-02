@@ -18,8 +18,8 @@ paths resolve from the root TOML, and relative data directories resolve from
 the current working directory. Configure each shard in its TOML. The launcher
 clears inherited `GETH_*` flag overrides for its children.
 
-With `--config`, geth reports its private endpoint on stdout after startup and
-closes when stdin reaches EOF. The launcher owns these pipes for each shard.
+The root connects to the shards over their private RPC endpoints. The launcher
+prints `Cluster ready` once the root has initialized all shard checkpoints.
 
 After `Cluster ready`, these RPC methods are available on loopback.
 
@@ -29,9 +29,14 @@ After `Cluster ready`, these RPC methods are available on loopback.
 | Shard 100001 | `127.0.0.1:18545` (`eth_chainId`) |
 | Shard 100002 | `127.0.0.1:18546` (`eth_chainId`) |
 
-Ctrl-C closes root first and waits for the shards to flush their databases and
-exit. Run the same command again to reopen the databases and restore the shards
-from the root's latest checkpoint.
+Ctrl-C closes the root first, sends SIGTERM to the shards, and waits for them to
+exit. After `Cluster ready`, an unexpected exit of the root or any shard stops
+the entire cluster and releases its data directories for restart. Run the same
+command again to reopen the databases and restore the shards from the root's
+latest checkpoint.
+
+An external process supervisor can cover a launcher killed before the shards
+connect to the root.
 
 ## Devnet shard configurations
 
