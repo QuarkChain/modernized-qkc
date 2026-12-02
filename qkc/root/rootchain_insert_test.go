@@ -27,6 +27,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	posw "github.com/ethereum/go-ethereum/consensus/poswroot"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/params"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
@@ -40,7 +41,7 @@ type insertEngine struct {
 	err   error
 }
 
-func (e *insertEngine) VerifyBlock(chain posw.RootChainReader, block *types.RootBlock) error {
+func (e *insertEngine) VerifyBlock(_ context.Context, chain posw.RootChainReader, block *types.RootBlock) error {
 	e.calls++
 	if e.err != nil {
 		return e.err
@@ -49,9 +50,9 @@ func (e *insertEngine) VerifyBlock(chain posw.RootChainReader, block *types.Root
 	return err
 }
 
-func newInsertEnv(t *testing.T) (*rootEnv, *insertEngine) {
+func newInsertEnv(t *testing.T, configure ...func(*params.PoSWConfig)) (*rootEnv, *insertEngine) {
 	t.Helper()
-	f := newRootEnv(t)
+	f := newRootEnvWithConsensus(t, params.ConsensusEthash, configure...)
 	e := &insertEngine{RootEngine: f.engine}
 	f.engine, f.chain.engine = e, e
 	if err := f.chain.Init(); err != nil {
@@ -62,6 +63,9 @@ func newInsertEnv(t *testing.T) (*rootEnv, *insertEngine) {
 
 func TestRootInsertForkChoiceAndConfirmations(t *testing.T) {
 	f, engine := newInsertEnv(t)
+	heads := make(chan common.Hash, 5)
+	sub := f.chain.SubscribeRootHeadEvent(heads)
+	defer sub.Unsubscribe()
 	shards := types.ShardBlockHeaders{}
 	for _, number := range []int64{1, 2} {
 		shards = append(shards, &coretypes.Header{
@@ -104,6 +108,15 @@ func TestRootInsertForkChoiceAndConfirmations(t *testing.T) {
 	}
 	if engine.calls != 5 || len(f.client.broadcasts) != 5 {
 		t.Fatal("verification or side-chain delivery was skipped")
+	}
+	wantHeads := []common.Hash{a.Hash(), b.Hash(), fork.Hash()}
+	if len(heads) != len(wantHeads) {
+		t.Fatalf("got %d root head events, want %d", len(heads), len(wantHeads))
+	}
+	for _, want := range wantHeads {
+		if got := <-heads; got != want {
+			t.Fatalf("root head event %x, want %x", got, want)
+		}
 	}
 	for number, block := range []*types.RootBlock{f.genesis, a, equal, fork} {
 		if hash := qkcrawdb.ReadRootCanonicalHash(f.db, uint32(number)); hash != block.Hash() {

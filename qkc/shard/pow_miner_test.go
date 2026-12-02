@@ -143,6 +143,75 @@ func TestPoWMinerGetWorkRootReorg(t *testing.T) {
 	})
 }
 
+type shardWithBuildHook struct {
+	*Shard
+	afterBuild func(*mining.Candidate)
+}
+
+func (s *shardWithBuildHook) BuildMiningWork(ctx context.Context, coinbase common.Address) (*mining.Candidate, error) {
+	work, err := s.Shard.BuildMiningWork(ctx, coinbase)
+	if err == nil {
+		s.afterBuild(work)
+	}
+	return work, err
+}
+
+func TestPoWMinerRootReorgDuringBuild(t *testing.T) {
+	testPoWMiner(t, func(t *testing.T) {
+		env, _, _ := newMiningEnv(t, 10002)
+		parent := env.sc.RootBlock(env.sc.RootTip().ParentHash).Header()
+		var discarded []common.Hash
+		backend := &shardWithBuildHook{
+			Shard: newMiningShard(env.sc),
+			afterBuild: func(work *mining.Candidate) {
+				// Replace the root with a heavier sibling on both attempts of
+				// the first request and on the first attempt of the next one.
+				if len(discarded) == 3 {
+					return
+				}
+				discarded = append(discarded, work.SealHash)
+				fork := parent.CreateBlockToAppend(nil, uint256.NewInt(uint64(len(discarded))), nil, nil, nil)
+				env.insertRoot(fork, true)
+				env.checkHead(env.genesis)
+			},
+		}
+		m := mining.NewPoWMiner(backend, mining.PoWMinerConfig{})
+		coinbase := common.Address{0xaa}
+		if work, err := m.GetWork(t.Context(), coinbase); work != nil || !errors.Is(err, mining.ErrStaleWork) || len(discarded) != 2 {
+			t.Fatalf("two root changes: got work %+v, error %v, builds %d", work, err, len(discarded))
+		}
+		work := getWork(t, m, coinbase)
+		for _, hash := range discarded {
+			if err := m.SubmitWork(hash, types.BlockNonce{}, common.Hash{}); !errors.Is(err, mining.ErrUnknownWork) {
+				t.Fatalf("submit discarded work %s: got %v, want ErrUnknownWork", hash, err)
+			}
+		}
+		root := env.sc.RootTip().Hash()
+		if extra, err := submitWork(t, env, m, work).QKCExtra(); err != nil || extra.PrevRootBlock != root {
+			t.Fatalf("submitted shard block: extra %+v, error %v, want root %s", extra, err, root)
+		}
+	})
+}
+
+func TestPoWMinerSubmitWorkAfterRootAdvance(t *testing.T) {
+	testPoWMiner(t, func(t *testing.T) {
+		env, m := newPoWMinerEnv(t, mining.PoWMinerConfig{})
+		coinbase := common.Address{0xaa}
+		first := getWork(t, m, coinbase)
+		root := env.sc.RootTip()
+		env.insertRoot(root.CreateBlockToAppend(nil, uint256.NewInt(1), nil, nil, nil), true)
+		if next := getWork(t, m, coinbase); next.SealHash == first.SealHash {
+			t.Fatal("root advance did not refresh work")
+		}
+		// The original root is still canonical and the shard parent is still the head.
+		head := submitWork(t, env, m, first)
+		extra, err := head.QKCExtra()
+		if err != nil || extra.PrevRootBlock != root.Hash() {
+			t.Fatalf("accepted work lost its original root reference: %v", err)
+		}
+	})
+}
+
 func TestPoWMinerSubmitWork(t *testing.T) {
 	testPoWMiner(t, func(t *testing.T) {
 		env, m := newPoWMinerEnv(t, mining.PoWMinerConfig{})
@@ -156,6 +225,9 @@ func TestPoWMinerSubmitWork(t *testing.T) {
 		other := getWork(t, m, b)
 		// Superseded work is accepted while its parent is the head.
 		nonce, mixHash := types.EncodeNonce(7), common.Hash{7}
+		if err := m.SubmitWorkWithSignature(first.SealHash, nonce, mixHash, &[65]byte{1}); err == nil {
+			t.Fatal("accepted a root staking signature for shard work")
+		}
 		if err := m.SubmitWork(first.SealHash, nonce, mixHash); err != nil {
 			t.Fatal(err)
 		}
@@ -180,32 +252,19 @@ func TestPoWMinerSubmitWork(t *testing.T) {
 	})
 }
 
-// failingShard is a shard layer whose imports fail while err is set.
-type failingShard struct {
-	*Shard
-	err error
-}
-
-func (s *failingShard) InsertMinedBlock(block *types.Block) error {
-	if s.err != nil {
-		return s.err
-	}
-	return s.Shard.InsertMinedBlock(block)
-}
-
 func TestPoWMinerSubmitWorkInsertFailure(t *testing.T) {
 	testPoWMiner(t, func(t *testing.T) {
-		env, _, _ := newMiningEnv(t, 10002)
-		insertErr := errors.New("insert failed")
-		backend := &failingShard{Shard: newMiningShard(env.sc), err: insertErr}
-		m := mining.NewPoWMiner(backend, mining.PoWMinerConfig{})
+		env, m := newPoWMinerEnv(t, mining.PoWMinerConfig{})
 		work := getWork(t, m, common.Address{0xaa})
+		insertErr := errors.New("commit marker read failed")
+		db := &failingDepositDB{KeyValueStore: env.db, hasErr: insertErr}
+		env.sc.db = db
 		if err := m.SubmitWork(work.SealHash, types.EncodeNonce(1), common.Hash{}); !errors.Is(err, insertErr) {
 			t.Fatalf("insert failure: %v", err)
 		}
 		env.checkHead(env.genesis)
 		// The work stays available for another submission.
-		backend.err = nil
+		db.hasErr = nil
 		if err := m.SubmitWork(work.SealHash, types.EncodeNonce(1), common.Hash{}); err != nil {
 			t.Fatal(err)
 		}
