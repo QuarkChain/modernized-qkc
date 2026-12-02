@@ -288,10 +288,11 @@ func (service *Service) broadcast(send func(*PeerConn) error) error {
 
 // -- Outbound business API ---------------------------------------------------
 
-// BroadcastNewTip checks root tip encoding before scheduling best-effort delivery
-// to active peers without waiting for writes. The root tip and its referenced
-// data must remain immutable after the call. Errors report invalid input, local
-// encoding failures or a closed service, never per-peer delivery failures.
+// BroadcastNewTip rejects a nil root tip, then schedules best-effort delivery to
+// active peers without waiting for encoding or writes. The root tip and its
+// referenced data must remain immutable after the call. Errors report a nil root
+// tip or a closed service. Encoding and delivery failures are logged per peer
+// and are not returned to the caller.
 func (service *Service) BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error {
 	if rootTip == nil {
 		return errors.New("root tip must not be nil")

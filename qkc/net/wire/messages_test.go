@@ -528,7 +528,7 @@ func TestGeneratedCodecsRejectMalformedPayloads(t *testing.T) {
 		{"ConnectToSlavesResponse", 0, func() SSZMessage { return new(ConnectToSlavesResponse) }},
 		{"AddRootBlockRequest", 0, func() SSZMessage { return new(AddRootBlockRequest) }},
 		{"AddRootBlockResponse", -1, func() SSZMessage { return new(AddRootBlockResponse) }},
-		{"HelloCommand", 8, func() SSZMessage { return new(HelloCommand) }},
+		{"HelloCommand", 40, func() SSZMessage { return new(HelloCommand) }},
 		{"AddShardBlockHeaderRequest", 0, func() SSZMessage { return new(AddShardBlockHeaderRequest) }},
 		{"AddShardBlockHeaderResponse", -1, func() SSZMessage { return new(AddShardBlockHeaderResponse) }},
 		{"AddXshardTxListRequest", 64, func() SSZMessage { return new(AddXshardTxListRequest) }},
@@ -638,8 +638,8 @@ func TestHelloCommandGoldenEncoding(t *testing.T) {
 	}
 	want := make([]byte, 46)
 	copy(want, []byte{8, 7, 6, 5, 4, 3, 2, 1})
-	want[8] = 44
-	want[12], want[13], want[14] = 4, 5, 6
+	want[8], want[9], want[10] = 4, 5, 6
+	want[40] = 44
 	want[44], want[45] = 0xaa, 0xbb
 	if got := mustMarshalSSZ(t, msg); !bytes.Equal(got, want) {
 		t.Fatalf("HELLO encoding mismatch:\n  got  %x\n  want %x", got, want)

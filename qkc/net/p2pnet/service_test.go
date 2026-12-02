@@ -798,6 +798,28 @@ func TestServiceDiscoveryOverGeth(t *testing.T) {
 					t.Fatal(err)
 				}
 				stacks[index], services[index] = stack, service
+				if index == 0 && discovery.v4 {
+					firstID := stack.Server().Self().ID()
+					bootstrapReady := func() bool {
+						for _, bucket := range bootstrap.Server().DiscoveryV4().TableBuckets() {
+							for _, entry := range bucket {
+								if entry.Node.ID() == firstID && entry.Live {
+									return true
+								}
+							}
+						}
+						return false
+					}
+					ticker := time.NewTicker(10 * time.Millisecond)
+					defer ticker.Stop()
+					for !bootstrapReady() {
+						select {
+						case <-ticker.C:
+						case <-ctx.Done():
+							t.Fatalf("bootstrap did not validate the first discv4 node: %v", ctx.Err())
+						}
+					}
+				}
 			}
 
 			receiveTip := func(index int) announcement {
