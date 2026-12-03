@@ -192,8 +192,11 @@ func TestBackendStartupAndReports(t *testing.T) {
 	if b.Ready() || b.RootChain().RootTip().Hash() != genesis.Hash() || b.Engine() == nil {
 		t.Fatal("unexpected construction state")
 	}
-	if shard.inits.Load() != 0 || b.cluster.IsActive() || len(b.Protocols()) != 0 {
-		t.Fatal("constructor started business or registered unfinished protocols")
+	if shard.inits.Load() != 0 || b.cluster.IsActive() {
+		t.Fatal("constructor started business")
+	}
+	if protocols := b.Protocols(); len(protocols) != 1 || protocols[0].Name != "qkc" || protocols[0].Version != 1 {
+		t.Fatal("unexpected P2P protocol registration")
 	}
 	if err := stack.Start(); err != nil {
 		t.Fatal(err)
@@ -201,6 +204,9 @@ func TestBackendStartupAndReports(t *testing.T) {
 	waitBackendReady(t, b)
 	if !b.Ready() || shard.inits.Load() != 1 {
 		t.Fatal("missing shard initialization")
+	}
+	if stack.Server().DiscoveryV4() != nil || stack.Server().DiscoveryV5() != nil {
+		t.Fatal("master started discovery despite NoDiscovery")
 	}
 	if err := stack.Start(); !errors.Is(err, node.ErrNodeRunning) {
 		t.Fatalf("second Start: %v", err)
@@ -255,6 +261,36 @@ func TestBackendNodeCloseBeforeStart(t *testing.T) {
 				t.Fatal("node left database open")
 			}
 		})
+	}
+}
+
+func TestBackendStartFailureStopsResources(t *testing.T) {
+	stack := newTestNode(t, "pebble")
+	cfg, _ := newTestConfig(t, new(testShard))
+	b := newTestBackend(t, stack, cfg)
+	if err := b.cluster.Start(b.chain); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-b.cluster.WaitForInitialization():
+	case <-testContext(t).Done():
+		t.Fatal("cluster initialization did not finish")
+	}
+	startErr := stack.Start()
+	if startErr == nil {
+		t.Fatal("startup accepted a second cluster start")
+	}
+	if err := b.WaitReady(testContext(t)); err == nil || !errors.Is(startErr, err) {
+		t.Fatalf("readiness error %v not preserved in startup error %v", err, startErr)
+	}
+	if b.ctx.Err() == nil {
+		t.Fatal("failed startup left backend work active")
+	}
+	if _, err := b.chain.GetRootTipWithLock(); err == nil {
+		t.Fatal("failed startup left the root chain open")
+	}
+	if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err == nil {
+		t.Fatal("failed startup left the database open")
 	}
 }
 

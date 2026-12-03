@@ -265,3 +265,39 @@ with the persisted rules and G0 headers. Use the returned rules to create the
 root consensus engine and call `root.New`, which validates and restores the
 persisted head. Initialization is local and can run before a cluster connection
 exists.
+
+## Root P2P networking
+
+Root nodes use discv5. `NoDiscovery` controls discovery; `DiscoveryV4` and
+`DiscoveryV5` are ignored. The devnet disables discovery by default. To start the
+first root node as a seed, enable discovery with an empty seed list:
+
+```toml
+[Node.P2P]
+ListenAddr = ":30303"
+MaxPeers = 25
+NoDiscovery = false
+BootstrapNodesV5 = []
+```
+
+`ListenAddr` binds TCP and, unless `DiscAddr` is set, discovery UDP. For peers on
+other machines, the seed must also advertise an IP they can reach. If automatic
+IP detection is unavailable, set `NAT = "extip:<seed-ip>"` under `[Node.P2P]`
+and replace `<seed-ip>` with the reachable IP. This sets the advertised IP.
+Allow inbound TCP and UDP on the advertised ports and configure port forwarding
+if needed.
+
+Inspect the running seed over local IPC:
+
+```sh
+build/bin/geth attach --exec 'admin.nodeInfo' \
+  ./qkc-data/devnet/master/qkc-master.ipc
+```
+
+Check that `ip`, `ports.listener` (TCP), and `ports.discovery` (UDP) are reachable
+from the joining nodes. A loopback IP works only on the same machine. Enable
+discovery on each joining node and set `BootstrapNodesV5 = ["enr:<seed-record>"]`,
+replacing `enr:<seed-record>` with the complete `enr` value from the output.
+Peers must share `Root.NetworkID` and R0.
+`StaticNodes` also supports direct connections with discovery disabled.
+Root queries, synchronization and shard forwarding are not wired up yet.
