@@ -214,7 +214,7 @@ func loadRootShard(path string, networkID uint64, shared *params.QuarkChainConfi
 		return ShardConfig{}, err
 	}
 	slave := qkcnet.SlaveInfo{Host: spec.Node.PrivateHost, Port: uint16(spec.Node.PrivatePort), ChainID: g.Config.ChainID}
-	return ShardConfig{Genesis: g, Slave: slave}, nil
+	return ShardConfig{Path: path, Genesis: g, Slave: slave}, nil
 }
 
 func load(file string, cfg interface{}) error {
