@@ -13,8 +13,7 @@ The launcher reads the root TOML passed to `--config` and runs `geth --config`
 for each TOML in `Root.ShardConfigs`. The devnet example runs three processes.
 `make cluster` builds both executables in `build/bin`. Relative shard config
 paths resolve from the root TOML, and relative data directories resolve from the
-current working directory. The launcher clears inherited `GETH_*` flag overrides
-for its children.
+current working directory.
 
 The root connects to the shards over their private RPC endpoints. The launcher
 logs `Cluster ready` once the root has initialized all shard checkpoints.

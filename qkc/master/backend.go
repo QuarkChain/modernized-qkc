@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/consensus/poswroot"
@@ -99,7 +100,7 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 		return nil, err
 	}
 	// Genesis setup supplies the same effective rules to the engine and chain.
-	rules, _, err := root.SetupRootGenesisBlock(b.db, cfg.Genesis, cfg.ShardGeneses())
+	rules, genesisHash, err := root.SetupRootGenesisBlock(b.db, cfg.Genesis, cfg.ShardGeneses())
 	if err != nil {
 		return nil, fmt.Errorf("setup root genesis: %w", err)
 	}
@@ -126,6 +127,15 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
+	b.logger.Info("")
+	b.logger.Info(strings.Repeat("-", 153))
+	b.logger.Info("QuarkChain root configuration (initialization in progress)")
+	b.logger.Info(fmt.Sprintf("Network ID: %d", cfg.NetworkID))
+	b.logger.Info(fmt.Sprintf("Consensus:  QuarkChain (%s)", rules.ConsensusType))
+	b.logger.Info(fmt.Sprintf("Genesis:    %s", genesisHash))
+	b.logger.Info(fmt.Sprintf("Shard IDs:  %v", rules.ChainIDs))
+	b.logger.Info(strings.Repeat("-", 153))
+	b.logger.Info("")
 	b.APIBackend = &APIBackend{backend: b}
 	stack.RegisterAPIs(b.APIs())
 	stack.RegisterProtocols(b.Protocols())
