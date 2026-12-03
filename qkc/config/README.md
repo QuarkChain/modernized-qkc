@@ -27,9 +27,11 @@ After `Cluster ready`, these RPC methods are available on loopback.
 | Shard 100002 | `127.0.0.1:18546` (`eth_chainId`) |
 
 On Ctrl-C or SIGTERM, the launcher closes the root, sends SIGTERM to the
-remaining shards, and waits for them to exit. A second Ctrl-C or SIGTERM
-kills any remaining shards. The launcher reaps them and returns a nonzero
-status if a shard was killed.
+remaining shards, and waits for them to exit. It ignores further interrupts for
+10 seconds, then prompts for another Ctrl-C or SIGTERM to kill any remaining
+shards. The launcher reaps them and exits with a nonzero status if a shard was
+killed.
+
 After `Cluster ready`, an unexpected exit of the root or any shard stops
 the entire cluster and releases its data directories for restart. Run the same
 command again to reopen the databases and restore the shards from the root's

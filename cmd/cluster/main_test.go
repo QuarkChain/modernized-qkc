@@ -130,12 +130,16 @@ func TestClusterDevnetRestart(t *testing.T) {
 			}
 		})
 	})
-	t.Run("second interrupt forces a stopped shard to exit", func(t *testing.T) {
+	t.Run("only an interrupt after the grace period forces a stopped shard to exit", func(t *testing.T) {
 		checkCluster(t, executable, dir, endpoints, 1, func(p *os.Process, pids []int) error {
 			if err := signalProcess(pids[0], syscall.SIGSTOP); err != nil {
 				return err
 			}
 			if err := p.Signal(os.Interrupt); err != nil {
+				return err
+			}
+			// Use a different signal so the two notifications cannot coalesce.
+			if err := p.Signal(syscall.SIGTERM); err != nil {
 				return err
 			}
 			// Wait for the responsive shard to exit on the first interrupt.
@@ -146,8 +150,10 @@ func TestClusterDevnetRestart(t *testing.T) {
 				}
 				time.Sleep(50 * time.Millisecond)
 			}
+			// The grace period began before the responsive shard exited.
+			time.Sleep(shutdownGracePeriod + time.Second)
 			if err := signalProcess(pids[0], syscall.Signal(0)); err != nil {
-				return fmt.Errorf("stopped shard exited before second interrupt: %w", err)
+				return fmt.Errorf("stopped shard exited without a new interrupt after the grace period: %w", err)
 			}
 			return p.Signal(os.Interrupt)
 		}, "--config", rootPath)

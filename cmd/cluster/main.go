@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ethereum/go-ethereum/internal/flags"
 	"github.com/ethereum/go-ethereum/log"
@@ -69,14 +70,15 @@ func newApp() *cli.App {
 	return app
 }
 
+const shutdownGracePeriod = 10 * time.Second
+
 func runCluster(parent context.Context, cfg *config.RootConfig) error {
 	rootCtx, stopRoot := context.WithCancel(parent)
 	defer stopRoot()
 	// Keep shard processes alive while the root closes its shard connections.
 	killCtx, killShards := context.WithCancel(context.Background())
 	defer killShards()
-	// Buffer a second signal while the first one initiates shutdown.
-	signals := make(chan os.Signal, 2)
+	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
 
@@ -86,10 +88,23 @@ func runCluster(parent context.Context, cfg *config.RootConfig) error {
 	case err := <-done:
 		return err
 	case <-signals:
-		// Stop the root first; runNodes then asks the shards to exit.
-		stopRoot()
-		log.Info("Shutting down cluster, interrupt again to force remaining shards to exit")
 	}
+	grace := time.NewTimer(shutdownGracePeriod)
+	defer grace.Stop()
+	// Stop the root first; runNodes then asks the shards to exit.
+	stopRoot()
+	log.Info("Shutting down cluster", "grace", shutdownGracePeriod)
+	select {
+	case err := <-done:
+		return err
+	case <-grace.C:
+	}
+	// Discard the signal, if any, buffered during the grace period.
+	select {
+	case <-signals:
+	default:
+	}
+	log.Warn("Shutdown grace period expired; interrupt again to force remaining shards to exit")
 	select {
 	case err := <-done:
 		return err
