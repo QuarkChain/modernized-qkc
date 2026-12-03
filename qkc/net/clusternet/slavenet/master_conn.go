@@ -51,13 +51,22 @@ type SlaveDialer interface {
 	DialToSlave(ctx context.Context, info qkcnet.SlaveInfo) error
 }
 
+// VirtualConnResolver looks up virtual peers on the local chain. Lookup
+// runs on the MasterConn reader and must return without waiting for network I/O
+// or business operations. The owner registers peers before forwarding traffic
+// and removes closed peers.
+type VirtualConnResolver interface {
+	Lookup(clusterPeerID uint64) *VirtualConn
+}
+
 // MasterConnConfig configures the slave's connection to its master.
 type MasterConnConfig struct {
-	Conn         net.Conn
-	LocalChainID *big.Int
-	Handler      MasterRequestHandler
-	SlaveDialer  SlaveDialer
-	Logger       log.Logger
+	Conn                net.Conn
+	LocalChainID        *big.Int
+	Handler             MasterRequestHandler
+	SlaveDialer         SlaveDialer
+	VirtualConnResolver VirtualConnResolver
+	Logger              log.Logger
 }
 
 // MasterConn handles master requests and sends shard block notifications.
@@ -69,6 +78,7 @@ type MasterConn struct {
 
 	handler     MasterRequestHandler
 	slaveDialer SlaveDialer
+	resolver    VirtualConnResolver
 }
 
 // NewMasterConn wraps an accepted master connection; the caller starts it with Start.
@@ -94,6 +104,7 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 		handler:      cfg.Handler,
 		slaveDialer:  cfg.SlaveDialer,
 		localChainID: new(big.Int).Set(cfg.LocalChainID),
+		resolver:     cfg.VirtualConnResolver,
 	}
 
 	// The forwarder runs on the reader goroutine and must not block it.
@@ -148,15 +159,27 @@ func (mc *MasterConn) SendAddShardBlockHeader(ctx context.Context, header *types
 
 // ── Frame routing ───────────────────────────────────────────────────────
 
-// routeFrame leaves master-local frames for normal dispatch and consumes peer
-// frames without dispatching them until virtual peer connections are supported.
+// routeFrame leaves master-local frames for normal dispatch and queues peer
+// frames on their virtual connections.
 func (mc *MasterConn) routeFrame(frame wire.Frame) bool {
-	if frame.(*wire.ClusterFrame).ClusterPeerID == 0 {
+	f := frame.(*wire.ClusterFrame)
+	if f.ClusterPeerID == 0 {
 		return false
 	}
 
-	// TODO: Route peer frames to virtual connections when peerconn is implemented.
-	// Consume them until then so they cannot reach master RPC dispatch.
+	// TODO: Require a resolver in NewMasterConn once the slave service supplies one.
+	if mc.resolver == nil {
+		return true
+	}
+
+	peer := mc.resolver.Lookup(f.ClusterPeerID)
+	if peer == nil {
+		mc.Logger().Warn("dropping frame for unknown virtual connection", "cluster_peer_id", f.ClusterPeerID)
+		return true
+	}
+	if err := peer.HandleFrame(f); err != nil {
+		mc.Logger().Warn("dropping frame for closed virtual connection", "cluster_peer_id", f.ClusterPeerID, "err", err)
+	}
 	return true
 }
 

@@ -18,15 +18,19 @@
 package slavenet
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"math/big"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/log"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
@@ -184,34 +188,37 @@ func TestMasterConnHandlerErrorClosesConnection(t *testing.T) {
 	}
 }
 
-func TestMasterConnIgnoresPeerFrames(t *testing.T) {
-	a, b := net.Pipe()
-	defer b.Close()
-	mc, err := NewMasterConn(MasterConnConfig{Conn: a, LocalChainID: big.NewInt(1), Handler: &masterTestHandler{}, SlaveDialer: new(testSlaveDialer)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mc.Start()
-	defer mc.Close()
-	if err = wire.WriteClusterFrameWithPeerID(b, &wire.ClusterFrame{ClusterPeerID: 1, Opcode: byte(wire.ClusterOpPing), RPCID: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	payload, err := (&wire.PingRequest{}).MarshalSSZ()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := wire.WriteClusterFrameWithPeerID(b, &wire.ClusterFrame{Opcode: byte(wire.ClusterOpPing), RPCID: 2, Payload: payload}); err != nil {
-		t.Fatal(err)
-	}
-	response, err := wire.ReadClusterFrameWithPeerID(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.Opcode != byte(wire.ClusterOpPong) || response.RPCID != 2 {
-		t.Fatalf("unexpected response: %+v", response)
+func TestMasterConnDropsUnroutedPeerFrames(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		resolver VirtualConnResolver
+	}{
+		{name: "no resolver"},
+		{name: "unknown peer", resolver: &virtualConnRegistry{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, b := net.Pipe()
+			defer b.Close()
+			var logs bytes.Buffer
+			mc, err := NewMasterConn(MasterConnConfig{
+				Conn: a, LocalChainID: big.NewInt(1), Handler: &masterTestHandler{},
+				SlaveDialer: testSlaveDialer{}, VirtualConnResolver: test.resolver,
+				Logger: log.NewLogger(slog.NewJSONHandler(&logs, nil)),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mc.Start()
+			defer mc.Close()
+			if err := b.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			virtualSend(t, b, 1, byte(wire.ClusterOpPing), 1, &wire.PingRequest{})
+			virtualPing(t, b, 2)
+			if warned := strings.Contains(logs.String(), "dropping frame for unknown virtual connection"); warned != (test.resolver != nil) {
+				t.Fatalf("unexpected logs: %s", logs.String())
+			}
+		})
 	}
 }
 

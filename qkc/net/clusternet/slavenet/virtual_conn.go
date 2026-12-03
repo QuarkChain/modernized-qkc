@@ -1,0 +1,255 @@
+// Copyright 2026-2027 The quarkchain Authors
+// This file is part of the quarkchain library.
+//
+// The quarkchain library is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Lesser General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// The quarkchain library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public License
+// along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
+
+package slavenet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/big"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/wire"
+	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
+	"github.com/ethereum/go-ethereum/rlp"
+)
+
+// VirtualRequestHandler handles decoded shard traffic. Implementations bind
+// any required peer context when constructed. Calls may run concurrently and
+// out of arrival order. Errors close only this virtual connection.
+// Retrieval handlers must bound lookup work and encoded response size to fit
+// wire.MaxP2PPayloadLen. Queries may return fewer items than requested.
+type VirtualRequestHandler interface {
+	NewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
+	NewTransactions(transactions types.Transactions) error
+	GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error)
+	GetShardBlocks(hashes []common.Hash) ([]*types.Block, error)
+}
+
+type VirtualConnConfig struct {
+	ClusterPeerID uint64
+	MasterConn    *MasterConn
+	Handler       VirtualRequestHandler
+	Logger        log.Logger
+}
+
+// VirtualConn is a slave-side virtual peer with an independent RPC namespace.
+// Frames tunnel through the slave's MasterConn, whose physical link identifies
+// the local chain; no branch or chain ID is carried in internal peer frames.
+// Closing a peer leaves MasterConn and other peers usable. The owner closes
+// the peer when its route is removed or MasterConn closes, and waits for its
+// handlers before releasing backend resources.
+type VirtualConn struct {
+	*conn.BaseConn
+	transport *virtualTransport
+	handler   VirtualRequestHandler
+}
+
+// NewVirtualConn wraps a peer route without starting its reader. The caller must
+// register the returned peer with Master's VirtualConnResolver and call Start.
+func NewVirtualConn(cfg VirtualConnConfig) (*VirtualConn, error) {
+	if cfg.ClusterPeerID == 0 {
+		return nil, errors.New("cluster peer ID must not be zero")
+	}
+	if cfg.MasterConn == nil {
+		return nil, errors.New("master connection must not be nil")
+	}
+	if cfg.Handler == nil {
+		return nil, errors.New("peer handler must not be nil")
+	}
+	peer := &VirtualConn{transport: newVirtualTransport(cfg.ClusterPeerID, cfg.MasterConn), handler: cfg.Handler}
+	peer.BaseConn = conn.NewBaseConn(conn.Config{
+		Transport:   peer.transport,
+		Serializers: conn.P2PSerializers(),
+		NonRPCOps:   conn.P2PNonRPCOps(),
+		Handlers: map[byte]conn.TypedHandler{
+			byte(wire.CommandOpNewTip):                 peer.handleNewTip,
+			byte(wire.CommandOpNewTransactions):        peer.handleNewTransactions,
+			byte(wire.CommandOpGetShardHeadersRequest): peer.handleGetShardHeaders,
+			byte(wire.CommandOpGetShardBlocksRequest):  peer.handleGetShardBlocks,
+		},
+		Logger: cfg.Logger,
+	})
+	return peer, nil
+}
+
+func (peer *VirtualConn) ClusterPeerID() uint64 { return peer.transport.clusterPeerID }
+
+// HandleFrame queues a frame already routed by MasterConn without executing
+// business logic or blocking its reader. The caller transfers ownership of the
+// frame and its payload.
+// The FIFO is unbounded, as in the original virtual transport; ingress work
+// limits must be supplied by the connection owner.
+func (peer *VirtualConn) HandleFrame(frame *wire.ClusterFrame) error {
+	return peer.transport.receive(frame)
+}
+
+func (peer *VirtualConn) SendNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
+	if rootTip == nil || shardTip == nil {
+		return errors.New("root and shard tips must not be nil")
+	}
+	rootData, err := rootTip.MarshalSSZ()
+	if err != nil {
+		return fmt.Errorf("encode root tip: %w", err)
+	}
+	shardData, err := rlp.EncodeToBytes(shardTip)
+	if err != nil {
+		return fmt.Errorf("encode shard tip: %w", err)
+	}
+	return peer.SendCommand(byte(wire.CommandOpNewTip), &wire.NewTipCommand{RootTip: rootData, ShardTip: shardData})
+}
+
+func (peer *VirtualConn) SendTransactions(transactions types.Transactions) error {
+	for index, transaction := range transactions {
+		if transaction == nil {
+			return fmt.Errorf("nil transaction at index %d", index)
+		}
+	}
+	encoded, err := rlp.EncodeToBytes(transactions)
+	if err != nil {
+		return fmt.Errorf("encode transactions: %w", err)
+	}
+	return peer.SendCommand(byte(wire.CommandOpNewTransactions), &wire.NewTransactionsCommand{Transactions: encoded})
+}
+
+// SendGetShardHeaders queries by hash when height is nil, otherwise by a
+// nonnegative uint256 height with hash zero. Reverse selects genesis direction.
+// The caller bounds request/response sizes and handles partial replies.
+func (peer *VirtualConn) SendGetShardHeaders(ctx context.Context, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {
+	request := &wire.GetShardHeadersRequest{Type: wire.HeaderOriginHash, Data: hash, Limit: limit, Skip: skip, Direction: uint8(wire.DirectionTip)}
+	if reverse {
+		request.Direction = uint8(wire.DirectionGenesis)
+	}
+	if height != nil {
+		if hash != (common.Hash{}) || height.Sign() < 0 || height.BitLen() > 256 {
+			return nil, errors.New("shard header origin must be a hash or a nonnegative uint256 height")
+		}
+		request.Type = wire.HeaderOriginHeight
+		height.FillBytes(request.Data[:])
+	}
+	response, err := peer.SendRPC(ctx, byte(wire.CommandOpGetShardHeadersRequest), request)
+	if err != nil {
+		return nil, err
+	}
+	result, ok := response.(*wire.GetShardHeadersResponse)
+	if !ok {
+		return nil, fmt.Errorf("unexpected shard headers response %T", response)
+	}
+	headers := make([]*types.Header, len(result.Headers))
+	for index, encoded := range result.Headers {
+		headers[index] = new(types.Header)
+		if err := rlp.DecodeBytes(encoded, headers[index]); err != nil {
+			return nil, fmt.Errorf("decode shard header %d: %w", index, err)
+		}
+	}
+	return headers, nil
+}
+
+// SendGetShardBlocks requests a bounded batch. Match returned blocks by hash
+// and reschedule missing ones with bounded retries.
+func (peer *VirtualConn) SendGetShardBlocks(ctx context.Context, hashes []common.Hash) ([]*types.Block, error) {
+	response, err := peer.SendRPC(ctx, byte(wire.CommandOpGetShardBlocksRequest), &wire.GetShardBlocksRequest{Hashes: hashes})
+	if err != nil {
+		return nil, err
+	}
+	result, ok := response.(*wire.GetShardBlocksResponse)
+	if !ok {
+		return nil, fmt.Errorf("unexpected shard blocks response %T", response)
+	}
+	blocks := make([]*types.Block, len(result.Blocks))
+	for index, encoded := range result.Blocks {
+		blocks[index] = new(types.Block)
+		if err := rlp.DecodeBytes(encoded, blocks[index]); err != nil {
+			return nil, fmt.Errorf("decode shard block %d: %w", index, err)
+		}
+	}
+	return blocks, nil
+}
+
+func (peer *VirtualConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, error) {
+	command := req.(*wire.NewTipCommand)
+	rootTip := new(qkctypes.RootBlockHeader)
+	if err := rootTip.UnmarshalSSZ(command.RootTip); err != nil {
+		return nil, fmt.Errorf("decode root tip: %w", err)
+	}
+	shardTip := new(types.Header)
+	if err := rlp.DecodeBytes(command.ShardTip, shardTip); err != nil {
+		return nil, fmt.Errorf("decode shard tip: %w", err)
+	}
+	return nil, peer.handler.NewTip(rootTip, shardTip)
+}
+
+func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMessage, error) {
+	var transactions types.Transactions
+	if err := rlp.DecodeBytes(req.(*wire.NewTransactionsCommand).Transactions, &transactions); err != nil {
+		return nil, fmt.Errorf("decode transactions: %w", err)
+	}
+	return nil, peer.handler.NewTransactions(transactions)
+}
+
+func (peer *VirtualConn) handleGetShardHeaders(req wire.SSZMessage) (wire.SSZMessage, error) {
+	request := req.(*wire.GetShardHeadersRequest)
+	if request.Type != wire.HeaderOriginHash && request.Type != wire.HeaderOriginHeight {
+		return nil, errors.New("invalid shard header origin type")
+	}
+	direction := wire.Direction(request.Direction)
+	if direction != wire.DirectionGenesis && direction != wire.DirectionTip {
+		return nil, errors.New("invalid shard header direction")
+	}
+	hash := request.Data
+	var height *big.Int
+	if request.Type == wire.HeaderOriginHeight {
+		height = new(big.Int).SetBytes(request.Data[:])
+		hash = common.Hash{}
+	}
+	headers, err := peer.handler.GetShardHeaders(hash, height, request.Limit, request.Skip, direction == wire.DirectionGenesis)
+	if err != nil {
+		return nil, err
+	}
+	response := &wire.GetShardHeadersResponse{Headers: make([]wire.Data, len(headers))}
+	for index, header := range headers {
+		if header == nil {
+			return nil, fmt.Errorf("nil shard header at index %d", index)
+		}
+		response.Headers[index], err = rlp.EncodeToBytes(header)
+		if err != nil {
+			return nil, fmt.Errorf("encode shard header %d: %w", index, err)
+		}
+	}
+	return response, nil
+}
+
+func (peer *VirtualConn) handleGetShardBlocks(req wire.SSZMessage) (wire.SSZMessage, error) {
+	blocks, err := peer.handler.GetShardBlocks(req.(*wire.GetShardBlocksRequest).Hashes)
+	if err != nil {
+		return nil, err
+	}
+	response := &wire.GetShardBlocksResponse{Blocks: make([]wire.Data, len(blocks))}
+	for index, block := range blocks {
+		if block == nil {
+			return nil, fmt.Errorf("nil shard block at index %d", index)
+		}
+		response.Blocks[index], err = rlp.EncodeToBytes(block)
+		if err != nil {
+			return nil, fmt.Errorf("encode shard block %d: %w", index, err)
+		}
+	}
+	return response, nil
+}
