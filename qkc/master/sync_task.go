@@ -43,6 +43,8 @@ const (
 // Stored, validated roots include side branches.
 // Nil lookup results mean unavailable data; other failures must be returned.
 type syncBackend interface {
+	// Ready reports completed root initialization and an active chain lifetime.
+	Ready() bool
 	// RootTip is an immutable snapshot used to compare fork-choice weight.
 	RootTip() *types.RootBlockHeader
 	// Hash lookups must work on stored side branches, not only the canonical chain.
@@ -60,7 +62,7 @@ var _ syncBackend = (*root.RootChain)(nil)
 // SyncTask synchronizes roots from one peer, following the tip reported in header
 // responses. The owner runs tasks serially and supplies initialized components
 // for the entire Run call.
-// Peer selection, penalties and rescheduling belong to the synchronizer.
+// Task scheduling belongs to the synchronizer.
 type SyncTask struct {
 	targetHeader  *types.RootBlockHeader
 	peerID        uint64
@@ -128,7 +130,7 @@ func (t *SyncTask) Run(ctx context.Context) error {
 			return err
 		}
 		// A reorg may invalidate the ancestor. Reject disconnected headers before
-		// downloading blocks; the caller can reschedule using the updated target.
+		// downloading blocks and end the task if they no longer connect.
 		if err := t.validateHeaders(ancestor, headers); err != nil {
 			return err
 		}
@@ -241,8 +243,8 @@ func (t *SyncTask) downloadHeaders(ctx context.Context, start uint64, skip, limi
 	if result.RootTip.TotalDifficulty.Cmp(&t.targetHeader.TotalDifficulty) < 0 {
 		return nil, errors.New("peer root total difficulty is lower than sync target")
 	}
-	// Retain the checked tip even if a reorg makes the requested height
-	// unavailable, so the caller can reschedule against the latest target.
+	// Keep the checked tip as this task's target, even if a reorg makes the
+	// requested height unavailable.
 	t.targetHeader = result.RootTip
 	if uint64(result.RootTip.Number) < start {
 		return nil, errors.New("peer root tip is below requested height")
@@ -376,9 +378,9 @@ func (t *SyncTask) syncShardBlocks(ctx context.Context, block *types.RootBlock) 
 			missing[key].hashes = append(missing[key].hashes, header.Hash())
 		}
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, rootSyncTimeout)
-	defer cancel()
-	group, groupCtx := errgroup.WithContext(requestCtx)
+	// Shards bound each remote download batch. Validation, cross-shard delivery
+	// and reporting share the caller's lifetime rather than one download timeout.
+	group, groupCtx := errgroup.WithContext(ctx)
 	for _, shard := range missing {
 		group.Go(func() error {
 			if err := groupCtx.Err(); err != nil {

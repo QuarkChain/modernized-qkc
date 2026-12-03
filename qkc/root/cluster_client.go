@@ -49,6 +49,8 @@ type ClusterClient interface {
 	// shard. Returns success only after all requested blocks are validated,
 	// cross-shard delivery is complete, and master has acknowledged their header
 	// and coinbase amount reports. It must return when ctx is canceled.
+	// The shard implementation bounds each remote download batch separately;
+	// validation, delivery and reporting use the caller's context lifetime.
 	SyncShardBlocks(ctx context.Context, chainID *big.Int, hashes []common.Hash, clusterPeerID uint64) error
 
 	// GetUnconfirmedHeaderList collects unconfirmed shard headers from the cluster,
