@@ -1,3 +1,19 @@
+// Copyright 2026-2027 The quarkchain Authors
+// This file is part of the quarkchain library.
+//
+// The quarkchain library is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Lesser General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// The quarkchain library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public License
+// along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
+
 // Package masternet implements master-side cluster connections.
 package masternet
 
@@ -11,7 +27,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -122,7 +138,7 @@ func (sc *SlaveConn) SendPing(ctx context.Context, rootTip *qkctypes.RootBlock) 
 // must call this on one slave at a time and await its response before sending
 // to the next slave; failure aborts cluster initialization without a retry.
 // The caller is responsible for setting an appropriate context deadline.
-func (sc *SlaveConn) SendConnectToSlaves(ctx context.Context, slaves []clusternet.SlaveInfo) error {
+func (sc *SlaveConn) SendConnectToSlaves(ctx context.Context, slaves []qkcnet.SlaveInfo) error {
 	req := &wire.ConnectToSlavesRequest{SlaveInfoList: make([]*wire.SlaveInfo, len(slaves))}
 	for i, slave := range slaves {
 		if slave.Host == "" || slave.Port == 0 {
@@ -182,7 +198,7 @@ func (sc *SlaveConn) SendAddRootBlock(ctx context.Context, root *qkctypes.RootBl
 // SendGetRootChainStakes returns the slave's staking response. A nonzero remote
 // ErrorCode is returned as *wire.RemoteError; transport and context errors are
 // returned unchanged. Business values are decoded before returning.
-func (sc *SlaveConn) SendGetRootChainStakes(ctx context.Context, address common.Address, shardBlockHash common.Hash) (*clusternet.RootChainStakesResult, error) {
+func (sc *SlaveConn) SendGetRootChainStakes(ctx context.Context, address common.Address, shardBlockHash common.Hash) (*qkcnet.RootChainStakesResult, error) {
 	req := &wire.GetRootChainStakesRequest{Address: address, ShardBlockHash: shardBlockHash}
 	resp, err := sc.SendRPC(ctx, byte(wire.ClusterOpGetRootChainStakesRequest), req)
 	if err != nil {
@@ -195,7 +211,7 @@ func (sc *SlaveConn) SendGetRootChainStakes(ctx context.Context, address common.
 	if result.ErrorCode != 0 {
 		return nil, &wire.RemoteError{Code: result.ErrorCode}
 	}
-	return &clusternet.RootChainStakesResult{Stakes: result.Stakes.Clone(), Signer: result.Signer}, nil
+	return &qkcnet.RootChainStakesResult{Stakes: result.Stakes.Clone(), Signer: result.Signer}, nil
 }
 
 // SendGetUnconfirmedHeaders asks a slave for its unconfirmed shard headers.

@@ -14,8 +14,7 @@
 // You should have received a copy of the GNU Lesser General Public License
 // along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
 
-// Package clusternet contains business types shared by business interfaces and
-// communication layers across the system.
+// Package qkcnet contains types shared by QKC network services and their clients.
 //
 // Interface methods should return a single result value directly, followed by
 // an error. When a method needs to return multiple result values, define a
@@ -23,14 +22,21 @@
 // are complex, define a parameter struct here as well. These structs keep
 // business data grouped consistently without exposing wire message
 // representations.
-package clusternet
+package qkcnet
 
 import (
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
+	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
+
+// RootHeadersResult contains the root tip and headers returned by a query.
+type RootHeadersResult struct {
+	RootTip *qkctypes.RootBlockHeader
+	Headers []*qkctypes.RootBlockHeader
+}
 
 // SlaveInfo identifies a configured slave endpoint without wire encoding.
 type SlaveInfo struct {

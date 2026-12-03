@@ -30,9 +30,6 @@ import (
 //
 // These match the fixed-width fields in the message schemas.
 
-// UInt128Length is the byte length of a uint128.
-const UInt128Length = 16
-
 // Data carries an already encoded object unchanged through SSZ: RLP for geth
 // objects, SSZ for QKC root objects.
 type Data []byte
@@ -155,13 +152,9 @@ type GetRootChainStakesResponse struct {
 
 // HelloCommand (CommandOp.HELLO, 0x00) is the non-RPC Master↔Master handshake.
 type HelloCommand struct {
-	Version              uint32
 	NetworkID            uint64
-	PeerID               common.Hash
-	PeerIP               [UInt128Length]byte
-	PeerPort             uint16
-	RootBlockHeader      Data `ssz-max:"4294967295"` // SSZ-encoded RootBlockHeader.
 	GenesisRootBlockHash common.Hash
+	RootBlockHeader      Data `ssz-max:"4294967295"` // SSZ-encoded RootBlockHeader.
 }
 
 // NewTipCommand announces a root tip and, on a shard chain, a shard tip.

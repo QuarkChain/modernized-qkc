@@ -1,3 +1,19 @@
+// Copyright 2026-2027 The quarkchain Authors
+// This file is part of the quarkchain library.
+//
+// The quarkchain library is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Lesser General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// The quarkchain library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public License
+// along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
+
 package p2pnet
 
 import (
@@ -10,21 +26,22 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
-// PeerRequestHandler serves root-chain traffic received from peers. Calls may
-// run concurrently. Errors close the peer connection. peerID is the locally
-// assigned cluster peer ID; all payloads are decoded before calling the handler.
+// PeerRequestHandler handles decoded root-chain traffic from peers. Calls may
+// run concurrently. A returned error closes the peer connection. peerID is the
+// locally assigned cluster peer ID.
 // Retrieval handlers may return fewer items than requested. Business services
 // must bound lookup work and response bytes while gathering items, accounting
 // for the complete wire message, including SSZ offsets and the root tip.
 // PeerConn serializes handler results without automatic pagination or trimming.
 type PeerRequestHandler interface {
 	NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error
-	GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*RootHeadersResult, error)
+	GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error)
 	GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error)
 }
 
@@ -55,17 +72,9 @@ type PeerConn struct {
 	handler       PeerRequestHandler
 }
 
-// NewPeerConn wraps a geth peer without starting it. On error the caller retains
-// ownership of the transport. The caller supplies a nonzero cluster peer ID.
-// The caller must complete the HELLO exchange and service-level admission checks
-// before allocating the ID, constructing this connection, and calling Start.
-// The service owns the handshake: both sides send HELLO and concurrently read
-// the first incoming frame, which must be a root-chain HELLO with RPC ID zero.
-// An overall timeout covers sending and receiving; failure or invalid HELLO
-// disconnects the geth peer. This uses the protocol MsgReadWriter directly,
-// before PeerConn starts reading. The service must also create internal virtual
-// shard connections before starting and publishing PeerConn. Keeping this setup
-// in the service avoids handshake-state checks in the business handlers.
+// NewPeerConn wraps a geth peer without starting its reader. The caller supplies
+// a nonzero cluster peer ID and completes the HELLO exchange before calling
+// Start. On error, the caller retains ownership of the transport.
 func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 	if cfg.ClusterPeerID == 0 {
 		return nil, errors.New("cluster peer ID must not be zero")
@@ -157,7 +166,7 @@ func (peer *PeerConn) SendNewTip(rootTip *qkctypes.RootBlockHeader) error {
 // limit is an upper bound; a peer may return fewer headers. The caller sizes
 // requests using estimated response bytes and handles partial or empty replies
 // without assuming that a short response means the end of the chain.
-func (peer *PeerConn) SendGetRootHeaders(ctx context.Context, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*RootHeadersResult, error) {
+func (peer *PeerConn) SendGetRootHeaders(ctx context.Context, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
 	request := &wire.GetRootHeadersRequest{
 		Type: wire.HeaderOriginHash, Data: hash, Limit: limit, Skip: skip, Direction: uint8(wire.DirectionTip),
 	}
@@ -179,7 +188,7 @@ func (peer *PeerConn) SendGetRootHeaders(ctx context.Context, hash common.Hash, 
 	if !ok {
 		return nil, fmt.Errorf("unexpected root headers response %T", response)
 	}
-	decoded := &RootHeadersResult{RootTip: new(qkctypes.RootBlockHeader), Headers: make([]*qkctypes.RootBlockHeader, len(result.Headers))}
+	decoded := &qkcnet.RootHeadersResult{RootTip: new(qkctypes.RootBlockHeader), Headers: make([]*qkctypes.RootBlockHeader, len(result.Headers))}
 	if err := decoded.RootTip.UnmarshalSSZ(result.RootTip); err != nil {
 		return nil, fmt.Errorf("decode root tip: %w", err)
 	}

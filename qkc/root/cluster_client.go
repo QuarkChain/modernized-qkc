@@ -23,7 +23,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
@@ -57,5 +57,5 @@ type ClusterClient interface {
 	// shardBlockHash. The result is the decoded business response after a
 	// completed RPC. err reports a transport or RPC failure, or a nonzero remote
 	// ErrorCode as *wire.RemoteError.
-	GetRootChainStakes(ctx context.Context, chainID *big.Int, address common.Address, shardBlockHash common.Hash) (*clusternet.RootChainStakesResult, error)
+	GetRootChainStakes(ctx context.Context, chainID *big.Int, address common.Address, shardBlockHash common.Hash) (*qkcnet.RootChainStakesResult, error)
 }

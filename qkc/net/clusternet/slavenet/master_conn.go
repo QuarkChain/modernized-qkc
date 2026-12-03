@@ -28,7 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -42,13 +42,13 @@ import (
 type MasterRequestHandler interface {
 	CreateShards(rootTip *qkctypes.RootBlock) error
 	AddRootBlock(root *qkctypes.RootBlock) error
-	GetRootChainStakes(address common.Address, shardBlockHash common.Hash) (*clusternet.RootChainStakesResult, error)
+	GetRootChainStakes(address common.Address, shardBlockHash common.Hash) (*qkcnet.RootChainStakesResult, error)
 	GetUnconfirmedHeaders() ([]*types.Header, error)
 }
 
 // SlaveDialer establishes outbound connections to advertised slaves.
 type SlaveDialer interface {
-	DialToSlave(ctx context.Context, info clusternet.SlaveInfo) error
+	DialToSlave(ctx context.Context, info qkcnet.SlaveInfo) error
 }
 
 // MasterConnConfig configures the slave's connection to its master.
@@ -186,7 +186,7 @@ func (mc *MasterConn) handleConnectToSlaves(req wire.SSZMessage) (wire.SSZMessag
 		wg.Add(1)
 		go func(i int, info wire.SlaveInfo) {
 			defer wg.Done()
-			dialInfo := clusternet.SlaveInfo{Host: string(info.Host), Port: info.Port, ChainID: info.ChainID.ToBig()}
+			dialInfo := qkcnet.SlaveInfo{Host: string(info.Host), Port: info.Port, ChainID: info.ChainID.ToBig()}
 			if err := mc.slaveDialer.DialToSlave(context.Background(), dialInfo); err != nil {
 				result.ResultList[i] = []byte(err.Error())
 			}
