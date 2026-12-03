@@ -30,7 +30,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/masternet"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -113,7 +113,7 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	}
 	clusterCfg := masternet.ServiceConfig{
 		ConfiguredChainIDs: rules.ChainIDs, Shutdown: b.requestShutdown, Logger: b.logger,
-		SlaveInfos: make([]clusternet.SlaveInfo, len(cfg.Shards)),
+		SlaveInfos: make([]qkcnet.SlaveInfo, len(cfg.Shards)),
 	}
 	for i, shard := range cfg.Shards {
 		clusterCfg.SlaveInfos[i] = shard.Slave

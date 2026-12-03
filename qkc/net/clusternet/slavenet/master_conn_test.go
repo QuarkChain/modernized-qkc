@@ -27,7 +27,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/types"
@@ -43,7 +43,7 @@ type masterTestHandler struct {
 
 type testSlaveDialer struct{}
 
-func (testSlaveDialer) DialToSlave(context.Context, clusternet.SlaveInfo) error { return nil }
+func (testSlaveDialer) DialToSlave(context.Context, qkcnet.SlaveInfo) error { return nil }
 
 func (h *masterTestHandler) CreateShards(root *types.RootBlock) error { h.roots <- root; return nil }
 func (h *masterTestHandler) AddRootBlock(req *types.RootBlock) error {
@@ -52,7 +52,7 @@ func (h *masterTestHandler) AddRootBlock(req *types.RootBlock) error {
 	}
 	return &wire.RemoteError{Code: 7}
 }
-func (h *masterTestHandler) GetRootChainStakes(common.Address, common.Hash) (*clusternet.RootChainStakesResult, error) {
+func (h *masterTestHandler) GetRootChainStakes(common.Address, common.Hash) (*qkcnet.RootChainStakesResult, error) {
 	return nil, &wire.RemoteError{Code: 8}
 }
 func (h *masterTestHandler) GetUnconfirmedHeaders() ([]*coretypes.Header, error) {
