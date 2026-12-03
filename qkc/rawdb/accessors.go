@@ -184,6 +184,12 @@ func DeleteRootCanonicalHash(db ethdb.KeyValueWriter, number uint32) error {
 	return db.Delete(rootCanonicalKey(number))
 }
 
+// HasShardBlockCoinbaseAmount reports whether a shard income record exists.
+// It does not read or decode the amount; zero income also has a record.
+func HasShardBlockCoinbaseAmount(db ethdb.KeyValueReader, hash common.Hash) (bool, error) {
+	return db.Has(shardBlockCoinbaseAmountKey(hash))
+}
+
 // ReadShardBlockCoinbaseAmount returns validated after-tax income, or nil if the
 // block has not been reported. Zero income is stored as a non-nil zero value.
 // Records are not deleted; Has distinguishes absence from Get errors across DBs.
