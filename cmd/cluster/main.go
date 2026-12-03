@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -65,26 +64,29 @@ func newApp() *cli.App {
 		if err != nil {
 			return fmt.Errorf("load cluster config: %w", err)
 		}
-		return runCluster(ctx.Context, cfg, ctx.App.Writer)
+		return runCluster(ctx.Context, cfg)
 	}
 	return app
 }
 
-func runCluster(parent context.Context, cfg *config.RootConfig, writer io.Writer) error {
+func runCluster(parent context.Context, cfg *config.RootConfig) error {
 	rootCtx, stopRoot := context.WithCancel(parent)
 	defer stopRoot()
+	// Keep shard processes alive while the root closes its shard connections.
 	killCtx, killShards := context.WithCancel(context.Background())
 	defer killShards()
+	// Buffer a second signal while the first one initiates shutdown.
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
 
 	done := make(chan error, 1)
-	go func() { done <- runNodes(rootCtx, killCtx, cfg, writer) }()
+	go func() { done <- runNodes(rootCtx, killCtx, cfg) }()
 	select {
 	case err := <-done:
 		return err
 	case <-signals:
+		// Stop the root first; runNodes then asks the shards to exit.
 		stopRoot()
 		log.Info("Shutting down cluster, interrupt again to force remaining shards to exit")
 	}
@@ -92,20 +94,24 @@ func runCluster(parent context.Context, cfg *config.RootConfig, writer io.Writer
 	case err := <-done:
 		return err
 	case <-signals:
+		// Force the remaining shard processes to exit, then wait for cleanup.
 		killShards()
 		return <-done
 	}
 }
 
-func runNodes(parent, killCtx context.Context, cfg *config.RootConfig, writer io.Writer) error {
+func runNodes(parent, killCtx context.Context, cfg *config.RootConfig) error {
 	lifetime, stop := context.WithCancel(parent)
 	children, ctx := errgroup.WithContext(lifetime)
 	processes, err := startShards(ctx, killCtx, cfg.Shards, children)
 	if err == nil && ctx.Err() == nil {
-		err = runRoot(ctx, cfg, writer)
+		err = runRoot(ctx, cfg)
 	}
 	// The root has finished closing its shard connections.
+	// Mark shutdown before signaling shards so their exits are not treated as unexpected.
 	stop()
+	// Connected shards may already be shutting down after losing the root.
+	// Signal all started shards, including those that never connected.
 	for _, p := range processes {
 		if sigErr := p.Signal(syscall.SIGTERM); sigErr != nil && !errors.Is(sigErr, os.ErrProcessDone) {
 			err = errors.Join(err, fmt.Errorf("stop shard process %d: %w", p.Pid, sigErr))
@@ -116,21 +122,6 @@ func runNodes(parent, killCtx context.Context, cfg *config.RootConfig, writer io
 		return err
 	}
 	return childErr
-}
-
-// checkShardEndpoints holds all private addresses until the last bind is checked.
-// Dialing an existing shard here would make it treat the launcher as its master.
-func checkShardEndpoints(ctx context.Context, shards []config.ShardConfig) error {
-	var lc net.ListenConfig
-	for _, shard := range shards {
-		addr := net.JoinHostPort(shard.Slave.Host, strconv.Itoa(int(shard.Slave.Port)))
-		listener, err := lc.Listen(ctx, "tcp", addr)
-		if err != nil {
-			return fmt.Errorf("check shard %s private endpoint: %w", shard.Slave.ChainID, err)
-		}
-		defer listener.Close()
-	}
-	return nil
 }
 
 // startShards returns every process it started, even if a later shard fails to start.
@@ -190,7 +181,22 @@ func startShards(ctx, killCtx context.Context, shards []config.ShardConfig, chil
 	return processes, nil
 }
 
-func runRoot(ctx context.Context, cfg *config.RootConfig, writer io.Writer) (err error) {
+// checkShardEndpoints holds all private addresses until the last bind is checked.
+// Dialing an existing shard here would make it treat the launcher as its master.
+func checkShardEndpoints(ctx context.Context, shards []config.ShardConfig) error {
+	var lc net.ListenConfig
+	for _, shard := range shards {
+		addr := net.JoinHostPort(shard.Slave.Host, strconv.Itoa(int(shard.Slave.Port)))
+		listener, err := lc.Listen(ctx, "tcp", addr)
+		if err != nil {
+			return fmt.Errorf("check shard %s private endpoint: %w", shard.Slave.ChainID, err)
+		}
+		defer listener.Close()
+	}
+	return nil
+}
+
+func runRoot(ctx context.Context, cfg *config.RootConfig) (err error) {
 	stack, err := node.New(&cfg.Node)
 	if err != nil {
 		return fmt.Errorf("create root node: %w", err)
@@ -216,9 +222,7 @@ func runRoot(ctx context.Context, cfg *config.RootConfig, writer io.Writer) (err
 	if ctx.Err() != nil {
 		return nil
 	}
-	if _, err := fmt.Fprintln(writer, "Cluster ready"); err != nil {
-		return err
-	}
+	log.Info("Cluster ready")
 	stopped := make(chan struct{})
 	go func() {
 		stack.Wait()

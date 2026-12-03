@@ -19,10 +19,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -181,10 +183,41 @@ func TestClusterDevnetRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	shutdownWhileWaiting := func(t *testing.T, sig syscall.Signal) {
+	t.Run("managed shard receives SIGTERM during startup", func(t *testing.T) {
+		// geth calls account_version after locking the datadir and before starting the node.
+		process := make(chan *os.Process, 1)
+		signer := rpc.NewServer()
+		defer signer.Stop()
+		if err := signer.RegisterName("account", startupSigner(func() {
+			if err := (<-process).Signal(syscall.SIGTERM); err != nil {
+				t.Error(err)
+			}
+		})); err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(signer)
+		defer server.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, filepath.Join(binDir, "geth"), "--config", filepath.Join(dest, configs[1].file), "--signer", server.URL)
+		cmd.Dir = dir
+		cmd.Env = append(cmd.Environ(), "QKC_EXIT_ON_STDIN_CLOSE=1")
+		if _, err := cmd.StdinPipe(); err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &output, &output
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		process <- cmd.Process
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("shard did not exit cleanly on startup SIGTERM: %v\n%s", err, &output)
+		}
+	})
+	shutdownWhileWaiting := func(t *testing.T, sig syscall.Signal, isolatedShard int) {
 		t.Helper()
-		// Move the first shard's private listener. The master retries its original
-		// address before dialing the second shard, leaving both geths unconnected.
+		// The master retries the relocated shard's original endpoint during startup.
 		bin := t.TempDir()
 		if err := os.Link(executable, filepath.Join(bin, "cluster")); err != nil {
 			t.Fatal(err)
@@ -196,7 +229,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 			shim += "unset QKC_EXIT_ON_STDIN_CLOSE\n"
 		}
 		shim += fmt.Sprintf(`case "$2" in
-  *100001.toml)
+  *%d.toml)
     config="$2.isolated"
     sed 's/^PrivatePort = .*/PrivatePort = %d/' "$2" > "$config" || exit 1
     shift 2
@@ -204,7 +237,7 @@ func TestClusterDevnetRestart(t *testing.T) {
     ;;
 esac
 exec "$QKC_TEST_GETH" "$@"
-`, ports[len(ports)-1])
+`, isolatedShard, ports[len(ports)-1])
 		if err := os.WriteFile(filepath.Join(bin, "geth"), []byte(shim), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -247,6 +280,24 @@ exec "$QKC_TEST_GETH" "$@"
 				time.Sleep(50 * time.Millisecond)
 			}
 		}
+		if isolatedShard == 100002 {
+			// The master dials in order. Accepting its second dial proves that the
+			// first shard is connected while the real second shard is still waiting.
+			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: ports[4]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			deadline, _ := ctx.Deadline()
+			if err := listener.SetDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := listener.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+		}
 		if err := cmd.Process.Signal(sig); err != nil {
 			t.Fatal(err)
 		}
@@ -271,10 +322,10 @@ exec "$QKC_TEST_GETH" "$@"
 		if len(pids) != 2 {
 			t.Fatalf("expected two shard processes, got %v", pids)
 		}
+		if err := waitForShardDatadirs(t, dir); err != nil {
+			t.Fatal(err)
+		}
 		if sig == syscall.SIGKILL {
-			if err := waitForShardDatadirs(t, dir); err != nil {
-				t.Fatal(err)
-			}
 			return
 		}
 		for _, pid := range pids {
@@ -284,14 +335,24 @@ exec "$QKC_TEST_GETH" "$@"
 		}
 	}
 	t.Run("shutdown while waiting for a shard without stdin monitoring", func(t *testing.T) {
-		shutdownWhileWaiting(t, syscall.SIGTERM)
+		shutdownWhileWaiting(t, syscall.SIGTERM, 100001)
+	})
+	t.Run("interrupt with one connected shard", func(t *testing.T) {
+		shutdownWhileWaiting(t, syscall.SIGINT, 100002)
 	})
 	t.Run("launcher killed before master connects", func(t *testing.T) {
-		shutdownWhileWaiting(t, syscall.SIGKILL)
+		shutdownWhileWaiting(t, syscall.SIGKILL, 100001)
 		checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 			return p.Signal(syscall.SIGTERM)
 		}, "--config", rootPath)
 	})
+}
+
+type startupSigner func()
+
+func (s startupSigner) Version() string {
+	s()
+	return "1.0"
 }
 
 func reserveClusterPorts(t *testing.T, count int) []int {

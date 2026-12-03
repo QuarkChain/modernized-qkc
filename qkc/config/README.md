@@ -17,7 +17,7 @@ current working directory. The launcher clears inherited `GETH_*` flag overrides
 for its children.
 
 The root connects to the shards over their private RPC endpoints. The launcher
-prints `Cluster ready` once the root has initialized all shard checkpoints.
+logs `Cluster ready` once the root has initialized all shard checkpoints.
 
 After `Cluster ready`, these RPC methods are available on loopback.
 

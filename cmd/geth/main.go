@@ -18,9 +18,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"sort"
 	"syscall"
@@ -316,18 +318,17 @@ func geth(ctx *cli.Context) error {
 	if args := ctx.Args().Slice(); len(args) > 0 {
 		return fmt.Errorf("invalid command: %q", args[0])
 	}
+	var shutdown context.Context
 	if os.Getenv("QKC_EXIT_ON_STDIN_CLOSE") == "1" {
-		// Watch before opening the datadir so launcher death also interrupts startup.
-		self, err := os.FindProcess(os.Getpid())
-		if err != nil {
-			return err
-		}
+		// Remember SIGTERM or launcher death even while the datadir is opening.
+		term, stop := signal.NotifyContext(ctx.Context, syscall.SIGTERM)
+		defer stop()
+		var launcherGone context.CancelFunc
+		shutdown, launcherGone = context.WithCancel(term)
+		defer launcherGone()
 		go func() {
-			defer self.Release()
 			io.Copy(io.Discard, os.Stdin)
-			if err := self.Signal(syscall.SIGTERM); err != nil {
-				utils.Fatalf("Failed to stop after launcher exit: %v", err)
-			}
+			launcherGone()
 		}()
 	}
 
@@ -336,6 +337,11 @@ func geth(ctx *cli.Context) error {
 	defer stack.Close()
 
 	startNode(ctx, stack, false)
+	if shutdown != nil {
+		// Started services must flush their databases through the normal Close path.
+		stopClose := context.AfterFunc(shutdown, func() { stack.Close() })
+		defer stopClose()
+	}
 	stack.Wait()
 	return nil
 }
