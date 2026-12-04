@@ -83,6 +83,8 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	if dbOptions.ReadOnly {
 		return nil, errors.New("master requires a writable root database")
 	}
+	// QuarkChain uses discv5 for peer discovery over geth's devp2p transport.
+	// Override the TOML and CLI discovery version flags; NoDiscovery still controls whether discovery is enabled.
 	stack.Server().Config.DiscoveryV4 = false
 	stack.Server().Config.DiscoveryV5 = true
 	ctx, cancel := context.WithCancel(context.Background())
