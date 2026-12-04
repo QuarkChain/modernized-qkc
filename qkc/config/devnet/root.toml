@@ -11,7 +11,10 @@ HTTPPort = 18391
 [Node.P2P]
 ListenAddr = ":30303"
 MaxPeers = 25
+# Local devnet defaults: discovery disabled, no bootnodes bundled.
+# See qkc/config/README.md, "External P2P networking", to prepare network defaults.
 NoDiscovery = true
+BootstrapNodesV5 = []
 
 [Root]
 NetworkID = 2
