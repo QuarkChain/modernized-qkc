@@ -158,7 +158,7 @@ func startShards(ctx, killCtx context.Context, shards []config.ShardConfig, chil
 		key, _, _ := strings.Cut(entry, "=")
 		return strings.HasPrefix(strings.ToUpper(key), "GETH_")
 	})
-	env = append(env, "QKC_EXIT_ON_STDIN_CLOSE=1")
+	env = append(env, "QKC_HANDLE_EARLY_SIGTERM=1")
 	var processes []*os.Process
 	for _, shard := range shards {
 		if ctx.Err() != nil {
@@ -169,10 +169,6 @@ func startShards(ctx, killCtx context.Context, shards []config.ShardConfig, chil
 		// Keep terminal interrupts in the launcher so it can stop the root first.
 		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		child.Env, child.Stdout, child.Stderr = env, os.Stdout, os.Stderr
-		// Wait keeps the writer open until geth exits. Earlier EOF means the launcher died.
-		if _, err := child.StdinPipe(); err != nil {
-			return processes, fmt.Errorf("open stdin for shard %s: %w", id, err)
-		}
 		if err := child.Start(); err != nil {
 			return processes, fmt.Errorf("start shard %s: %w", id, err)
 		}

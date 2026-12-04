@@ -207,10 +207,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, filepath.Join(binDir, "geth"), "--config", filepath.Join(dest, configs[1].file), "--signer", server.URL)
 		cmd.Dir = dir
-		cmd.Env = append(cmd.Environ(), "QKC_EXIT_ON_STDIN_CLOSE=1")
-		if _, err := cmd.StdinPipe(); err != nil {
-			t.Fatal(err)
-		}
+		cmd.Env = append(cmd.Environ(), "QKC_HANDLE_EARLY_SIGTERM=1")
 		var output bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &output, &output
 		if err := cmd.Start(); err != nil {
@@ -229,12 +226,8 @@ func TestClusterDevnetRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("QKC_TEST_GETH", filepath.Join(binDir, "geth"))
-		shim := "#!/bin/sh\n"
-		if sig == syscall.SIGTERM {
-			// Graceful shutdown must also work for shards that ignore stdin.
-			shim += "unset QKC_EXIT_ON_STDIN_CLOSE\n"
-		}
-		shim += fmt.Sprintf(`case "$2" in
+		shim := fmt.Sprintf(`#!/bin/sh
+case "$2" in
   *%d.toml)
     config="$2.isolated"
     sed 's/^PrivatePort = .*/PrivatePort = %d/' "$2" > "$config" || exit 1
@@ -328,6 +321,27 @@ exec "$QKC_TEST_GETH" "$@"
 		if len(pids) != 2 {
 			t.Fatalf("expected two shard processes, got %v", pids)
 		}
+		if sig == syscall.SIGKILL {
+			// With no master connection, the shards outlive a killed launcher.
+			for i, pid := range pids {
+				if err := signalProcess(pid, syscall.Signal(0)); err != nil {
+					t.Fatalf("shard process %d exited with the launcher: %v", pid, err)
+				}
+				client, err := rpc.DialContext(ctx, endpoints[i+1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				var chainID hexutil.Uint64
+				err = client.CallContext(ctx, &chainID, "eth_chainId")
+				client.Close()
+				if err != nil || chainID != hexutil.Uint64(100001+i) {
+					t.Fatalf("orphaned shard %d RPC: chain ID %d, error %v", pid, chainID, err)
+				}
+				if err := signalProcess(pid, syscall.SIGTERM); err != nil {
+					t.Fatalf("stop orphaned shard process %d: %v", pid, err)
+				}
+			}
+		}
 		if err := waitForShardDatadirs(t, dir); err != nil {
 			t.Fatal(err)
 		}
@@ -340,7 +354,7 @@ exec "$QKC_TEST_GETH" "$@"
 			}
 		}
 	}
-	t.Run("shutdown while waiting for a shard without stdin monitoring", func(t *testing.T) {
+	t.Run("shutdown while waiting for a shard", func(t *testing.T) {
 		shutdownWhileWaiting(t, syscall.SIGTERM, 100001)
 	})
 	t.Run("interrupt with one connected shard", func(t *testing.T) {

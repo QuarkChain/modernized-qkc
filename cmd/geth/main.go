@@ -20,7 +20,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"slices"
@@ -319,17 +318,11 @@ func geth(ctx *cli.Context) error {
 		return fmt.Errorf("invalid command: %q", args[0])
 	}
 	var shutdown context.Context
-	if os.Getenv("QKC_EXIT_ON_STDIN_CLOSE") == "1" {
-		// Remember SIGTERM or launcher death even while the datadir is opening.
-		term, stop := signal.NotifyContext(ctx.Context, syscall.SIGTERM)
+	if os.Getenv("QKC_HANDLE_EARLY_SIGTERM") == "1" {
+		// Remember SIGTERM even while the datadir is opening.
+		var stop context.CancelFunc
+		shutdown, stop = signal.NotifyContext(ctx.Context, syscall.SIGTERM)
 		defer stop()
-		var launcherGone context.CancelFunc
-		shutdown, launcherGone = context.WithCancel(term)
-		defer launcherGone()
-		go func() {
-			io.Copy(io.Discard, os.Stdin)
-			launcherGone()
-		}()
 	}
 
 	prepare(ctx)

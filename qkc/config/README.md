@@ -37,9 +37,6 @@ the entire cluster and releases its data directories for restart. Run the same
 command again to reopen the databases and restore the shards from the root's
 latest checkpoint.
 
-If the launcher is killed, its shards see EOF on stdin and shut down, even
-during startup before the root has connected.
-
 ## Devnet shard configurations
 
 The [devnet](devnet) directory contains a self-contained geth configuration for
