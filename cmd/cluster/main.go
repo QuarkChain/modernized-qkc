@@ -61,7 +61,7 @@ func newApp() *cli.App {
 		if ctx.NArg() != 0 || path == "" {
 			return errors.New("specify --config <master.toml>")
 		}
-		cfg, err := config.LoadRoot(path)
+		cfg, err := config.LoadMaster(path)
 		if err != nil {
 			return fmt.Errorf("load cluster config: %w", err)
 		}
@@ -72,7 +72,7 @@ func newApp() *cli.App {
 
 const shutdownGracePeriod = 10 * time.Second
 
-func runCluster(parent context.Context, cfg *config.RootConfig) error {
+func runCluster(parent context.Context, cfg *config.MasterConfig) error {
 	masterCtx, stopMaster := context.WithCancel(parent)
 	defer stopMaster()
 	// Keep slave processes alive while the master closes its slave connections.
@@ -115,10 +115,10 @@ func runCluster(parent context.Context, cfg *config.RootConfig) error {
 	}
 }
 
-func runNodes(parent, killCtx context.Context, cfg *config.RootConfig) error {
+func runNodes(parent, killCtx context.Context, cfg *config.MasterConfig) error {
 	lifetime, stop := context.WithCancel(parent)
 	children, ctx := errgroup.WithContext(lifetime)
-	processes, err := startSlaves(ctx, killCtx, cfg.Shards, children)
+	processes, err := startSlaves(ctx, killCtx, cfg.Slaves, children)
 	if err == nil && ctx.Err() == nil {
 		err = runMaster(ctx, cfg)
 	}
@@ -140,7 +140,7 @@ func runNodes(parent, killCtx context.Context, cfg *config.RootConfig) error {
 }
 
 // startSlaves returns every process it started, even if a later slave fails to start.
-func startSlaves(ctx, killCtx context.Context, shards []config.ShardConfig, children *errgroup.Group) ([]*os.Process, error) {
+func startSlaves(ctx, killCtx context.Context, slaves []config.SlaveConfig, children *errgroup.Group) ([]*os.Process, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("locate cluster executable: %w", err)
@@ -149,23 +149,23 @@ func startSlaves(ctx, killCtx context.Context, shards []config.ShardConfig, chil
 	if err != nil {
 		return nil, fmt.Errorf("locate geth alongside cluster (run make cluster): %w", err)
 	}
-	if err := checkSlaveEndpoints(ctx, shards); err != nil && ctx.Err() == nil {
+	if err := checkSlaveEndpoints(ctx, slaves); err != nil && ctx.Err() == nil {
 		return nil, err
 	}
 	// geth applies GETH_* flags after loading TOML. Each slave must use the
-	// deployment that LoadRoot validated, including its network and data dir.
+	// deployment that LoadMaster validated, including its network and data dir.
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return strings.HasPrefix(strings.ToUpper(key), "GETH_")
 	})
 	env = append(env, "QKC_HANDLE_EARLY_SIGTERM=1")
 	var processes []*os.Process
-	for _, shard := range shards {
+	for _, slave := range slaves {
 		if ctx.Err() != nil {
 			break
 		}
-		id := shard.Slave.ChainID.String()
-		child := exec.CommandContext(killCtx, geth, "--config", shard.Path)
+		id := slave.Info.ChainID.String()
+		child := exec.CommandContext(killCtx, geth, "--config", slave.Path)
 		// Keep terminal interrupts in the launcher so it can stop the master first.
 		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		child.Env, child.Stdout, child.Stderr = env, os.Stdout, os.Stderr
@@ -194,20 +194,20 @@ func startSlaves(ctx, killCtx context.Context, shards []config.ShardConfig, chil
 
 // checkSlaveEndpoints holds all private addresses until the last bind is checked.
 // Dialing an existing slave here would make it treat the launcher as its master.
-func checkSlaveEndpoints(ctx context.Context, shards []config.ShardConfig) error {
+func checkSlaveEndpoints(ctx context.Context, slaves []config.SlaveConfig) error {
 	var lc net.ListenConfig
-	for _, shard := range shards {
-		addr := net.JoinHostPort(shard.Slave.Host, strconv.Itoa(int(shard.Slave.Port)))
+	for _, slave := range slaves {
+		addr := net.JoinHostPort(slave.Info.Host, strconv.Itoa(int(slave.Info.Port)))
 		listener, err := lc.Listen(ctx, "tcp", addr)
 		if err != nil {
-			return fmt.Errorf("check slave %s private endpoint: %w", shard.Slave.ChainID, err)
+			return fmt.Errorf("check slave %s private endpoint: %w", slave.Info.ChainID, err)
 		}
 		defer listener.Close()
 	}
 	return nil
 }
 
-func runMaster(ctx context.Context, cfg *config.RootConfig) (err error) {
+func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
 	stack, err := node.New(&cfg.Node)
 	if err != nil {
 		return fmt.Errorf("create master node: %w", err)

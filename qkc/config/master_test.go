@@ -1,0 +1,157 @@
+// Copyright 2026-2027 The quarkchain Authors
+// This file is part of the quarkchain library.
+//
+// The quarkchain library is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Lesser General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// The quarkchain library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public License
+// along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
+
+package config
+
+import (
+	"math/big"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/params"
+)
+
+func writeMasterDeployment(t *testing.T, filename string, edit func(string) string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"master.toml", "slave-100001.toml", "slave-100002.toml"} {
+		data, err := os.ReadFile(filepath.Join("devnet", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == filename {
+			changed := edit(string(data))
+			if changed == string(data) {
+				t.Fatalf("fixture edit did not change %s", name)
+			}
+			data = []byte(changed)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return filepath.Join(dir, "master.toml")
+}
+
+func TestLoadMaster(t *testing.T) {
+	path := writeMasterDeployment(t, "master.toml", func(s string) string {
+		s = strings.Replace(s, `"slave-100001.toml", "slave-100002.toml"`, `"slave-100002.toml", "slave-100001.toml"`, 1)
+		// Loading genesis does not apply platform-specific IPC listener limits.
+		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
+	})
+	cfg, err := LoadMaster(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Node.PrivateHost != "127.0.0.1" || cfg.Node.PrivatePort != 18491 {
+		t.Fatalf("unexpected master private JSON-RPC endpoint %s:%d", cfg.Node.PrivateHost, cfg.Node.PrivatePort)
+	}
+	if endpoint := cfg.Node.HTTPEndpoint(); endpoint != "127.0.0.1:18391" {
+		t.Fatalf("unexpected master HTTP endpoint %q", endpoint)
+	}
+	if cfg.NetworkID != 2 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
+		t.Fatal("incorrect network or genesis/runtime coinbase")
+	}
+	if cfg.Genesis.Timestamp != 0 || cfg.Genesis.Difficulty.Cmp(big.NewInt(1024)) != 0 ||
+		cfg.Genesis.Config.ConsensusType != params.ConsensusSimulate || cfg.Genesis.Config.PoSW == nil {
+		t.Fatalf("unexpected root genesis: %+v", cfg.Genesis)
+	}
+	if len(cfg.Slaves) != 2 {
+		t.Fatalf("got %d slaves", len(cfg.Slaves))
+	}
+	for i, id := range []int64{100001, 100002} {
+		slave := cfg.Slaves[i]
+		wantPath := filepath.Join(filepath.Dir(path), "slave-"+strconv.FormatInt(id, 10)+".toml")
+		if slave.Path != wantPath {
+			t.Fatalf("slave for shard %d: TOML path = %q, want %q", id, slave.Path, wantPath)
+		}
+		g, info := slave.Genesis, slave.Info
+		if g.Config.ChainID.Cmp(big.NewInt(id)) != 0 || info.ChainID.Cmp(big.NewInt(id)) != 0 ||
+			info.Host != "127.0.0.1" || int(info.Port) != 38000+i || !cfg.Genesis.Config.EqualNetworkRules(g.Config.QuarkChain) {
+			t.Fatalf("shard %d: got genesis for %v, endpoint %+v", id, g.Config.ChainID, info)
+		}
+	}
+}
+
+func TestLoadMasterWithoutGenesis(t *testing.T) {
+	path := writeMasterDeployment(t, "master.toml", func(s string) string {
+		return strings.Split(s, "[Root.Genesis]")[0]
+	})
+	cfg, err := LoadMaster(path)
+	if err != nil || cfg.Genesis != nil || len(cfg.Slaves) != 2 {
+		t.Fatalf("got %v, %v", cfg, err)
+	}
+}
+
+func TestLoadMasterPrivateEndpoint(t *testing.T) {
+	for _, host := range []string{"0.0.0.0", "::", ""} {
+		path := writeMasterDeployment(t, "master.toml", func(s string) string {
+			if host == "" {
+				return strings.Replace(s, "PrivateHost = \"127.0.0.1\"\nPrivatePort = 18491\n", "", 1)
+			}
+			return strings.Replace(s, "PrivateHost = \"127.0.0.1\"", "PrivateHost = "+strconv.Quote(host), 1)
+		})
+		cfg, err := LoadMaster(path)
+		if err != nil || cfg.Node.PrivateHost != host {
+			t.Fatalf("loading master with private host %q: got %v, error %v", host, cfg, err)
+		}
+	}
+}
+
+func TestInvalidMasterDeployment(t *testing.T) {
+	const slaveFile = "slave-100002.toml"
+	const masterFile = "master.toml"
+	for _, tc := range []struct {
+		name, file, old, new, want string
+	}{
+		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
+		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
+		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},
+		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},
+		{"duplicate master and slave endpoint", masterFile, "PrivatePort = 18491", "PrivatePort = 38000", "duplicate private endpoint 127.0.0.1:38000"},
+		{"missing slave file", masterFile, slaveFile, "missing.toml", "missing.toml"},
+		{"missing member", masterFile, `, "slave-100002.toml"`, "", "missing slave config for chain ID 100002"},
+		{"duplicate member", masterFile, slaveFile, "slave-100001.toml", "duplicate shard chain ID"},
+		{"fork override", slaveFile, "[Eth]", "[Eth]\nOverrideOsaka = 0", "local fork overrides"},
+		{"network", slaveFile, "NetworkId = 2", "NetworkId = 1", "differs from master"},
+		{"private host", slaveFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "0.0.0.0"`, "PrivateHost"},
+		{"private port", slaveFile, "PrivatePort = 38001", "PrivatePort = 65536", "PrivatePort"},
+		{"duplicate endpoint", slaveFile, "PrivatePort = 38001", "PrivatePort = 38000", "duplicate private endpoint"},
+		{"chain IDs", slaveFile, `"100001", "100002"`, `"100001", "100002", "100003"`, "shard network rules differ"},
+		{"tax", slaveFile, `RewardTaxRate = "0.5"`, `RewardTaxRate = "0.4"`, "shard network rules differ"},
+		{"block limit", slaveFile, "MaxBlocksPerRootBlock = 18", "MaxBlocksPerRootBlock = 19", "shard network rules differ"},
+		{"invalid shard genesis", slaveFile, "GasLimit = 12000000", "GasLimit = 10000", "invalid gas limit"},
+		{"missing timestamp", masterFile, "Timestamp = 0", "", "Timestamp is required"},
+		{"difficulty overflow", masterFile, `Difficulty = "1024"`, `Difficulty = "` + new(big.Int).Lsh(big.NewInt(1), 256).String() + `"`, "positive uint256"},
+		{"difficulty below minimum", masterFile, `Difficulty = "1024"`, `Difficulty = "1023"`, "below MinimumDifficulty"},
+		{"invalid root consensus", masterFile, `"POW_SIMULATE"`, `"NONE"`, "ConsensusType"},
+		{"invalid root PoSW", masterFile, "AdjustmentCutoff = 7", "AdjustmentCutoff = 0", "posw"},
+		{"duplicate network rule", masterFile, "[Root.Genesis.Config]", "[Root.Genesis.Config]\nMaxBlocksPerRootBlock = 18", "MaxBlocksPerRootBlock"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeMasterDeployment(t, tc.file, func(s string) string {
+				return strings.Replace(s, tc.old, tc.new, 1)
+			})
+			if _, err := LoadMaster(path); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

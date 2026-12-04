@@ -82,7 +82,7 @@ func newTestNode(t *testing.T, engine string, configure ...func(*node.Config)) *
 	return stack
 }
 
-func newTestConfig(t *testing.T, shard *testShard) (*config.RootConfig, *slavenet.Service) {
+func newTestConfig(t *testing.T, shard *testShard) (*config.MasterConfig, *slavenet.Service) {
 	t.Helper()
 	chain := params.NewTestQuarkChainConfig(10001, 10001).QuarkChain
 	chain.ConsensusType = params.ConsensusSimulate
@@ -109,10 +109,10 @@ func newTestConfig(t *testing.T, shard *testShard) (*config.RootConfig, *slavene
 			XShardGasLimit: gasLimit / params.XShardGasLimitDivisor,
 		}).Encode(),
 	}
-	return &config.RootConfig{
+	return &config.MasterConfig{
 		Genesis: &root.RootGenesis{Config: chain, Timestamp: 1, Difficulty: big.NewInt(100)},
-		Shards: []config.ShardConfig{{Genesis: genesis,
-			Slave: qkcnet.SlaveInfo{Host: "127.0.0.1", Port: uint16(addr.Port), ChainID: chain.ChainIDs[0]},
+		Slaves: []config.SlaveConfig{{Genesis: genesis,
+			Info: qkcnet.SlaveInfo{Host: "127.0.0.1", Port: uint16(addr.Port), ChainID: chain.ChainIDs[0]},
 		}},
 	}, s
 }
@@ -122,7 +122,7 @@ func testDatabaseOptions() node.DatabaseOptions {
 }
 
 // Seed through the production genesis setup to exercise recovery separately.
-func seedRoot(t *testing.T, stack *node.Node, cfg *config.RootConfig) *qkctypes.RootBlock {
+func seedRoot(t *testing.T, stack *node.Node, cfg *config.MasterConfig) *qkctypes.RootBlock {
 	t.Helper()
 	db, err := stack.OpenDatabaseWithOptions("rootchaindata", testDatabaseOptions())
 	if err != nil {
@@ -136,7 +136,7 @@ func seedRoot(t *testing.T, stack *node.Node, cfg *config.RootConfig) *qkctypes.
 	return qkcrawdb.ReadRootBlock(db, hash)
 }
 
-func newTestBackend(t *testing.T, stack *node.Node, cfg *config.RootConfig) *Backend {
+func newTestBackend(t *testing.T, stack *node.Node, cfg *config.MasterConfig) *Backend {
 	t.Helper()
 	b, err := New(stack, cfg, testDatabaseOptions())
 	if err != nil {
@@ -268,13 +268,13 @@ func TestBackendInitializationFailureClosesNode(t *testing.T) {
 			cfg, _ := newTestConfig(t, shard)
 			if failure == "identity" {
 				cfg.Genesis.Config.ChainIDs[0] = big.NewInt(999)
-				cfg.Shards[0].Slave.ChainID = cfg.Genesis.Config.ChainIDs[0]
+				cfg.Slaves[0].Info.ChainID = cfg.Genesis.Config.ChainIDs[0]
 				// Change genesis membership while the remote identity stays unchanged.
-				cfg.Shards[0].Genesis.Config.ChainID = big.NewInt(999)
-				cfg.Shards[0].Genesis.Config.QuarkChain.ChainIDs[0] = big.NewInt(999)
-				extra, _ := coretypes.DecodeQKCExtra(cfg.Shards[0].Genesis.ExtraData)
+				cfg.Slaves[0].Genesis.Config.ChainID = big.NewInt(999)
+				cfg.Slaves[0].Genesis.Config.QuarkChain.ChainIDs[0] = big.NewInt(999)
+				extra, _ := coretypes.DecodeQKCExtra(cfg.Slaves[0].Genesis.ExtraData)
 				extra.ChainID = big.NewInt(999)
-				cfg.Shards[0].Genesis.ExtraData = extra.Encode()
+				cfg.Slaves[0].Genesis.ExtraData = extra.Encode()
 			}
 			b := newTestBackend(t, stack, cfg)
 			if err := stack.Start(); err != nil {
@@ -620,8 +620,8 @@ func TestBackendRejectsGenesisMismatch(t *testing.T) {
 				restore = func() { cfg.Genesis.Config.PoSW.AdjustmentFactor-- }
 			case "shard genesis":
 				cfg.Genesis = nil
-				cfg.Shards[0].Genesis.Coinbase = common.Address{1}
-				restore = func() { cfg.Shards[0].Genesis.Coinbase = common.Address{} }
+				cfg.Slaves[0].Genesis.Coinbase = common.Address{1}
+				restore = func() { cfg.Slaves[0].Genesis.Coinbase = common.Address{} }
 			}
 			if b, err := New(stack, cfg, testDatabaseOptions()); err == nil || b != nil {
 				t.Fatalf("accepted %s mismatch: %v", mismatch, err)

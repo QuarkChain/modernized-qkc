@@ -272,7 +272,7 @@ full shard genesis header per chain in ascending numeric chain ID order. `Root.G
 defaults to the zero address in the R0 header. `Node.CoinbaseAddress` configures
 the local mining recipient.
 
-Load the file with `config.LoadRoot(path)` and call
+Load the file with `config.LoadMaster(path)` and call
 `root.BuildRootGenesis(cfg.Genesis, cfg.ShardGeneses())` to derive R0 offline.
 
 The master dials each slave at its `Node.PrivateHost` and `Node.PrivatePort`.
@@ -289,7 +289,7 @@ the effective rules and R0 hash. If the database has a head, it must also have
 a canonical R0 mapping.
 
 An initialized database also accepts a TOML with the entire `[Root.Genesis]`
-section and its subtables omitted. The referenced shard TOMLs must still agree
+section and its subtables omitted. The referenced slave TOMLs must still agree
 with the persisted rules and G0 headers. Use the returned rules to create the
 root consensus engine and call `root.New`, which validates and restores the
 persisted head. Initialization is local and can run before a cluster connection

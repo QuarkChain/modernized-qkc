@@ -579,7 +579,7 @@ func waitForSlaveDatadirs(t *testing.T, dir string) error {
 // After shutdown, compare the persisted R0 headers with each slave's RPC response.
 func checkStoredGenesis(t *testing.T, dir, masterPath string, shardHashes []common.Hash) common.Hash {
 	t.Helper()
-	cfg, err := config.LoadRoot(masterPath)
+	cfg, err := config.LoadMaster(masterPath)
 	if err != nil {
 		t.Fatal(err)
 	}
