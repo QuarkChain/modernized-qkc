@@ -42,8 +42,9 @@ import (
 const (
 	// Match pyquarkchain's RootDb block cache.
 	blockCacheLimit = 4096
-	// Match pyquarkchain's MAX_STALE_ROOT_BLOCK_HEIGHT_DIFF admission limit.
-	maxStaleRootBlockHeightDiff uint32 = 22500
+	// MaxStaleRootBlockHeightDiff bounds both root admission and synchronization
+	// ancestry searches, matching pyquarkchain's MAX_STALE_ROOT_BLOCK_HEIGHT_DIFF.
+	MaxStaleRootBlockHeightDiff uint32 = 22500
 	// Default timeout for RootChain cluster RPCs.
 	rpcTimeout = 30 * time.Second
 )
@@ -313,8 +314,8 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 	}
 	// Reject stale blocks before loading, verifying or broadcasting them, even
 	// if already stored. Compare heights first to avoid unsigned underflow.
-	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > maxStaleRootBlockHeightDiff {
-		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, maxStaleRootBlockHeightDiff)
+	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > MaxStaleRootBlockHeightDiff {
+		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, MaxStaleRootBlockHeightDiff)
 	}
 	hash := block.Hash()
 	stored, err := c.GetRootBlock(hash)
@@ -637,6 +638,12 @@ func (c *RootChain) GetShardBlockCoinbaseAmount(hash common.Hash) (*uint256.Int,
 		return nil, fmt.Errorf("read shard coinbase amount %x: %w", hash, err)
 	}
 	return amount, nil
+}
+
+// HasValidatedShardBlock reports whether master has a shard validation record.
+// A reported zero coinbase amount is valid. Import validates the stored amount.
+func (c *RootChain) HasValidatedShardBlock(hash common.Hash) (bool, error) {
+	return rawdb.HasShardBlockCoinbaseAmount(c.db, hash)
 }
 
 // GetRootChainStakes returns stakes and signer at the confirmed shard state.
