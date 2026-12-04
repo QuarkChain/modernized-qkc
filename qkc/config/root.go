@@ -58,7 +58,7 @@ type RootConfig struct {
 	Shards    []ShardConfig
 }
 
-// ShardConfig is one shard's TOML path, genesis and private endpoint.
+// ShardConfig holds the shard genesis and its slave's TOML path and private endpoint.
 type ShardConfig struct {
 	Path    string
 	Genesis *core.Genesis

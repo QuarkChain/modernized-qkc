@@ -51,15 +51,15 @@ func main() {
 }
 
 func newApp() *cli.App {
-	app := flags.NewApp("Start a local QuarkChain root node and its shards")
+	app := flags.NewApp("Start a local QuarkChain master node and its slaves")
 	app.Name = "cluster"
 	app.Flags = []cli.Flag{
-		&cli.PathFlag{Name: "config", Usage: "Root TOML configuration file"},
+		&cli.PathFlag{Name: "config", Usage: "Master TOML configuration file"},
 	}
 	app.Action = func(ctx *cli.Context) error {
 		path := ctx.Path("config")
 		if ctx.NArg() != 0 || path == "" {
-			return errors.New("specify --config <root.toml>")
+			return errors.New("specify --config <master.toml>")
 		}
 		cfg, err := config.LoadRoot(path)
 		if err != nil {
@@ -73,17 +73,17 @@ func newApp() *cli.App {
 const shutdownGracePeriod = 10 * time.Second
 
 func runCluster(parent context.Context, cfg *config.RootConfig) error {
-	rootCtx, stopRoot := context.WithCancel(parent)
-	defer stopRoot()
-	// Keep shard processes alive while the root closes its shard connections.
-	killCtx, killShards := context.WithCancel(context.Background())
-	defer killShards()
+	masterCtx, stopMaster := context.WithCancel(parent)
+	defer stopMaster()
+	// Keep slave processes alive while the master closes its slave connections.
+	killCtx, killSlaves := context.WithCancel(context.Background())
+	defer killSlaves()
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
 
 	done := make(chan error, 1)
-	go func() { done <- runNodes(rootCtx, killCtx, cfg) }()
+	go func() { done <- runNodes(masterCtx, killCtx, cfg) }()
 	select {
 	case err := <-done:
 		return err
@@ -91,8 +91,8 @@ func runCluster(parent context.Context, cfg *config.RootConfig) error {
 	}
 	grace := time.NewTimer(shutdownGracePeriod)
 	defer grace.Stop()
-	// Stop the root first; runNodes then asks the shards to exit.
-	stopRoot()
+	// Stop the master first; runNodes then asks the slaves to exit.
+	stopMaster()
 	log.Info("Shutting down cluster", "grace", shutdownGracePeriod)
 	select {
 	case err := <-done:
@@ -104,13 +104,13 @@ func runCluster(parent context.Context, cfg *config.RootConfig) error {
 	case <-signals:
 	default:
 	}
-	log.Warn("Shutdown grace period expired; interrupt again to force remaining shards to exit")
+	log.Warn("Shutdown grace period expired; interrupt again to force remaining slaves to exit")
 	select {
 	case err := <-done:
 		return err
 	case <-signals:
-		// Force the remaining shard processes to exit, then wait for cleanup.
-		killShards()
+		// Force the remaining slave processes to exit, then wait for cleanup.
+		killSlaves()
 		return <-done
 	}
 }
@@ -118,18 +118,18 @@ func runCluster(parent context.Context, cfg *config.RootConfig) error {
 func runNodes(parent, killCtx context.Context, cfg *config.RootConfig) error {
 	lifetime, stop := context.WithCancel(parent)
 	children, ctx := errgroup.WithContext(lifetime)
-	processes, err := startShards(ctx, killCtx, cfg.Shards, children)
+	processes, err := startSlaves(ctx, killCtx, cfg.Shards, children)
 	if err == nil && ctx.Err() == nil {
-		err = runRoot(ctx, cfg)
+		err = runMaster(ctx, cfg)
 	}
-	// The root has finished closing its shard connections.
-	// Mark shutdown before signaling shards so their exits are not treated as unexpected.
+	// The master has finished closing its slave connections.
+	// Mark shutdown before signaling slaves so their exits are not treated as unexpected.
 	stop()
-	// Connected shards may already be shutting down after losing the root.
-	// Signal all started shards, including those that never connected.
+	// Connected slaves may already be shutting down after losing the master.
+	// Signal all started slaves, including those that never connected.
 	for _, p := range processes {
 		if sigErr := p.Signal(syscall.SIGTERM); sigErr != nil && !errors.Is(sigErr, os.ErrProcessDone) {
-			err = errors.Join(err, fmt.Errorf("stop shard process %d: %w", p.Pid, sigErr))
+			err = errors.Join(err, fmt.Errorf("stop slave process %d: %w", p.Pid, sigErr))
 		}
 	}
 	childErr := children.Wait()
@@ -139,8 +139,8 @@ func runNodes(parent, killCtx context.Context, cfg *config.RootConfig) error {
 	return childErr
 }
 
-// startShards returns every process it started, even if a later shard fails to start.
-func startShards(ctx, killCtx context.Context, shards []config.ShardConfig, children *errgroup.Group) ([]*os.Process, error) {
+// startSlaves returns every process it started, even if a later slave fails to start.
+func startSlaves(ctx, killCtx context.Context, shards []config.ShardConfig, children *errgroup.Group) ([]*os.Process, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("locate cluster executable: %w", err)
@@ -149,10 +149,10 @@ func startShards(ctx, killCtx context.Context, shards []config.ShardConfig, chil
 	if err != nil {
 		return nil, fmt.Errorf("locate geth alongside cluster (run make cluster): %w", err)
 	}
-	if err := checkShardEndpoints(ctx, shards); err != nil && ctx.Err() == nil {
+	if err := checkSlaveEndpoints(ctx, shards); err != nil && ctx.Err() == nil {
 		return nil, err
 	}
-	// geth applies GETH_* flags after loading TOML. Each shard must use the
+	// geth applies GETH_* flags after loading TOML. Each slave must use the
 	// deployment that LoadRoot validated, including its network and data dir.
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
@@ -166,14 +166,14 @@ func startShards(ctx, killCtx context.Context, shards []config.ShardConfig, chil
 		}
 		id := shard.Slave.ChainID.String()
 		child := exec.CommandContext(killCtx, geth, "--config", shard.Path)
-		// Keep terminal interrupts in the launcher so it can stop the root first.
+		// Keep terminal interrupts in the launcher so it can stop the master first.
 		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		child.Env, child.Stdout, child.Stderr = env, os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
-			return processes, fmt.Errorf("start shard %s: %w", id, err)
+			return processes, fmt.Errorf("start slave %s: %w", id, err)
 		}
 		processes = append(processes, child.Process)
-		log.Info("Started shard process", "chain", id, "pid", child.Process.Pid)
+		log.Info("Started slave process", "chain", id, "pid", child.Process.Pid)
 		children.Go(func() error {
 			if err := child.Wait(); err != nil {
 				// During startup SIGTERM can arrive before geth installs its handler.
@@ -181,10 +181,10 @@ func startShards(ctx, killCtx context.Context, shards []config.ShardConfig, chil
 				if ctx.Err() != nil && errors.As(err, &exitErr) && exitErr.Sys().(syscall.WaitStatus).Signal() == syscall.SIGTERM {
 					return nil
 				}
-				return fmt.Errorf("shard %s: %w", id, err)
+				return fmt.Errorf("slave %s: %w", id, err)
 			}
 			if ctx.Err() == nil {
-				return fmt.Errorf("shard %s stopped unexpectedly", id)
+				return fmt.Errorf("slave %s stopped unexpectedly", id)
 			}
 			return nil
 		})
@@ -192,25 +192,25 @@ func startShards(ctx, killCtx context.Context, shards []config.ShardConfig, chil
 	return processes, nil
 }
 
-// checkShardEndpoints holds all private addresses until the last bind is checked.
-// Dialing an existing shard here would make it treat the launcher as its master.
-func checkShardEndpoints(ctx context.Context, shards []config.ShardConfig) error {
+// checkSlaveEndpoints holds all private addresses until the last bind is checked.
+// Dialing an existing slave here would make it treat the launcher as its master.
+func checkSlaveEndpoints(ctx context.Context, shards []config.ShardConfig) error {
 	var lc net.ListenConfig
 	for _, shard := range shards {
 		addr := net.JoinHostPort(shard.Slave.Host, strconv.Itoa(int(shard.Slave.Port)))
 		listener, err := lc.Listen(ctx, "tcp", addr)
 		if err != nil {
-			return fmt.Errorf("check shard %s private endpoint: %w", shard.Slave.ChainID, err)
+			return fmt.Errorf("check slave %s private endpoint: %w", shard.Slave.ChainID, err)
 		}
 		defer listener.Close()
 	}
 	return nil
 }
 
-func runRoot(ctx context.Context, cfg *config.RootConfig) (err error) {
+func runMaster(ctx context.Context, cfg *config.RootConfig) (err error) {
 	stack, err := node.New(&cfg.Node)
 	if err != nil {
-		return fmt.Errorf("create root node: %w", err)
+		return fmt.Errorf("create master node: %w", err)
 	}
 	defer func() {
 		if closeErr := stack.Close(); closeErr != nil && !errors.Is(closeErr, node.ErrNodeStopped) {
@@ -219,16 +219,16 @@ func runRoot(ctx context.Context, cfg *config.RootConfig) (err error) {
 	}()
 	backend, err := master.New(stack, cfg, node.DatabaseOptions{})
 	if err != nil {
-		return fmt.Errorf("create root backend: %w", err)
+		return fmt.Errorf("create master backend: %w", err)
 	}
 	if err := stack.Start(); err != nil {
-		return fmt.Errorf("start root: %w", err)
+		return fmt.Errorf("start master: %w", err)
 	}
 	if err := backend.WaitReady(ctx); err != nil {
 		if err == context.Canceled && ctx.Err() != nil {
 			return nil
 		}
-		return fmt.Errorf("initialize root: %w", err)
+		return fmt.Errorf("initialize master: %w", err)
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -243,6 +243,6 @@ func runRoot(ctx context.Context, cfg *config.RootConfig) (err error) {
 	case <-ctx.Done():
 		return nil
 	case <-stopped:
-		return errors.New("root node stopped unexpectedly")
+		return errors.New("master node stopped unexpectedly")
 	}
 }

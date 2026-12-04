@@ -6,51 +6,51 @@ On Unix, run these commands from the repository root.
 
 ```sh
 make cluster
-build/bin/cluster --config qkc/config/devnet/root.toml
+build/bin/cluster --config qkc/config/devnet/master.toml
 ```
 
-The launcher reads the root TOML passed to `--config` and runs `geth --config`
-for each TOML in `Root.ShardConfigs`. The devnet example runs three processes.
-`make cluster` builds both executables in `build/bin`. Relative shard config
-paths resolve from the root TOML, and relative data directories resolve from the
-current working directory.
+The launcher runs the master node and starts `geth --config` with each slave
+TOML listed in `Root.ShardConfigs`. The devnet example has one master and two
+slaves, one for each shard. `make cluster` builds both executables in `build/bin`.
+Slave config paths resolve relative to the master TOML, and data directories
+resolve relative to the working directory.
 
-The root connects to the shards over their private RPC endpoints. The launcher
-logs `Cluster ready` once the root has initialized all shard checkpoints.
+The master connects to the slaves over their private RPC endpoints. The launcher
+logs `Cluster ready` once the master has initialized all shard checkpoints.
 
 After `Cluster ready`, these RPC methods are available on loopback.
 
 | Node | HTTP RPC address |
 | --- | --- |
-| Root | `127.0.0.1:18391` (`web3_clientVersion`) |
-| Shard 100001 | `127.0.0.1:18545` (`eth_chainId`) |
-| Shard 100002 | `127.0.0.1:18546` (`eth_chainId`) |
+| Master (root chain) | `127.0.0.1:18391` (`web3_clientVersion`) |
+| Slave (shard 100001) | `127.0.0.1:18545` (`eth_chainId`) |
+| Slave (shard 100002) | `127.0.0.1:18546` (`eth_chainId`) |
 
-On Ctrl-C or SIGTERM, the launcher closes the root, sends SIGTERM to the
-remaining shards, and waits for them to exit. It ignores further interrupts for
+On Ctrl-C or SIGTERM, the launcher closes the master, sends SIGTERM to the
+remaining slaves, and waits for them to exit. It ignores further interrupts for
 10 seconds, then prompts for another Ctrl-C or SIGTERM to kill any remaining
-shards. The launcher reaps them and exits with a nonzero status if a shard was
+slaves. The launcher reaps them and exits with a nonzero status if a slave was
 killed.
 
-After `Cluster ready`, an unexpected exit of the root or any shard stops
+After `Cluster ready`, an unexpected exit of the master or any slave stops
 the entire cluster and releases its data directories for restart. Run the same
-command again to reopen the databases and restore the shards from the root's
-latest checkpoint.
+command again to reopen the databases and restore the shards from the latest
+root checkpoint.
 
-## Devnet shard configurations
+## Devnet slave configurations
 
 The [devnet](devnet) directory contains a self-contained geth configuration for
-each shard, including its node settings, Genesis allocation and consensus rules.
-Startup loads the configuration selected by `--config`. Both configurations use
-geth's native `[Node]`, `[Eth]`, and `[Eth.Genesis]` sections.
-The cluster launcher starts these configurations and initializes their databases.
+each slave, including its node settings and its shard's genesis allocation and
+consensus rules. Startup loads the configuration selected by `--config`. Both
+configurations use geth's native `[Node]`, `[Eth]`, and `[Eth.Genesis]` sections.
+Each slave initializes its shard database on first startup.
 
 | Configuration | Chain ID | HTTP endpoint | Data directory |
 | --- | --- | --- | --- |
-| [shard-100001.toml](devnet/shard-100001.toml) | 100001 | `127.0.0.1:18545` | `./qkc-data/devnet/shard-100001` |
-| [shard-100002.toml](devnet/shard-100002.toml) | 100002 | `127.0.0.1:18546` | `./qkc-data/devnet/shard-100002` |
+| [slave-100001.toml](devnet/slave-100001.toml) | 100001 | `127.0.0.1:18545` | `./qkc-data/devnet/shard-100001` |
+| [slave-100002.toml](devnet/slave-100002.toml) | 100002 | `127.0.0.1:18546` | `./qkc-data/devnet/shard-100002` |
 
-Each shard also has its own IPC filename. Runtime data under `qkc-data/` is ignored
+Each slave also has its own IPC filename. Runtime data under `qkc-data/` is ignored
 by Git. Relative data paths resolve from the working directory.
 
 ### Milestone 1: external mining
@@ -125,8 +125,8 @@ fees, and that repeated deposit or root delivery does not credit the recipient t
 For manual testing, start both shards:
 
 ```sh
-build/bin/qkc m1 --config qkc/config/devnet/shard-100001.toml \
-  --config qkc/config/devnet/shard-100002.toml
+build/bin/qkc m1 --config qkc/config/devnet/slave-100001.toml \
+  --config qkc/config/devnet/slave-100002.toml
 ```
 
 In another terminal, send 1 QKC from shard A (100001) to an address on shard B
@@ -264,8 +264,8 @@ omits Genesis, so keep the original configuration for initializing other nodes.
 
 ## Build the devnet root genesis
 
-[devnet/root.toml](devnet/root.toml) references the two native shard TOMLs used
-by geth. `Root.ShardConfigs` paths resolve relative to the root TOML. Each shard
+[devnet/master.toml](devnet/master.toml) references the two slave TOMLs used
+by geth. `Root.ShardConfigs` paths resolve relative to the master TOML. Each shard
 supplies its own genesis allocation. All shards must agree on the network ID,
 ordered `ChainIDs`, `RewardTaxRate` and `MaxBlocksPerRootBlock`. R0 includes one
 full shard genesis header per chain in ascending numeric chain ID order. `Root.Genesis.Coinbase`
@@ -275,9 +275,9 @@ the local mining recipient.
 Load the file with `config.LoadRoot(path)` and call
 `root.BuildRootGenesis(cfg.Genesis, cfg.ShardGeneses())` to derive R0 offline.
 
-The master dials each shard at its `Node.PrivateHost` and `Node.PrivatePort`.
-Shard endpoints require distinct addresses and concrete hosts for dialing.
-The root node serves `web3_clientVersion` over the configured HTTP and IPC endpoints.
+The master dials each slave at its `Node.PrivateHost` and `Node.PrivatePort`.
+Slave endpoints require distinct addresses and concrete hosts for dialing.
+The master node serves `web3_clientVersion` over the configured HTTP and IPC endpoints.
 
 ## Initialize a local root database
 
