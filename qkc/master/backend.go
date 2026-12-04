@@ -21,9 +21,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"sync"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/poswroot"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
@@ -33,7 +35,9 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/config"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/masternet"
+	"github.com/ethereum/go-ethereum/qkc/net/p2pnet"
 	"github.com/ethereum/go-ethereum/qkc/root"
+	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
@@ -42,14 +46,16 @@ import (
 // Callers close the node, not this backend directly. All access to business
 // resources must start after Start and finish before Stop returns.
 type Backend struct {
-	stack   *node.Node
-	ctx     context.Context
-	cancel  context.CancelFunc
-	cluster *masternet.Service
-	chain   *root.RootChain
-	engine  poswroot.RootEngine
-	db      ethdb.Database
-	logger  log.Logger
+	stack        *node.Node
+	ctx          context.Context
+	cancel       context.CancelFunc
+	cluster      *masternet.Service
+	p2pService   *p2pnet.Service
+	p2pDiscovery *p2pnet.Discovery
+	chain        *root.RootChain
+	engine       poswroot.RootEngine
+	db           ethdb.Database
+	logger       log.Logger
 
 	APIBackend *APIBackend
 
@@ -65,6 +71,7 @@ var (
 	_ node.Lifecycle          = (*Backend)(nil)
 	_ masternet.MasterBackend = (*root.RootChain)(nil)
 	_ root.ClusterClient      = (*masternet.Service)(nil)
+	_ p2pnet.MasterBackend    = (*Backend)(nil)
 )
 
 // New initializes or verifies genesis and recovers the persisted root head.
@@ -77,6 +84,10 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	if dbOptions.ReadOnly {
 		return nil, errors.New("master requires a writable root database")
 	}
+	// QuarkChain uses discv5 for peer discovery over geth's devp2p transport.
+	// Override the TOML and CLI discovery version flags; NoDiscovery still controls whether discovery is enabled.
+	stack.Server().Config.DiscoveryV4 = false
+	stack.Server().Config.DiscoveryV5 = true
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Backend{stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger, initDone: make(chan struct{})}
 	defer func() {
@@ -84,6 +95,15 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 			// No lifecycle or background tasks have been registered yet.
 			// Release construction resources without calling lifecycle Stop.
 			cancel()
+			if b.p2pDiscovery != nil {
+				b.p2pDiscovery.Close()
+			}
+			if b.p2pService != nil {
+				err = errors.Join(err, b.p2pService.Close())
+			}
+			if b.chain != nil {
+				b.chain.Close()
+			}
 			if b.engine != nil {
 				err = errors.Join(err, b.engine.Close())
 			}
@@ -123,9 +143,24 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	if err != nil {
 		return nil, err
 	}
+	b.p2pDiscovery = p2pnet.NewDiscovery(cfg.NetworkID, genesisHash)
+	b.p2pService, err = p2pnet.NewService(p2pnet.ServiceConfig{
+		NetworkID: cfg.NetworkID, GenesisHash: genesisHash, Logger: b.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	b.chain, err = root.New(ctx, rules, b.cluster, b.db, b.engine)
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
+	}
+	// TODO: Split Backend coordination from RootChain business handlers in both
+	// P2P and cluster services when wiring internal/external communication.
+	// Both services need Backend to coordinate with the other service; RootChain
+	// alone only supplies chain business operations and cannot handle that routing.
+	// Pass Backend at construction and bind RootChain separately.
+	if err := b.p2pService.BindBackend(b); err != nil {
+		return nil, err
 	}
 	b.logger.Info("")
 	b.logger.Info(strings.Repeat("-", 153))
@@ -153,8 +188,9 @@ func (b *Backend) Start() error {
 	if err := b.cluster.Start(b.chain); err != nil {
 		b.initErr = err
 		close(b.initDone)
-		return err
+		return errors.Join(err, b.Stop())
 	}
+	b.p2pDiscovery.SetupDiscovery(b.stack.Server())
 	b.initTasks.Add(1)
 	go b.initialize()
 	return nil
@@ -205,14 +241,16 @@ func (b *Backend) WaitReady(ctx context.Context) error {
 
 // Stop closes admission before canceling work. Service.Stop releases network
 // waits and drains report handlers before chain/engine/database resources close.
-// Node calls it once for a successfully started backend, as for eth.Ethereum;
-// it is not an unstarted-instance cleanup or a concurrent/repeated-call API.
+// Start calls it to roll back failed startup; otherwise Node calls it once for a
+// successfully started backend. It is not a concurrent/repeated-call API.
 func (b *Backend) Stop() error {
 	b.cancel()
+	b.p2pDiscovery.Close()
+	peerErr := b.p2pService.Close()
 	err := b.cluster.Stop()
 	b.initTasks.Wait()
 	b.chain.Close()
-	return errors.Join(err, b.engine.Close(), b.db.Close())
+	return errors.Join(peerErr, err, b.engine.Close(), b.db.Close())
 }
 
 // Never wait here: Service or initialization may invoke this callback while
@@ -237,4 +275,37 @@ func (b *Backend) Engine() poswroot.RootEngine { return b.engine }
 func (b *Backend) APIs() []rpc.API {
 	return []rpc.API{{Namespace: "root", Service: &API{backend: b.APIBackend}}}
 }
-func (b *Backend) Protocols() []p2p.Protocol { return nil }
+
+// Protocols supplies the qkc/1 protocol registered by New before node.Start.
+// Registration alone does not open sockets or start peer handshakes.
+func (b *Backend) Protocols() []p2p.Protocol {
+	protocols := b.p2pService.Protocols()
+	b.p2pDiscovery.ConfigureProtocols(protocols)
+	return protocols
+}
+
+// RootTip supplies the current local head for p2pService's HELLO message after
+// its Ready check. Unlike the identity in ENR, this head changes as blocks arrive.
+func (backend *Backend) RootTip() *qkctypes.RootBlockHeader { return backend.chain.RootTip() }
+
+// NewTip receives both the remote HELLO head and subsequent tip announcements.
+// It is currently a no-op so peers can connect before synchronization is wired up.
+// Returning an error here would disconnect the announcing peer.
+func (backend *Backend) NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error {
+	// TODO: Submit the announced root tip and source peer to the synchronizer.
+	return nil
+}
+
+// GetRootHeaders is the callback for inbound root-header queries. Serving headers
+// is not wired up yet. This error is propagated to the peer handler, which closes
+// that peer connection rather than returning a successful empty response.
+func (backend *Backend) GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
+	return nil, root.ErrNotImplemented
+}
+
+// GetRootBlocks is the callback for inbound root-block queries. Like header
+// serving, it is a placeholder: the error closes only the requesting peer's
+// connection, not the master node or its internal cluster connections.
+func (backend *Backend) GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
+	return nil, root.ErrNotImplemented
+}

@@ -18,6 +18,7 @@ package config
 
 import (
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,6 +26,9 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/p2p/enode"
+	"github.com/ethereum/go-ethereum/p2p/enr"
 	"github.com/ethereum/go-ethereum/params"
 )
 
@@ -87,6 +91,57 @@ func TestLoadRoot(t *testing.T) {
 			slave.Host != "127.0.0.1" || int(slave.Port) != 38000+i || !cfg.Genesis.Config.EqualNetworkRules(g.Config.QuarkChain) {
 			t.Fatalf("shard %d: got genesis for %v, endpoint %+v", id, g.Config.ChainID, slave)
 		}
+	}
+}
+
+func TestLoadRootDiscovery(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record enr.Record
+	record.Set(enr.IP(net.IPv4(127, 0, 0, 1)))
+	record.Set(enr.TCP(30303))
+	record.Set(enr.UDP(30303))
+	if err := enode.SignV4(&record, key); err != nil {
+		t.Fatal(err)
+	}
+	seed, err := enode.New(enode.ValidSchemes, &record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name    string
+		seed    string
+		wantErr bool
+	}{
+		{name: "signed ENR", seed: seed.String()},
+		{name: "malformed ENR", seed: "enr:invalid", wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := writeRootDeployment(t, "master.toml", func(input string) string {
+				input = strings.Replace(input, `ListenAddr = ":30303"`, "ListenAddr = \":30303\"\nDiscAddr = \":30305\"", 1)
+				input = strings.Replace(input, "NoDiscovery = true", "NoDiscovery = false", 1)
+				return strings.Replace(input, "BootstrapNodesV5 = []", "BootstrapNodesV5 = ["+strconv.Quote(test.seed)+"]", 1)
+			})
+			cfg, err := LoadRoot(path)
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("accepted a malformed seed ENR")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Node.P2P.NoDiscovery || cfg.Node.P2P.ListenAddr != ":30303" || cfg.Node.P2P.DiscAddr != ":30305" {
+				t.Fatalf("unexpected discovery configuration: %+v", cfg.Node.P2P)
+			}
+			seeds := cfg.Node.P2P.BootstrapNodesV5
+			if len(seeds) != 1 || seeds[0].String() != seed.String() {
+				t.Fatalf("unexpected discv5 seed records: %v", seeds)
+			}
+		})
 	}
 }
 
