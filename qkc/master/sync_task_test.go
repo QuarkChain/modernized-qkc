@@ -221,11 +221,13 @@ func newSyncTest(t *testing.T, count int, chainIDs ...int64) (*SyncTask, *syncTe
 }
 
 // requireSyncError runs the full task and checks which failure reached its caller.
-func requireSyncError(t *testing.T, task *SyncTask, contains string) {
+func requireSyncError(t *testing.T, task *SyncTask, contains string) error {
 	t.Helper()
-	if err := task.Run(t.Context()); err == nil || !strings.Contains(err.Error(), contains) {
+	err := task.Run(t.Context())
+	if err == nil || !strings.Contains(err.Error(), contains) {
 		t.Fatalf("Run error = %v, want %q", err, contains)
 	}
+	return err
 }
 
 // TestSyncTaskBatchesAndImportsInOrder crosses both header and block batch limits
@@ -311,12 +313,14 @@ func TestSyncTaskHandlesReorgDuringDownload(t *testing.T) {
 					t.Fatal("did not continue along the connected replacement branch")
 				}
 			} else {
-				requireSyncError(t, task, test.wantError)
+				if err := requireSyncError(t, task, test.wantError); !errors.Is(err, ErrSyncReorg) {
+					t.Fatalf("reorg classification: %v", err)
+				}
 				if len(chain.inserted) != 2 || peer.blockCalls != 1 || chain.tip.Hash() != chain.inserted[1] {
 					t.Fatal("downloaded the disconnected branch or lost the imported prefix")
 				}
 			}
-			if task.targetHeader.Hash() != replacement[test.tipHeight].Hash() {
+			if task.Target().Hash() != replacement[test.tipHeight].Hash() {
 				t.Fatal("did not retain the latest peer tip")
 			}
 		})
@@ -616,6 +620,15 @@ func TestSyncTaskRejectsMalformedReplies(t *testing.T) {
 				return r, nil
 			}
 		}, "connect to ancestor"},
+		{"disconnected interior headers", func(_ *SyncTask, _ *syncTestChain, p *syncTestPeer) {
+			p.headers = func(_ context.Context, start uint64, limit, skip uint32) (*qkcnet.RootHeadersResult, error) {
+				r := p.headerResponse(start, limit, skip)
+				if skip == 0 && start > 0 {
+					r.Headers[1].ParentHash = common.Hash{99}
+				}
+				return r, nil
+			}
+		}, "connect to ancestor"},
 		{"invalid TD", func(_ *SyncTask, _ *syncTestChain, p *syncTestPeer) {
 			p.headers = func(_ context.Context, start uint64, limit, skip uint32) (*qkcnet.RootHeadersResult, error) {
 				r := p.headerResponse(start, limit, skip)
@@ -649,8 +662,19 @@ func TestSyncTaskRejectsMalformedReplies(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			task, chain, peer := newSyncTest(t, 2)
+			initialTarget := task.Target().Hash()
 			test.edit(task, chain, peer)
-			requireSyncError(t, task, test.want)
+			err := requireSyncError(t, task, test.want)
+			want := ErrSyncPeer
+			if test.name == "disconnected headers" || test.name == "wrong target" || test.name == "tip below requested height" {
+				want = ErrSyncReorg
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("error classification: %v, want %v", err, want)
+			}
+			if test.name == "lower peer TD" && task.Target().Hash() != initialTarget {
+				t.Fatal("invalid peer tip replaced the task target")
+			}
 			if len(chain.inserted) != 0 {
 				t.Fatal("imported a malformed response")
 			}
@@ -752,10 +776,10 @@ func TestSyncTaskAncestorBounds(t *testing.T) {
 	}
 }
 
-// syncTestShardHeader supplies the shard identity and height consumed by the task.
+// syncTestShardHeader supplies a header that passes QKC field sanity checks.
 func syncTestShardHeader(id int64, number int64) *coretypes.Header {
 	return &coretypes.Header{
-		Number: big.NewInt(number), Difficulty: big.NewInt(1),
+		Number: big.NewInt(number), Difficulty: new(big.Int), UncleHash: coretypes.EmptyUncleHash,
 		Extra: (&coretypes.QKCExtra{ChainID: big.NewInt(id)}).Encode(),
 	}
 }
@@ -892,8 +916,16 @@ func TestSyncTaskTimesOutNetworkRequests(t *testing.T) {
 						return nil, ctx.Err()
 					}
 				}
-				if err := task.Run(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+				err := task.Run(t.Context())
+				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("error = %v, want deadline exceeded", err)
+				}
+				want := ErrSyncPeer
+				if stage == "shards" {
+					want = ErrSyncLocal
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("timeout classification = %v, want %v", err, want)
 				}
 				if len(chain.inserted) != 0 {
 					t.Fatal("imported after a request timed out")
@@ -906,10 +938,13 @@ func TestSyncTaskTimesOutNetworkRequests(t *testing.T) {
 // TestSyncTaskRejectsIncompleteShardSync prevents import after missing reports or
 // RPC/storage failures; an invalid body must not trigger shard downloads at all.
 func TestSyncTaskRejectsIncompleteShardSync(t *testing.T) {
-	for _, kind := range []string{"missing report", "RPC failure", "read failure", "invalid body"} {
+	for _, kind := range []string{"missing report", "RPC failure", "read failure", "invalid body", "invalid shard header"} {
 		t.Run(kind, func(t *testing.T) {
 			task, chain, peer := newSyncTest(t, 1)
 			shard := syncTestShardHeader(10001, 1)
+			if kind == "invalid shard header" {
+				shard.GasUsed = 1
+			}
 			setSyncTestBody(task, peer, types.ShardBlockHeaders{shard})
 			called := false
 			task.clusterClient = newSyncTestCluster(func(context.Context, *big.Int, []common.Hash, uint64) error {
@@ -926,16 +961,25 @@ func TestSyncTaskRejectsIncompleteShardSync(t *testing.T) {
 			case "read failure":
 				chain.shardErr = errors.New("read failure")
 				want = "read failure"
+			case "invalid shard header":
+				want = "invalid shard header"
 			case "invalid body":
 				good := peer.remote[1]
 				peer.byHash[good.Hash()] = types.NewRootBlockWithHeader(good.Header())
 				want = "invalid root body"
 			}
-			requireSyncError(t, task, want)
+			err := requireSyncError(t, task, want)
+			wantClass := ErrSyncLocal
+			if kind == "invalid body" || kind == "invalid shard header" {
+				wantClass = ErrSyncPeer
+			}
+			if !errors.Is(err, wantClass) {
+				t.Fatalf("dependency error classification: %v, want %v", err, wantClass)
+			}
 			if len(chain.inserted) != 0 {
 				t.Fatal("imported before shard dependency completion")
 			}
-			if kind == "invalid body" && called {
+			if (kind == "invalid body" || kind == "invalid shard header") && called {
 				t.Fatal("downloaded shards for an invalid body")
 			}
 		})
@@ -983,18 +1027,30 @@ func TestSyncTaskPreservesErrorsAndCompletedImports(t *testing.T) {
 				sentinel = context.Canceled
 				chain.onInsert = func(*types.RootBlock) error { cancel(); return nil }
 			}
-			if err := task.Run(ctx); !errors.Is(err, sentinel) {
+			err := task.Run(ctx)
+			if !errors.Is(err, sentinel) {
 				t.Fatalf("error = %v, want %v", err, sentinel)
+			}
+			want := ErrSyncLocal
+			if stage == "headers" || stage == "blocks" {
+				want = ErrSyncPeer
+			}
+			if stage == "cancel" {
+				if errors.Is(err, ErrSyncPeer) || errors.Is(err, ErrSyncLocal) || errors.Is(err, ErrSyncReorg) {
+					t.Fatalf("caller cancellation was classified as a sync failure: %v", err)
+				}
+			} else if !errors.Is(err, want) {
+				t.Fatalf("error classification = %v, want %v", err, want)
 			}
 			if stage == "blocks" && peer.blockCalls != 1 {
 				t.Fatal("retried a failed block RPC")
 			}
-			want := 0
+			wantImported := 0
 			if stage == "insert" || stage == "cancel" {
-				want = 1
+				wantImported = 1
 			}
-			if len(chain.inserted) != want {
-				t.Fatalf("imported %d roots, want %d", len(chain.inserted), want)
+			if len(chain.inserted) != wantImported {
+				t.Fatalf("imported %d roots, want %d", len(chain.inserted), wantImported)
 			}
 		})
 	}
@@ -1105,5 +1161,18 @@ func TestSyncTaskRejectsUnconfiguredShardsBeforeSync(t *testing.T) {
 				t.Fatal("unconfigured shard allowed a sync request or root import")
 			}
 		})
+	}
+}
+
+// Tracking-data limits belong to InsertBlock's consensus validation. The task
+// checks the body commitment before dependencies, then preserves insertion errors.
+func TestSyncTaskDefersTrackingDataValidation(t *testing.T) {
+	task, chain, peer := newSyncTest(t, 1)
+	block := peer.remote[1]
+	peer.byHash[block.Hash()] = block.WithBody(nil, make([]byte, 1025))
+	failure := errors.New("root tracking data exceeds 1024 bytes")
+	chain.onInsert = func(*types.RootBlock) error { return failure }
+	if err := task.Run(t.Context()); !errors.Is(err, failure) {
+		t.Fatalf("tracking data validation did not reach InsertBlock: %v", err)
 	}
 }

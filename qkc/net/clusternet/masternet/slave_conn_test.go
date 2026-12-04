@@ -27,7 +27,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
@@ -136,19 +136,19 @@ type businessHandler struct {
 
 func (h *businessHandler) CreateShards(root *qkctypes.RootBlock) error { h.roots <- root; return nil }
 func (h *businessHandler) AddRootBlock(root *qkctypes.RootBlock) error { h.roots <- root; return nil }
-func (h *businessHandler) GetRootChainStakes(address common.Address, hash common.Hash) (*clusternet.RootChainStakesResult, error) {
+func (h *businessHandler) GetRootChainStakes(address common.Address, hash common.Hash) (*qkcnet.RootChainStakesResult, error) {
 	if address != h.address || hash != h.blockHash {
 		return nil, errors.New("unexpected stakes query")
 	}
-	return &clusternet.RootChainStakesResult{Stakes: uint256.NewInt(0x10203), Signer: common.Address{7}}, nil
+	return &qkcnet.RootChainStakesResult{Stakes: uint256.NewInt(0x10203), Signer: common.Address{7}}, nil
 }
 func (h *businessHandler) GetUnconfirmedHeaders() ([]*types.Header, error) {
 	return []*types.Header{testHeader()}, nil
 }
 
-type slaveDialerFunc func(context.Context, clusternet.SlaveInfo) error
+type slaveDialerFunc func(context.Context, qkcnet.SlaveInfo) error
 
-func (f slaveDialerFunc) DialToSlave(ctx context.Context, info clusternet.SlaveInfo) error {
+func (f slaveDialerFunc) DialToSlave(ctx context.Context, info qkcnet.SlaveInfo) error {
 	return f(ctx, info)
 }
 
@@ -170,9 +170,9 @@ func TestSlaveConnRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	targets := make(chan clusternet.SlaveInfo, 1)
+	targets := make(chan qkcnet.SlaveInfo, 1)
 	mc, err := slavenet.NewMasterConn(slavenet.MasterConnConfig{Conn: remote, LocalChainID: wantID, Handler: h,
-		SlaveDialer: slaveDialerFunc(func(_ context.Context, info clusternet.SlaveInfo) error { targets <- info; return nil })})
+		SlaveDialer: slaveDialerFunc(func(_ context.Context, info qkcnet.SlaveInfo) error { targets <- info; return nil })})
 	if err != nil {
 		sc.Close()
 		remote.Close()
@@ -200,7 +200,7 @@ func TestSlaveConnRPC(t *testing.T) {
 	if got := <-h.roots; got.Hash() != root.Hash() {
 		t.Fatal("root block changed")
 	}
-	if err := sc.SendConnectToSlaves(ctx, []clusternet.SlaveInfo{{Host: "127.0.0.1", Port: 1234, ChainID: wantID}}); err != nil {
+	if err := sc.SendConnectToSlaves(ctx, []qkcnet.SlaveInfo{{Host: "127.0.0.1", Port: 1234, ChainID: wantID}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := <-targets; got.Host != "127.0.0.1" || got.Port != 1234 || got.ChainID.Cmp(wantID) != 0 {
@@ -270,7 +270,7 @@ func TestSlaveConnConnectResults(t *testing.T) {
 					return &wire.ConnectToSlavesResponse{ResultList: test.results}, nil
 				},
 			})
-			err := sc.SendConnectToSlaves(slaveTestContext(t), []clusternet.SlaveInfo{{Host: "127.0.0.1", Port: 1, ChainID: big.NewInt(2)}, {Host: "127.0.0.1", Port: 2, ChainID: big.NewInt(3)}})
+			err := sc.SendConnectToSlaves(slaveTestContext(t), []qkcnet.SlaveInfo{{Host: "127.0.0.1", Port: 1, ChainID: big.NewInt(2)}, {Host: "127.0.0.1", Port: 2, ChainID: big.NewInt(3)}})
 			if test.wantErr == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -311,7 +311,7 @@ func TestSlaveConnRemoteErrorsKeepConnection(t *testing.T) {
 			if operation == "root block" {
 				err = sc.SendAddRootBlock(ctx, testRoot(1))
 			} else {
-				var response *clusternet.RootChainStakesResult
+				var response *qkcnet.RootChainStakesResult
 				response, err = sc.SendGetRootChainStakes(ctx, common.Address{1}, common.Hash{})
 				if response != nil {
 					t.Fatal("business failure returned a success response")
@@ -473,12 +473,12 @@ func TestSlaveConnRejectsInvalidBusinessInput(t *testing.T) {
 		t.Fatal("nil root block accepted")
 	}
 	for _, id := range []*big.Int{nil, new(big.Int), big.NewInt(-1), new(big.Int).Lsh(big.NewInt(1), 256)} {
-		if err := sc.SendConnectToSlaves(slaveTestContext(t), []clusternet.SlaveInfo{{Host: "127.0.0.1", Port: 1, ChainID: id}}); err == nil {
+		if err := sc.SendConnectToSlaves(slaveTestContext(t), []qkcnet.SlaveInfo{{Host: "127.0.0.1", Port: 1, ChainID: id}}); err == nil {
 			t.Fatalf("invalid chain ID accepted: %v", id)
 		}
 	}
-	for _, slave := range []clusternet.SlaveInfo{{Port: 1, ChainID: big.NewInt(2)}, {Host: "127.0.0.1", ChainID: big.NewInt(2)}} {
-		if err := sc.SendConnectToSlaves(slaveTestContext(t), []clusternet.SlaveInfo{slave}); err == nil {
+	for _, slave := range []qkcnet.SlaveInfo{{Port: 1, ChainID: big.NewInt(2)}, {Host: "127.0.0.1", ChainID: big.NewInt(2)}} {
+		if err := sc.SendConnectToSlaves(slaveTestContext(t), []qkcnet.SlaveInfo{slave}); err == nil {
 			t.Fatalf("invalid slave address accepted: %+v", slave)
 		}
 	}

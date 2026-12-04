@@ -34,7 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/shard"
@@ -590,7 +590,7 @@ func TestServiceFailureShutdown(t *testing.T) {
 			addr := b.Addr().(*net.TCPAddr)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if err := a.DialToSlave(ctx, clusternet.SlaveInfo{Host: "127.0.0.1", Port: uint16(addr.Port), ChainID: big.NewInt(2)}); err != nil {
+			if err := a.DialToSlave(ctx, qkcnet.SlaveInfo{Host: "127.0.0.1", Port: uint16(addr.Port), ChainID: big.NewInt(2)}); err != nil {
 				t.Fatal(err)
 			}
 			peer := a.xshardManager.Lookup(big.NewInt(2))

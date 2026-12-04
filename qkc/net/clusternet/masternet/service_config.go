@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/log"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 )
 
@@ -38,7 +38,7 @@ const startupNetworkTimeout = 20 * time.Second
 
 // ServiceConfig supplies deployment settings for one slave per configured chain.
 type ServiceConfig struct {
-	SlaveInfos         []clusternet.SlaveInfo
+	SlaveInfos         []qkcnet.SlaveInfo
 	ConfiguredChainIDs []*big.Int
 	Logger             log.Logger
 	// Shutdown requests asynchronous node shutdown after an unexpected slave

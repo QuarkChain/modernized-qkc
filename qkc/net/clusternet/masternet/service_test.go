@@ -33,7 +33,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
@@ -146,7 +146,7 @@ func serviceClusterWithIDs(t *testing.T, ids []*big.Int) ([]*slavenet.Service, [
 		}
 		t.Cleanup(func() { s.Stop() })
 		addr := s.Addr().(*net.TCPAddr)
-		cfg.SlaveInfos = append(cfg.SlaveInfos, clusternet.SlaveInfo{Host: "127.0.0.1", Port: uint16(addr.Port), ChainID: ids[i]})
+		cfg.SlaveInfos = append(cfg.SlaveInfos, qkcnet.SlaveInfo{Host: "127.0.0.1", Port: uint16(addr.Port), ChainID: ids[i]})
 		slaves[i], backends[i] = s, b
 	}
 	return slaves, backends, cfg
@@ -163,7 +163,7 @@ func newServiceForTest(t *testing.T, cfg ServiceConfig) *Service {
 
 func TestServiceConfig(t *testing.T) {
 	base := func() ServiceConfig {
-		return ServiceConfig{SlaveInfos: []clusternet.SlaveInfo{{Host: "localhost", Port: 1234, ChainID: big.NewInt(1)}}, ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown}
+		return ServiceConfig{SlaveInfos: []qkcnet.SlaveInfo{{Host: "localhost", Port: 1234, ChainID: big.NewInt(1)}}, ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown}
 	}
 	for _, change := range []func(*ServiceConfig){
 		func(c *ServiceConfig) { c.Shutdown = nil },
@@ -214,7 +214,7 @@ func TestServiceChainMapping(t *testing.T) {
 				cfg.ConfiguredChainIDs = append(cfg.ConfiguredChainIDs, big.NewInt(id))
 			}
 			for _, id := range test.slaves {
-				cfg.SlaveInfos = append(cfg.SlaveInfos, clusternet.SlaveInfo{Host: "localhost", Port: 1234, ChainID: big.NewInt(id)})
+				cfg.SlaveInfos = append(cfg.SlaveInfos, qkcnet.SlaveInfo{Host: "localhost", Port: 1234, ChainID: big.NewInt(id)})
 			}
 			_, err := NewService(cfg)
 			if (err == nil) != test.valid {
@@ -442,7 +442,7 @@ func TestServiceStartupRPCContext(t *testing.T) {
 						},
 					})
 					service := newServiceForTest(t, ServiceConfig{
-						SlaveInfos:         []clusternet.SlaveInfo{{Host: "127.0.0.1", Port: 1, ChainID: big.NewInt(1)}},
+						SlaveInfos:         []qkcnet.SlaveInfo{{Host: "127.0.0.1", Port: 1, ChainID: big.NewInt(1)}},
 						ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown,
 					})
 					service.conns["1"] = sc
@@ -496,7 +496,7 @@ func TestServiceInterconnectionFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { second.Stop() })
 	cfg.ConfiguredChainIDs = ids
-	cfg.SlaveInfos = append(cfg.SlaveInfos, clusternet.SlaveInfo{Host: "127.0.0.1", Port: uint16(second.Addr().(*net.TCPAddr).Port), ChainID: ids[1]})
+	cfg.SlaveInfos = append(cfg.SlaveInfos, qkcnet.SlaveInfo{Host: "127.0.0.1", Port: uint16(second.Addr().(*net.TCPAddr).Port), ChainID: ids[1]})
 	var calls atomic.Int32
 	requested := make(chan struct{})
 	cfg.Shutdown = func() { calls.Add(1); close(requested) }
@@ -613,7 +613,7 @@ func TestServiceAsyncStartAndStopCancelsInitialization(t *testing.T) {
 	}()
 	var calls atomic.Int32
 	s := newServiceForTest(t, ServiceConfig{
-		SlaveInfos:         []clusternet.SlaveInfo{{Host: "127.0.0.1", Port: uint16(listener.Addr().(*net.TCPAddr).Port), ChainID: big.NewInt(1)}},
+		SlaveInfos:         []qkcnet.SlaveInfo{{Host: "127.0.0.1", Port: uint16(listener.Addr().(*net.TCPAddr).Port), ChainID: big.NewInt(1)}},
 		ConfiguredChainIDs: []*big.Int{big.NewInt(1)},
 		Shutdown:           func() { calls.Add(1) },
 	})
@@ -833,7 +833,7 @@ func TestServiceDialRetry(t *testing.T) {
 			attempts := make(chan struct{}, 1)
 			var shutdowns atomic.Int32
 			cfg := ServiceConfig{
-				SlaveInfos:         []clusternet.SlaveInfo{{Host: "127.0.0.1", Port: uint16(addr.Port), ChainID: big.NewInt(1)}},
+				SlaveInfos:         []qkcnet.SlaveInfo{{Host: "127.0.0.1", Port: uint16(addr.Port), ChainID: big.NewInt(1)}},
 				ConfiguredChainIDs: []*big.Int{big.NewInt(1)},
 				Shutdown:           func() { shutdowns.Add(1) },
 				Logger: log.NewLogger(log.JSONHandler(serviceLogWriter(func(p []byte) (int, error) {
@@ -905,7 +905,7 @@ func TestServiceDialRetry(t *testing.T) {
 
 func TestServiceCanceledDial(t *testing.T) {
 	cfg := ServiceConfig{
-		SlaveInfos:         []clusternet.SlaveInfo{{Host: "127.0.0.1", Port: 1, ChainID: big.NewInt(1)}},
+		SlaveInfos:         []qkcnet.SlaveInfo{{Host: "127.0.0.1", Port: 1, ChainID: big.NewInt(1)}},
 		ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown,
 	}
 	service := newServiceForTest(t, cfg)
@@ -926,7 +926,7 @@ func TestServiceRejectsConnectionAfterStop(t *testing.T) {
 	}
 	defer listener.Close()
 	cfg := ServiceConfig{
-		SlaveInfos: []clusternet.SlaveInfo{{
+		SlaveInfos: []qkcnet.SlaveInfo{{
 			Host: "127.0.0.1", Port: uint16(listener.Addr().(*net.TCPAddr).Port), ChainID: big.NewInt(1),
 		}},
 		ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown,
@@ -970,7 +970,7 @@ func TestServiceIdentityPingWaitsForAllConnections(t *testing.T) {
 	secondPort := uint16(second.Addr().(*net.TCPAddr).Port)
 	second.Close() // The second slave has not started yet.
 	s := newServiceForTest(t, ServiceConfig{
-		SlaveInfos: []clusternet.SlaveInfo{
+		SlaveInfos: []qkcnet.SlaveInfo{
 			{Host: "127.0.0.1", Port: uint16(first.Addr().(*net.TCPAddr).Port), ChainID: big.NewInt(1)},
 			{Host: "127.0.0.1", Port: secondPort, ChainID: big.NewInt(2)},
 		},

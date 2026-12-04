@@ -39,6 +39,19 @@ const (
 	rootSyncBlockAttempts = 3                // Maximum requests per batch, including the initial request.
 )
 
+// Run failures are classified for scheduling without discarding their causes.
+var (
+	// ErrSyncPeer identifies failed peer requests or unusable responses. The
+	// wrapped cause distinguishes transport failures from invalid peer data.
+	ErrSyncPeer = errors.New("root sync peer failure")
+	// ErrSyncReorg means the peer branch no longer connects to the task's
+	// search/import state. Target supplies the latest checked tip for rescheduling.
+	ErrSyncReorg = errors.New("root sync target changed")
+	// ErrSyncLocal identifies failed chain operations or shard dependencies;
+	// an InsertBlock error alone does not establish that the peer is at fault.
+	ErrSyncLocal = errors.New("root sync local failure")
+)
+
 // syncBackend exposes the chain operations used by root synchronization.
 // Stored, validated roots include side branches.
 // Nil lookup results mean unavailable data; other failures must be returned.
@@ -98,6 +111,10 @@ func NewSyncTask(target *types.RootBlockHeader, peerID uint64, chainIDs []*big.I
 	}, nil
 }
 
+// Target returns the latest checked peer tip, including updates retained when
+// Run fails. The header is immutable; call Target before or after Run, not during it.
+func (t *SyncTask) Target() *types.RootBlockHeader { return t.targetHeader }
+
 // Run imports missing roots up to the latest reported target after their shard
 // dependencies complete. Completed imports remain stored on failure. Cancellation
 // stops downloads and shard work, but an InsertBlock already in progress retains
@@ -108,14 +125,17 @@ func (t *SyncTask) Run(ctx context.Context) error {
 	}
 	tip := t.rootChain.RootTip()
 	if tip == nil {
-		return errors.New("missing local root tip")
+		return fmt.Errorf("%w: missing local root tip", ErrSyncLocal)
 	}
 	if t.targetHeader.TotalDifficulty.Cmp(&tip.TotalDifficulty) <= 0 {
 		return nil
 	}
 	known, err := t.rootChain.GetRootBlock(t.targetHeader.Hash())
-	if err != nil || known != nil {
-		return err
+	if err != nil {
+		return fmt.Errorf("%w: look up sync target: %w", ErrSyncLocal, err)
+	}
+	if known != nil {
+		return nil
 	}
 	ancestor, err := t.findAncestor(ctx, tip)
 	if err != nil {
@@ -150,7 +170,7 @@ func (t *SyncTask) Run(ctx context.Context) error {
 		ancestor = headers[len(headers)-1]
 	}
 	if ancestor.Hash() != t.targetHeader.Hash() {
-		return errors.New("peer root chain no longer reaches sync target")
+		return fmt.Errorf("%w: peer root chain no longer reaches sync target", ErrSyncReorg)
 	}
 	return nil
 }
@@ -168,7 +188,7 @@ func (t *SyncTask) findAncestor(ctx context.Context, tip *types.RootBlockHeader)
 	// If the target's direct parent is known, no ancestry search is needed.
 	parent, err := t.rootChain.GetRootHeader(t.targetHeader.ParentHash)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: look up target parent: %w", ErrSyncLocal, err)
 	}
 	if parent != nil && parent.Hash() == t.targetHeader.ParentHash && uint64(parent.Number)+1 == uint64(t.targetHeader.Number) && uint64(parent.Number) >= floor {
 		return parent, nil
@@ -197,7 +217,7 @@ func (t *SyncTask) findAncestor(ctx context.Context, tip *types.RootBlockHeader)
 			header := headers[i]
 			block, err := t.rootChain.GetRootBlock(header.Hash())
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%w: look up root ancestor: %w", ErrSyncLocal, err)
 			}
 			if block != nil {
 				best = block.Header()
@@ -205,13 +225,13 @@ func (t *SyncTask) findAncestor(ctx context.Context, tip *types.RootBlockHeader)
 				break
 			}
 			if header.Number == 0 {
-				return nil, errors.New("no common root ancestor")
+				return nil, fmt.Errorf("%w: no common root ancestor", ErrSyncPeer)
 			}
 			end = uint64(header.Number) - 1
 		}
 	}
 	if best == nil {
-		return nil, errors.New("no common root ancestor within staleness limit")
+		return nil, fmt.Errorf("%w: no common root ancestor within staleness limit", ErrSyncReorg)
 	}
 	return best, nil
 }
@@ -227,40 +247,43 @@ func (t *SyncTask) downloadHeaders(ctx context.Context, start uint64, skip, limi
 	defer cancel()
 	result, err := t.p2pClient.SendGetRootHeaders(requestCtx, t.peerID, common.Hash{}, new(big.Int).SetUint64(start), limit, skip, false)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: download root headers: %w", ErrSyncPeer, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if result == nil || result.RootTip == nil {
-		return nil, errors.New("missing peer root tip")
+		return nil, fmt.Errorf("%w: missing peer root tip", ErrSyncPeer)
 	}
 	if err := result.RootTip.SanityCheck(); err != nil {
-		return nil, fmt.Errorf("invalid peer root tip: %w", err)
+		return nil, fmt.Errorf("%w: invalid peer root tip: %w", ErrSyncPeer, err)
 	}
 	// A reorg may lower height while increasing TD. Compare weight to the
 	// latest target, and separately check that the requested height is available.
 	if result.RootTip.TotalDifficulty.Cmp(&t.targetHeader.TotalDifficulty) < 0 {
-		return nil, errors.New("peer root total difficulty is lower than sync target")
+		return nil, fmt.Errorf("%w: peer root total difficulty is lower than sync target", ErrSyncPeer)
 	}
 	// Keep the checked tip as this task's target, even if a reorg makes the
 	// requested height unavailable.
 	t.targetHeader = result.RootTip
 	if uint64(result.RootTip.Number) < start {
-		return nil, errors.New("peer root tip is below requested height")
+		return nil, fmt.Errorf("%w: peer root tip is below requested height", ErrSyncReorg)
 	}
 	if len(result.Headers) == 0 {
-		return nil, errors.New("root header download made no progress")
+		return nil, fmt.Errorf("%w: root header download made no progress", ErrSyncPeer)
 	}
 	if len(result.Headers) > int(limit) {
-		return nil, errors.New("too many root headers")
+		return nil, fmt.Errorf("%w: too many root headers", ErrSyncPeer)
 	}
 	for i, header := range result.Headers {
 		if err := header.SanityCheck(); err != nil {
-			return nil, fmt.Errorf("invalid root header: %w", err)
+			return nil, fmt.Errorf("%w: invalid root header: %w", ErrSyncPeer, err)
 		}
 		if uint64(header.Number) != start+uint64(i)*(uint64(skip)+1) || header.Number > result.RootTip.Number {
-			return nil, errors.New("root header outside requested heights")
+			return nil, fmt.Errorf("%w: root header outside requested heights", ErrSyncPeer)
 		}
 	}
 	return result.Headers, nil
@@ -270,16 +293,22 @@ func (t *SyncTask) downloadHeaders(ctx context.Context, start uint64, skip, limi
 // latest target. Sparse ancestor samples cannot use this parent-link check.
 // These are structural checks; InsertBlock still verifies difficulty and seals.
 func (t *SyncTask) validateHeaders(parent *types.RootBlockHeader, headers []*types.RootBlockHeader) error {
-	for _, header := range headers {
+	for i, header := range headers {
 		if uint64(header.Number) != uint64(parent.Number)+1 || header.ParentHash != parent.Hash() {
-			return errors.New("root headers do not connect to ancestor")
+			// Only the first link crosses response snapshots and may have
+			// become stale after a reorg. Broken links within one reply are invalid.
+			kind := ErrSyncPeer
+			if i == 0 {
+				kind = ErrSyncReorg
+			}
+			return fmt.Errorf("%w: root headers do not connect to ancestor", kind)
 		}
 		td, overflow := new(uint256.Int).AddOverflow(&parent.TotalDifficulty, &header.Difficulty)
 		if overflow || td.Cmp(&header.TotalDifficulty) != 0 {
-			return errors.New("invalid root header total difficulty")
+			return fmt.Errorf("%w: invalid root header total difficulty", ErrSyncPeer)
 		}
 		if header.Number == t.targetHeader.Number && header.Hash() != t.targetHeader.Hash() {
-			return errors.New("peer root chain no longer reaches sync target")
+			return fmt.Errorf("%w: peer root chain no longer reaches sync target", ErrSyncReorg)
 		}
 		parent = header
 	}
@@ -313,24 +342,27 @@ func (t *SyncTask) downloadBlocks(ctx context.Context, headers []*types.RootBloc
 		receivedBlocks, err := t.p2pClient.SendGetRootBlocks(requestCtx, t.peerID, slices.Collect(maps.Keys(hashToIndex)))
 		cancel()
 		if err != nil {
-			return nil, err
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("%w: download root blocks: %w", ErrSyncPeer, err)
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if len(receivedBlocks) > len(hashToIndex) {
-			return nil, errors.New("too many root blocks")
+			return nil, fmt.Errorf("%w: too many root blocks", ErrSyncPeer)
 		}
 		for _, block := range receivedBlocks {
 			if block == nil {
-				return nil, errors.New("nil root block")
+				return nil, fmt.Errorf("%w: nil root block", ErrSyncPeer)
 			}
 			hash := block.Hash()
 			// A missing entry means an unrequested block or a duplicate already
 			// accepted in this or an earlier reply. Reject it before writing.
 			index, ok := hashToIndex[hash]
 			if !ok {
-				return nil, errors.New("unexpected or duplicate root block")
+				return nil, fmt.Errorf("%w: unexpected or duplicate root block", ErrSyncPeer)
 			}
 			blocks[index] = block
 			// Removing the hash keeps this block cached in the result slice while
@@ -340,7 +372,7 @@ func (t *SyncTask) downloadBlocks(ctx context.Context, headers []*types.RootBloc
 	}
 	// Return no batch on failure; Run must not import an incomplete result.
 	if len(hashToIndex) != 0 {
-		return nil, fmt.Errorf("root block download incomplete after %d attempts: %d blocks missing", rootSyncBlockAttempts, len(hashToIndex))
+		return nil, fmt.Errorf("%w: root block download incomplete after %d attempts: %d blocks missing", ErrSyncPeer, rootSyncBlockAttempts, len(hashToIndex))
 	}
 	return blocks, nil
 }
@@ -359,16 +391,16 @@ func (t *SyncTask) syncShardBlocks(ctx context.Context, block *types.RootBlock) 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		extra, err := header.QKCExtra()
-		if err != nil || extra.Version != 0 || extra.ChainID.Sign() <= 0 || header.Number == nil || header.Time > block.Time() {
-			return errors.New("invalid shard header in root block")
+		if err := header.SanityCheckQKC(); err != nil {
+			return fmt.Errorf("%w: invalid shard header in root block: %w", ErrSyncPeer, err)
 		}
+		extra, _ := header.QKCExtra() // SanityCheckQKC validated the encoded fields.
 		if !t.chainIDs[extra.ChainID.String()] {
-			return fmt.Errorf("unconfigured shard chain ID: %s", extra.ChainID)
+			return fmt.Errorf("%w: unconfigured shard chain ID: %s", ErrSyncPeer, extra.ChainID)
 		}
 		known, err := t.rootChain.HasValidatedShardBlock(header.Hash())
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: read shard validation record: %w", ErrSyncLocal, err)
 		}
 		if !known {
 			key := extra.ChainID.String()
@@ -390,17 +422,20 @@ func (t *SyncTask) syncShardBlocks(ctx context.Context, block *types.RootBlock) 
 		})
 	}
 	if err := group.Wait(); err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: sync shard dependencies: %w", ErrSyncLocal, err)
 	}
 	// Reports are not deleted, so only missing blocks need rechecking.
 	for _, shard := range missing {
 		for _, hash := range shard.hashes {
 			known, err := t.rootChain.HasValidatedShardBlock(hash)
 			if err != nil {
-				return err
+				return fmt.Errorf("%w: recheck shard validation record: %w", ErrSyncLocal, err)
 			}
 			if !known {
-				return fmt.Errorf("shard block %x still unavailable after sync", hash)
+				return fmt.Errorf("%w: shard block %x still unavailable after sync", ErrSyncLocal, hash)
 			}
 		}
 	}
@@ -415,11 +450,11 @@ func (t *SyncTask) addBlock(ctx context.Context, block *types.RootBlock) error {
 	}
 	for _, header := range block.ShardBlockHeaders() {
 		if header == nil {
-			return errors.New("missing shard header in root block")
+			return fmt.Errorf("%w: missing shard header in root block", ErrSyncPeer)
 		}
 	}
-	if len(block.TrackingData()) > 1024 || types.CalcShardHeaderHash(block.ShardBlockHeaders()) != block.ShardHeaderHash() {
-		return errors.New("invalid root body")
+	if types.CalcShardHeaderHash(block.ShardBlockHeaders()) != block.ShardHeaderHash() {
+		return fmt.Errorf("%w: invalid root body", ErrSyncPeer)
 	}
 	if err := t.syncShardBlocks(ctx, block); err != nil {
 		return err
@@ -429,5 +464,8 @@ func (t *SyncTask) addBlock(ctx context.Context, block *types.RootBlock) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return t.rootChain.InsertBlock(block)
+	if err := t.rootChain.InsertBlock(block); err != nil {
+		return fmt.Errorf("%w: insert root block %x: %w", ErrSyncLocal, block.Hash(), err)
+	}
+	return nil
 }

@@ -28,7 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
@@ -222,7 +222,7 @@ func (s *Service) acceptLoop(listener net.Listener) {
 // DialToSlave connects a slave advertised by Master through the connection manager.
 // It reuses known connections and does not retry or reconnect after failure.
 // Command failures are returned to Master, whose owner must abort cluster startup.
-func (s *Service) DialToSlave(ctx context.Context, info clusternet.SlaveInfo) error {
+func (s *Service) DialToSlave(ctx context.Context, info qkcnet.SlaveInfo) error {
 	return s.xshardManager.DialToSlave(ctx, info)
 }
 
@@ -263,12 +263,12 @@ func (s *Service) AddRootBlock(root *qkctypes.RootBlock) error {
 	return err
 }
 
-func (s *Service) GetRootChainStakes(address common.Address, hash common.Hash) (*clusternet.RootChainStakesResult, error) {
+func (s *Service) GetRootChainStakes(address common.Address, hash common.Hash) (*qkcnet.RootChainStakesResult, error) {
 	stakes, signer, err := s.backend.GetRootChainStakes(address, hash)
 	if err != nil {
 		return nil, err
 	}
-	return &clusternet.RootChainStakesResult{Stakes: stakes, Signer: signer}, nil
+	return &qkcnet.RootChainStakesResult{Stakes: stakes, Signer: signer}, nil
 }
 
 func (s *Service) GetUnconfirmedHeaders() ([]*types.Header, error) {
