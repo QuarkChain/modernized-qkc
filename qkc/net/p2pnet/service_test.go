@@ -370,6 +370,38 @@ func TestServiceRejectsInvalidHello(t *testing.T) {
 	}
 }
 
+func TestServiceClosePeer(t *testing.T) {
+	service, backend := newTestService(t)
+	active := make(chan uint64, 2)
+	backend.newTip = func(source uint64, _ *qkctypes.RootBlockHeader) error {
+		active <- source
+		return nil
+	}
+	remote, done := startServicePeer(t, service, enode.ID{31: 2})
+	replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
+	peerID := await(t, active)
+	other, _ := startServicePeer(t, service, enode.ID{31: 3})
+	replyServiceHello(t, other, readServiceHello(t, other), new(qkctypes.RootBlockHeader))
+	otherID := await(t, active)
+
+	service.ClosePeer(peerID)
+	if err := await(t, done); !errors.Is(err, io.EOF) {
+		t.Fatalf("closed peer returned %v, want EOF", err)
+	}
+	if _, err := service.peerForSend(peerID); err == nil {
+		t.Fatal("closed peer is still available")
+	}
+	if _, err := service.peerForSend(otherID); err != nil {
+		t.Fatalf("closing one peer affected another: %v", err)
+	}
+	service.ClosePeer(peerID)
+	service.ClosePeer(999)
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	service.ClosePeer(otherID)
+}
+
 func TestServiceRootRPCUsesCallerContext(t *testing.T) {
 	service, backend := newTestService(t)
 	active := make(chan uint64, 1)
@@ -752,8 +784,9 @@ func TestServiceDiscoveryOverGeth(t *testing.T) {
 			var stacks [2]*node.Node
 			var services [2]*Service
 			for index := range stacks {
+				// TCP and UDP have different available port ranges on Windows.
 				network := p2p.Config{
-					ListenAddr: "127.0.0.1:0", MaxPeers: 2,
+					ListenAddr: "127.0.0.1:0", DiscAddr: "127.0.0.1:0", MaxPeers: 2,
 					DiscoveryV4: discovery.v4, DiscoveryV5: discovery.v5,
 				}
 				if discovery.v4 {
