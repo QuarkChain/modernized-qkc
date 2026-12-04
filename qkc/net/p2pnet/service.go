@@ -132,6 +132,18 @@ func (service *Service) Close() error {
 	return nil
 }
 
+// ClosePeer disconnects one peer without waiting for its handlers to return.
+// An unknown or already closed peer is harmless; the service retains ownership
+// of handler drain and removal from the peer map.
+func (service *Service) ClosePeer(clusterPeerID uint64) {
+	service.mu.Lock()
+	peer := service.peers[clusterPeerID]
+	service.mu.Unlock()
+	if peer != nil {
+		peer.Close()
+	}
+}
+
 // -- Handshake and peer admission ---------------------------------------------
 
 func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {

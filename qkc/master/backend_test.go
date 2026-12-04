@@ -831,6 +831,7 @@ func TestBackendP2PDiscoveryOverGeth(t *testing.T) {
 		cfg.P2P.NoDiscovery, cfg.P2P.NoDial = false, false
 		cfg.P2P.DiscoveryV4, cfg.P2P.DiscoveryV5 = true, false
 		cfg.P2P.ListenAddr = "127.0.0.1:0"
+		cfg.P2P.DiscAddr = "127.0.0.1:0"
 		cfg.P2P.MaxPeers = 2
 		cfg.P2P.BootstrapNodesV5 = []*enode.Node{seed}
 	})
@@ -856,6 +857,7 @@ func TestBackendP2PDiscoveryOverGeth(t *testing.T) {
 		cfg.P2P.NoDiscovery = false
 		cfg.P2P.DiscoveryV5 = true
 		cfg.P2P.ListenAddr = "127.0.0.1:0"
+		cfg.P2P.DiscAddr = "127.0.0.1:0"
 		cfg.P2P.MaxPeers = 2
 		cfg.P2P.BootstrapNodesV5 = []*enode.Node{seed}
 	})

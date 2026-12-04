@@ -109,8 +109,13 @@ type syncTestPeer struct {
 	byHash      map[common.Hash]*types.RootBlock
 	headerCalls int
 	blockCalls  int
+	closed      []uint64
 	headers     func(context.Context, uint64, uint32, uint32) (*qkcnet.RootHeadersResult, error)
 	blocks      func(context.Context, []common.Hash) ([]*types.RootBlock, error)
+}
+
+func (p *syncTestPeer) ClosePeer(peerID uint64) {
+	p.closed = append(p.closed, peerID)
 }
 
 // BroadcastNewTip rejects announcements because task execution must not broadcast.

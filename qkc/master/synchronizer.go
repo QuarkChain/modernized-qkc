@@ -111,7 +111,7 @@ func (s *Synchronizer) AddTask(task *SyncTask) error {
 }
 
 // addTask merges pending work while mu is held. A separate notification from
-// the active peer must remain queued in case its current task fails.
+// the active peer remains queued unless its current task fails.
 func (s *Synchronizer) addTask(task *SyncTask) {
 	if tip := s.rootChain.RootTip(); tip != nil && task.targetHeader.TotalDifficulty.Cmp(&tip.TotalDifficulty) <= 0 {
 		return
@@ -184,11 +184,15 @@ func (s *Synchronizer) loop() {
 
 		s.mu.Lock()
 		canceled := taskCtx.Err() != nil
+		if err != nil && !canceled {
+			delete(s.tasks, task.peerID)
+		}
 		s.current, s.currentCancel = nil, nil
 		s.mu.Unlock()
 		cancel()
 		if err != nil && !canceled {
 			log.Warn("Root synchronization failed", "peer", task.peerID, "target", task.targetHeader.Hash(), "err", err)
+			task.p2pClient.ClosePeer(task.peerID)
 		}
 	}
 }

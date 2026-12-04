@@ -48,6 +48,11 @@ type synchronizerTestClient struct {
 	root.P2PClient
 	headers func(context.Context, uint64) (*qkcnet.RootHeadersResult, error)
 	blocks  func(context.Context) ([]*types.RootBlock, error)
+	closed  []uint64
+}
+
+func (c *synchronizerTestClient) ClosePeer(peerID uint64) {
+	c.closed = append(c.closed, peerID)
 }
 
 // SendGetRootHeaders exposes the selected peer and supports blocking/cancellation.
@@ -82,6 +87,57 @@ func newSynchronizerTestTask(t *testing.T, chain syncBackend, peerID, weight uin
 		t.Fatal(err)
 	}
 	return task
+}
+
+// Any uncanceled failure disconnects the source, including shard and import
+// errors. A successful sync keeps the connection for subsequent announcements.
+func TestSynchronizerClosesPeerOnTaskFailure(t *testing.T) {
+	for _, stage := range []string{"peer", "shard", "insert", "success"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				task, chain, peer := newSyncTest(t, 1)
+				failure := errors.New("sync failed")
+				failed := false
+				switch stage {
+				case "peer":
+					peer.headers = func(context.Context, uint64, uint32, uint32) (*qkcnet.RootHeadersResult, error) {
+						failed = true
+						return nil, failure
+					}
+				case "shard":
+					setSyncTestBody(task, peer, types.ShardBlockHeaders{syncTestShardHeader(10001, 1)})
+					task.clusterClient = newSyncTestCluster(func(context.Context, *big.Int, []common.Hash, uint64) error {
+						failed = true
+						return failure
+					})
+				case "insert":
+					chain.onInsert = func(*types.RootBlock) error {
+						failed = true
+						return failure
+					}
+				}
+				s, err := NewSynchronizer(t.Context(), chain)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(s.Close)
+				if err := s.AddTask(task); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Start(); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if stage == "success" {
+					if len(peer.closed) != 0 || len(chain.inserted) != 1 {
+						t.Fatalf("closed peers = %v, imports = %d", peer.closed, len(chain.inserted))
+					}
+				} else if !failed || !slices.Equal(peer.closed, []uint64{task.peerID}) || len(chain.inserted) != 0 {
+					t.Fatalf("failed = %v, closed peers = %v, imports = %d", failed, peer.closed, len(chain.inserted))
+				}
+			})
+		})
+	}
 }
 
 // TestSynchronizerWaitsForReadyAndStart caches notifications before initialization
@@ -265,11 +321,11 @@ func TestSynchronizerSchedulesByTDAndCoalesces(t *testing.T) {
 	})
 }
 
-// TestSynchronizerKeepsActivePeerNotifications retains a separate task received
-// while the same peer is active, so an unchanged failure does not lose that work.
-func TestSynchronizerKeepsActivePeerNotifications(t *testing.T) {
-	for _, weight := range []uint64{3, 1} {
-		t.Run(map[uint64]string{3: "same tip", 1: "lower TD"}[weight], func(t *testing.T) {
+// TestSynchronizerDropsFailedPeerNotifications discards tips queued by a peer
+// whose active task failed, including a heavier tip that could monopolize sync.
+func TestSynchronizerDropsFailedPeerNotifications(t *testing.T) {
+	for _, weight := range []uint64{3, 1, 5} {
+		t.Run(map[uint64]string{3: "same tip", 1: "lower TD", 5: "higher TD"}[weight], func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				_, chain, _ := newSyncTest(t, 1)
 				s, err := NewSynchronizer(t.Context(), chain)
@@ -304,8 +360,9 @@ func TestSynchronizerKeepsActivePeerNotifications(t *testing.T) {
 				}
 				close(release)
 				synctest.Wait()
-				if s.IsSyncing() || !slices.Equal(order, []int{1, 2}) {
-					t.Fatalf("syncing = %v, execution order = %v; notification was lost", s.IsSyncing(), order)
+				closed := first.p2pClient.(*synchronizerTestClient).closed
+				if s.IsSyncing() || !slices.Equal(order, []int{1}) || !slices.Equal(closed, []uint64{1}) {
+					t.Fatalf("syncing = %v, execution order = %v, closed peers = %v", s.IsSyncing(), order, closed)
 				}
 			})
 		})
@@ -313,7 +370,7 @@ func TestSynchronizerKeepsActivePeerNotifications(t *testing.T) {
 }
 
 // TestSynchronizerOnlySchedulesExternalTasks keeps an RPC tip update within its
-// current task. On failure, only tasks submitted through AddTask may execute.
+// current task. Failure drops that peer's notifications and lets other peers run.
 func TestSynchronizerOnlySchedulesExternalTasks(t *testing.T) {
 	for _, heavierQueued := range []bool{false, true} {
 		t.Run(map[bool]string{false: "RPC tip only", true: "heavier notification queued"}[heavierQueued], func(t *testing.T) {
@@ -372,9 +429,6 @@ func TestSynchronizerOnlySchedulesExternalTasks(t *testing.T) {
 				close(release)
 				synctest.Wait()
 				want := []int{1, 2}
-				if heavierQueued {
-					want = []int{1, 5, 2}
-				}
 				if s.IsSyncing() || calls != 1 || !slices.Equal(order, want) {
 					t.Fatalf("syncing = %v, execution order = %v, want %v", s.IsSyncing(), order, want)
 				}
@@ -524,6 +578,9 @@ func TestSynchronizerRemovePeer(t *testing.T) {
 		if task.targetHeader.Hash() != updated.Hash() {
 			t.Fatal("test did not reach the updated-tip cancellation boundary")
 		}
+		if len(task.p2pClient.(*synchronizerTestClient).closed) != 0 {
+			t.Fatal("closed peer after task removal")
+		}
 	})
 }
 
@@ -564,6 +621,9 @@ func TestSynchronizerCallerCancellation(t *testing.T) {
 				if s.IsSyncing() || s.AddTask(task) == nil {
 					t.Fatal("canceled synchronizer still accepts work or reports syncing")
 				}
+				if len(task.p2pClient.(*synchronizerTestClient).closed) != 0 {
+					t.Fatal("closed peer after caller cancellation")
+				}
 			})
 		})
 	}
@@ -573,7 +633,7 @@ func TestSynchronizerCallerCancellation(t *testing.T) {
 // callers close the worker. The completed import remains stored after shutdown.
 func TestSynchronizerCloseWaitsForImport(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		task, chain, _ := newSyncTest(t, 1)
+		task, chain, peer := newSyncTest(t, 1)
 		s, err := NewSynchronizer(t.Context(), chain)
 		if err != nil {
 			t.Fatal(err)
@@ -622,6 +682,9 @@ func TestSynchronizerCloseWaitsForImport(t *testing.T) {
 		}
 		if s.IsSyncing() || queuedRan || len(chain.inserted) != 1 {
 			t.Fatal("shutdown ran queued work or lost the completed import")
+		}
+		if len(peer.closed) != 0 {
+			t.Fatal("closed peer during shutdown")
 		}
 	})
 }
