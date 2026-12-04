@@ -29,7 +29,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/masternet"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
@@ -336,7 +336,7 @@ func (cluster *mockCluster) start(t *testing.T, ctx context.Context) {
 			t.Fatal(err)
 		}
 		addr := service.Addr().(*net.TCPAddr)
-		masterConfig.SlaveInfos = append(masterConfig.SlaveInfos, clusternet.SlaveInfo{
+		masterConfig.SlaveInfos = append(masterConfig.SlaveInfos, qkcnet.SlaveInfo{
 			ChainID: chainIDs[index],
 			Host:    addr.IP.String(),
 			Port:    uint16(addr.Port),

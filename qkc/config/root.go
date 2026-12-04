@@ -36,7 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/qkc/net/clusternet"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	"github.com/naoina/toml"
 )
@@ -61,7 +61,7 @@ type RootConfig struct {
 // ShardConfig is one shard's genesis and its private endpoint.
 type ShardConfig struct {
 	Genesis *core.Genesis
-	Slave   clusternet.SlaveInfo
+	Slave   qkcnet.SlaveInfo
 }
 
 // ShardGeneses returns the shard genesis specifications in ChainIDs order.
@@ -212,7 +212,7 @@ func loadRootShard(path string, networkID uint64, shared *params.QuarkChainConfi
 	if err := checkPrivateEndpoint(spec.Node.PrivateHost, spec.Node.PrivatePort, false); err != nil {
 		return ShardConfig{}, err
 	}
-	slave := clusternet.SlaveInfo{Host: spec.Node.PrivateHost, Port: uint16(spec.Node.PrivatePort), ChainID: g.Config.ChainID}
+	slave := qkcnet.SlaveInfo{Host: spec.Node.PrivateHost, Port: uint16(spec.Node.PrivatePort), ChainID: g.Config.ChainID}
 	return ShardConfig{Genesis: g, Slave: slave}, nil
 }
 

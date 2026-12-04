@@ -15,14 +15,41 @@
 // along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
 
 // Package qkcnet contains types shared by QKC network services and their clients.
+//
+// Interface methods should return a single result value directly, followed by
+// an error. When a method needs to return multiple result values, define a
+// result struct here and return it with an error. When a method's parameters
+// are complex, define a parameter struct here as well. These structs keep
+// business data grouped consistently without exposing wire message
+// representations.
 package qkcnet
 
-import qkctypes "github.com/ethereum/go-ethereum/qkc/types"
+import (
+	"math/big"
 
-// TODO: Move the shared internal communication types from clusternet in a separate PR.
+	"github.com/ethereum/go-ethereum/common"
+	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
+	"github.com/holiman/uint256"
+)
 
 // RootHeadersResult contains the root tip and headers returned by a query.
 type RootHeadersResult struct {
 	RootTip *qkctypes.RootBlockHeader
 	Headers []*qkctypes.RootBlockHeader
+}
+
+// SlaveInfo identifies a configured slave endpoint without wire encoding.
+type SlaveInfo struct {
+	Host    string
+	Port    uint16
+	ChainID *big.Int
+}
+
+// RootChainStakesResult groups the staking amount and signer returned for a
+// chain and block query. It is the shared business result passed between the
+// communication layer and business interfaces; it does not contain wire or
+// SSZ-specific representations.
+type RootChainStakesResult struct {
+	Stakes *uint256.Int
+	Signer common.Address
 }
