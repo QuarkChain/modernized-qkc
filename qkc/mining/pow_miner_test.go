@@ -42,8 +42,12 @@ func (*countingWorkBackend) MiningAnchor() common.Hash {
 func (b *countingWorkBackend) BuildMiningWork(context.Context, common.Address) (*Candidate, error) {
 	b.builds++
 	return &Candidate{
-		MiningWork: MiningWork{SealHash: common.Hash{b.builds}, Difficulty: big.NewInt(1)},
-		Parent:     b.MiningHead(),
+		MiningWork: MiningWork{
+			SealHash:   common.Hash{b.builds},
+			Difficulty: big.NewInt(1),
+			Time:       uint64(time.Now().Unix()),
+		},
+		Parent: b.MiningHead(),
 	}, nil
 }
 
