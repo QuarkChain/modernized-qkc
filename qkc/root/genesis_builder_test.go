@@ -30,7 +30,7 @@ import (
 )
 
 func TestDevnetRootGenesisHash(t *testing.T) {
-	cfg, err := config.LoadRoot(filepath.Join("..", "config", "devnet", "root.toml"))
+	cfg, err := config.LoadMaster(filepath.Join("..", "config", "devnet", "master.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestDevnetRootGenesisHash(t *testing.T) {
 func TestBuildRootGenesisChainIDOrder(t *testing.T) {
 	var first common.Hash
 	for i := 0; i < 2; i++ {
-		cfg, err := config.LoadRoot(filepath.Join("..", "config", "devnet", "root.toml"))
+		cfg, err := config.LoadMaster(filepath.Join("..", "config", "devnet", "master.toml"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,21 +84,21 @@ func TestBuildRootGenesisChainIDOrder(t *testing.T) {
 func TestBuildRootGenesisInvalid(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
-		edit       func(*config.RootConfig)
+		edit       func(*config.MasterConfig)
 	}{
-		{"missing genesis", "missing root genesis", func(c *config.RootConfig) { c.Genesis = nil }},
-		{"zero difficulty", "positive uint256", func(c *config.RootConfig) { c.Genesis.Difficulty = new(big.Int) }},
-		{"difficulty below minimum", "below MinimumDifficulty", func(c *config.RootConfig) { c.Genesis.Difficulty = big.NewInt(1023) }},
-		{"shard count", "shard genesis count", func(c *config.RootConfig) { c.Shards = c.Shards[:1] }},
-		{"shard order", "expected shard genesis for chain", func(c *config.RootConfig) { slices.Reverse(c.Shards) }},
-		{"late shard genesis", "shard 100002 genesis timestamp 1 is later than root genesis timestamp 0", func(c *config.RootConfig) {
-			c.Shards[1].Genesis.Timestamp = c.Genesis.Timestamp + 1
+		{"missing genesis", "missing root genesis", func(c *config.MasterConfig) { c.Genesis = nil }},
+		{"zero difficulty", "positive uint256", func(c *config.MasterConfig) { c.Genesis.Difficulty = new(big.Int) }},
+		{"difficulty below minimum", "below MinimumDifficulty", func(c *config.MasterConfig) { c.Genesis.Difficulty = big.NewInt(1023) }},
+		{"shard count", "shard genesis count", func(c *config.MasterConfig) { c.Slaves = c.Slaves[:1] }},
+		{"shard order", "expected shard genesis for chain", func(c *config.MasterConfig) { slices.Reverse(c.Slaves) }},
+		{"late shard genesis", "shard 100002 genesis timestamp 1 is later than root genesis timestamp 0", func(c *config.MasterConfig) {
+			c.Slaves[1].Genesis.Timestamp = c.Genesis.Timestamp + 1
 		}},
-		{"network rules", "network rules differ", func(c *config.RootConfig) { c.Shards[1].Genesis.Config.QuarkChain.MaxBlocksPerRootBlock++ }},
-		{"invalid shard genesis", "invalid gas limit", func(c *config.RootConfig) { c.Shards[0].Genesis.GasLimit = 10000 }},
+		{"network rules", "network rules differ", func(c *config.MasterConfig) { c.Slaves[1].Genesis.Config.QuarkChain.MaxBlocksPerRootBlock++ }},
+		{"invalid shard genesis", "invalid gas limit", func(c *config.MasterConfig) { c.Slaves[0].Genesis.GasLimit = 10000 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := config.LoadRoot(filepath.Join("..", "config", "devnet", "root.toml"))
+			cfg, err := config.LoadMaster(filepath.Join("..", "config", "devnet", "master.toml"))
 			if err != nil {
 				t.Fatal(err)
 			}

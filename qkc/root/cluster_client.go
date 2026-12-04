@@ -28,19 +28,19 @@ import (
 )
 
 // ClusterClient is implemented by the component that owns the connections to
-// chains. Master business logic holds this interface instead of those
+// slaves. Master business logic holds this interface instead of those
 // connections and does not construct wire messages.
 type ClusterClient interface {
-	// Ping sends the master's persisted root tip to every configured shard host
+	// Ping sends the master's persisted root tip to every configured slave
 	// and waits for initialization at that root block to finish. Missing connections
 	// and RPC failures return errors. Receivers may already be initialized after
 	// partial success, so the caller must abort startup instead of repeating PING.
 	Ping(ctx context.Context, checkpoint *qkctypes.RootBlock) error
 
-	// BroadcastRootBlock sends block to every ShardNode in the cluster and waits
+	// BroadcastRootBlock sends block to every slave in the cluster and waits
 	// for all acknowledgements. A send failure, a nonzero remote ErrorCode
-	// (returned as *wire.RemoteError), or a ShardNode without a connection is
-	// returned as an error, so a disconnected chain never silently misses the
+	// (returned as *wire.RemoteError), or a missing slave connection is
+	// returned as an error, so a disconnected slave never silently misses the
 	// root block. Startup first initializes the persisted tip with Ping, then
 	// replays a committing root through this method if it differs from the tip.
 	BroadcastRootBlock(ctx context.Context, block *qkctypes.RootBlock) error

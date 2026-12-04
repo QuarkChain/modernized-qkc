@@ -112,7 +112,7 @@ func TestAPIBackendQueries(t *testing.T) {
 
 // Build valid root fixtures through the existing builder, without adding a
 // master mining API or bypassing consensus validation on import.
-func nextAPITestBlock(t *testing.T, b *Backend, cfg *config.RootConfig) *qkctypes.RootBlock {
+func nextAPITestBlock(t *testing.T, b *Backend, cfg *config.MasterConfig) *qkctypes.RootBlock {
 	t.Helper()
 	builder, err := root.NewRootBlockBuilder(cfg.Genesis.Config, b.chain, b.engine, nil)
 	if err != nil {
