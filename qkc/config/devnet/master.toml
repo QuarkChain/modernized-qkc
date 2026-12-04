@@ -1,6 +1,6 @@
 # Local master node. Runtime paths resolve from the working directory.
 [Node]
-DataDir = "./qkc-data/devnet/master"
+DataDir = "./qkc-data/devnet/root"
 PrivateHost = "127.0.0.1"
 PrivatePort = 18491
 IPCPath = "qkc-master.ipc"
