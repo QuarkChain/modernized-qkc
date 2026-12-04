@@ -11,8 +11,8 @@ HTTPPort = 18391
 [Node.P2P]
 ListenAddr = ":30303"
 MaxPeers = 25
-# To enable discv5, set NoDiscovery to false and add seed ENRs below.
-# UDP discovery uses ListenAddr unless DiscAddr is set separately.
+# Local devnet defaults: discovery disabled, no bootnodes bundled.
+# See qkc/config/README.md, "External P2P networking", to prepare network defaults.
 NoDiscovery = true
 BootstrapNodesV5 = []
 

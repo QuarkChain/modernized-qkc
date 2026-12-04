@@ -266,38 +266,54 @@ root consensus engine and call `root.New`, which validates and restores the
 persisted head. Initialization is local and can run before a cluster connection
 exists.
 
-## Root P2P networking
+## External P2P Networking
 
-Root nodes use discv5. `NoDiscovery` controls discovery; `DiscoveryV4` and
-`DiscoveryV5` are ignored. The devnet disables discovery by default. To start the
-first root node as a seed, enable discovery with an empty seed list:
+QuarkChain uses geth's devp2p transport with discv5 for peer discovery. P2P settings are configured under `[Node.P2P]` in the master TOML.
+
+Set `NoDiscovery` to `false` to enable discovery or `true` to disable it.
+Do not configure `DiscoveryV4` or `DiscoveryV5`; their values are ignored.
+All nodes in the same network must share `Root.NetworkID` and the root genesis hash (R0).
+
+### 1. Start a bootnode
+
+Use a QKC node as the initial discovery contact for a new network:
 
 ```toml
 [Node.P2P]
-ListenAddr = ":30303"
-MaxPeers = 25
 NoDiscovery = false
 BootstrapNodesV5 = []
+NAT = "extip:<bootnode-ip>"
 ```
 
-`ListenAddr` binds TCP and, unless `DiscAddr` is set, discovery UDP. For peers on
-other machines, the seed must also advertise an IP they can reach. If automatic
-IP detection is unavailable, set `NAT = "extip:<seed-ip>"` under `[Node.P2P]`
-and replace `<seed-ip>` with the reachable IP. This sets the advertised IP.
-Allow inbound TCP and UDP on the advertised ports and configure port forwarding
-if needed.
+Configure `NAT` if necessary to advertise an address reachable by other nodes. Keep the bootnode's identity key and advertised endpoint stable.
 
-Inspect the running seed over local IPC:
+Ensure the bootnode's P2P TCP and UDP ports are reachable from other nodes. Configure port forwarding and firewall rules if necessary.
+
+If the bootnode's identity key or advertised endpoint changes, retrieve its updated ENR and update the bootstrap node lists accordingly.
+
+### 2. Retrieve the bootnode ENR
+
+Once the master is running, retrieve its ENR through IPC:
 
 ```sh
-build/bin/geth attach --exec 'admin.nodeInfo' \
+build/bin/geth attach --exec 'admin.nodeInfo.enr' \
   ./qkc-data/devnet/master/qkc-master.ipc
 ```
 
-Check that `ip`, `ports.listener` (TCP), and `ports.discovery` (UDP) are reachable
-from the joining nodes. A loopback IP works only on the same machine. Enable
-discovery on each joining node and set `BootstrapNodesV5 = ["enr:<seed-record>"]`,
-replacing `enr:<seed-record>` with the complete `enr` value from the output.
-Peers must share `Root.NetworkID` and R0.
-`StaticNodes` also supports direct connections with discovery disabled.
-Root queries, synchronization and shard forwarding are not wired up yet.
+Adjust the IPC path to match the master configuration.
+
+Use the returned `enr:...` record, which contains the QKC network ID and root genesis hash required for peer discovery.
+
+### 3. Configure network bootnodes
+
+Add the bootnode ENR to the master TOML of other nodes:
+
+```toml
+[Node.P2P]
+NoDiscovery = false
+BootstrapNodesV5 = ["enr:<bootnode-record>"]
+```
+
+Multiple bootnodes can be configured for redundancy.
+
+To provide default bootnodes for a network release, include their ENRs in the distributed master TOML. Node operators can override the defaults through their local configuration.

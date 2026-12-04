@@ -33,10 +33,13 @@ import (
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
+	"github.com/ethereum/go-ethereum/p2p/enode"
+	"github.com/ethereum/go-ethereum/p2p/enr"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
+	"github.com/ethereum/go-ethereum/qkc/net/p2pnet"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/root"
@@ -794,5 +797,129 @@ func TestBackendWaitReadyRetainsFailure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type observingPeerBackend struct {
+	*Backend
+	ctx  context.Context
+	tips chan *qkctypes.RootBlockHeader
+}
+
+func (backend *observingPeerBackend) NewTip(peerID uint64, tip *qkctypes.RootBlockHeader) error {
+	select {
+	case backend.tips <- tip:
+		return nil
+	case <-backend.ctx.Done():
+		return backend.ctx.Err()
+	}
+}
+
+func TestBackendP2PDiscoveryOverGeth(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	bootstrap := newTestNode(t, "pebble", func(cfg *node.Config) {
+		cfg.P2P.NoDiscovery = false
+		cfg.P2P.DiscoveryV5 = true
+		cfg.P2P.DiscAddr = "127.0.0.1:0"
+	})
+	if err := bootstrap.Start(); err != nil {
+		t.Fatal(err)
+	}
+	seed := bootstrap.Server().Self()
+	stack := newTestNode(t, "pebble", func(cfg *node.Config) {
+		cfg.P2P.NoDiscovery, cfg.P2P.NoDial = false, false
+		cfg.P2P.DiscoveryV4, cfg.P2P.DiscoveryV5 = true, false
+		cfg.P2P.ListenAddr = "127.0.0.1:0"
+		cfg.P2P.MaxPeers = 2
+		cfg.P2P.BootstrapNodesV5 = []*enode.Node{seed}
+	})
+	cfg, _ := newTestConfig(t, new(testShard))
+	cfg.NetworkID = 42
+	backend := newTestBackend(t, stack, cfg)
+	if err := stack.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if stack.Server().DiscoveryV4() != nil || stack.Server().DiscoveryV5() == nil {
+		t.Fatal("master must use discv5 regardless of the configured discovery versions")
+	}
+	waitBackendReady(t, backend)
+	var advertised struct {
+		NetworkID   uint64
+		GenesisHash common.Hash
+	}
+	if err := stack.Server().Self().Load(enr.WithEntry("qkc", &advertised)); err != nil || advertised.NetworkID != cfg.NetworkID || advertised.GenesisHash != backend.RootTip().Hash() {
+		t.Fatalf("unexpected QKC ENR entry: %+v, error %v", advertised, err)
+	}
+
+	remote := newTestNode(t, "pebble", func(cfg *node.Config) {
+		cfg.P2P.NoDiscovery = false
+		cfg.P2P.DiscoveryV5 = true
+		cfg.P2P.ListenAddr = "127.0.0.1:0"
+		cfg.P2P.MaxPeers = 2
+		cfg.P2P.BootstrapNodesV5 = []*enode.Node{seed}
+	})
+	observer := &observingPeerBackend{Backend: backend, ctx: ctx, tips: make(chan *qkctypes.RootBlockHeader, 16)}
+	p2pService, err := p2pnet.NewService(p2pnet.ServiceConfig{NetworkID: cfg.NetworkID, GenesisHash: advertised.GenesisHash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p2pService.Close() })
+	if err := p2pService.BindBackend(observer); err != nil {
+		t.Fatal(err)
+	}
+	protocols := p2pService.Protocols()
+	protocols[0].Attributes = []enr.Entry{enr.WithEntry("qkc", advertised)}
+	remote.RegisterProtocols(protocols)
+	if err := remote.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case tip := <-observer.tips:
+		if tip.Hash() != backend.RootTip().Hash() {
+			t.Fatal("discovered master advertised the wrong root tip")
+		}
+	case <-ctx.Done():
+		t.Fatalf("master did not connect through discv5: %v", ctx.Err())
+	}
+
+	tip := qkctypes.CopyRootBlockHeader(backend.RootTip())
+	tip.Number++
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+broadcast:
+	for {
+		if err := backend.p2pService.BroadcastNewTip(tip); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case received := <-observer.tips:
+			if received.Hash() != tip.Hash() {
+				t.Fatal("peer received the wrong broadcast tip")
+			}
+			break broadcast
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatalf("master did not broadcast to the discovered peer: %v", ctx.Err())
+		}
+	}
+	if err := p2pService.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for stack.Server().PeerCount() != 0 {
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("master did not remove the disconnected peer")
+		}
+	}
+	if !backend.Ready() || !backend.cluster.IsActive() {
+		t.Fatal("peer disconnection stopped the cluster")
+	}
+	if err := stack.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.p2pService.BroadcastNewTip(tip); err == nil {
+		t.Fatal("master left the peer service open after stopping")
 	}
 }

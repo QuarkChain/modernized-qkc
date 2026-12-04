@@ -21,8 +21,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"sync"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/poswroot"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
@@ -34,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/masternet"
 	"github.com/ethereum/go-ethereum/qkc/net/p2pnet"
 	"github.com/ethereum/go-ethereum/qkc/root"
+	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
@@ -47,7 +50,7 @@ type Backend struct {
 	cancel       context.CancelFunc
 	cluster      *masternet.Service
 	p2pService   *p2pnet.Service
-	p2pDiscovery *p2pDiscovery
+	p2pDiscovery *p2pnet.Discovery
 	chain        *root.RootChain
 	engine       poswroot.RootEngine
 	db           ethdb.Database
@@ -137,7 +140,7 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	if err != nil {
 		return nil, err
 	}
-	b.p2pDiscovery = newP2PDiscovery(cfg.NetworkID, genesisHash)
+	b.p2pDiscovery = p2pnet.NewDiscovery(cfg.NetworkID, genesisHash)
 	b.p2pService, err = p2pnet.NewService(p2pnet.ServiceConfig{
 		NetworkID: cfg.NetworkID, GenesisHash: genesisHash, Logger: b.logger,
 	})
@@ -175,7 +178,7 @@ func (b *Backend) Start() error {
 		close(b.initDone)
 		return errors.Join(err, b.Stop())
 	}
-	b.p2pDiscovery.setupDiscovery(b.stack.Server())
+	b.p2pDiscovery.SetupDiscovery(b.stack.Server())
 	b.initTasks.Add(1)
 	go b.initialize()
 	return nil
@@ -265,6 +268,32 @@ func (b *Backend) APIs() []rpc.API {
 // Registration alone does not open sockets or start peer handshakes.
 func (b *Backend) Protocols() []p2p.Protocol {
 	protocols := b.p2pService.Protocols()
-	b.p2pDiscovery.configureProtocols(protocols)
+	b.p2pDiscovery.ConfigureProtocols(protocols)
 	return protocols
+}
+
+// RootTip supplies the current local head for p2pService's HELLO message after
+// its Ready check. Unlike the identity in ENR, this head changes as blocks arrive.
+func (backend *Backend) RootTip() *qkctypes.RootBlockHeader { return backend.chain.RootTip() }
+
+// NewTip receives both the remote HELLO head and subsequent tip announcements.
+// It is currently a no-op so peers can connect before synchronization is wired up.
+// Returning an error here would disconnect the announcing peer.
+func (backend *Backend) NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error {
+	// TODO: Submit the announced root tip and source peer to the synchronizer.
+	return nil
+}
+
+// GetRootHeaders is the callback for inbound root-header queries. Serving headers
+// is not wired up yet. This error is propagated to the peer handler, which closes
+// that peer connection rather than returning a successful empty response.
+func (backend *Backend) GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
+	return nil, root.ErrNotImplemented
+}
+
+// GetRootBlocks is the callback for inbound root-block queries. Like header
+// serving, it is a placeholder: the error closes only the requesting peer's
+// connection, not the master node or its internal cluster connections.
+func (backend *Backend) GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
+	return nil, root.ErrNotImplemented
 }
