@@ -513,6 +513,11 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 	if version == "" {
 		t.Fatal("master returned an empty client version")
 	}
+	var rootHeader struct{ Hash common.Hash }
+	call(endpoints[0], "root_getHeaderByNumber", &rootHeader, "0x0")
+	if rootHeader.Hash == (common.Hash{}) {
+		t.Fatal("master returned an empty root genesis header")
+	}
 	var shardHashes []common.Hash
 	for i, endpoint := range endpoints[1:] {
 		var network string
