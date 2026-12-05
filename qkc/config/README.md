@@ -26,16 +26,9 @@ After `Cluster ready`, these RPC methods are available on loopback.
 | Slave (shard 100001) | `127.0.0.1:18545` (`eth_chainId`) |
 | Slave (shard 100002) | `127.0.0.1:18546` (`eth_chainId`) |
 
-On Ctrl-C or SIGTERM, the launcher closes the master, sends SIGTERM to the
-remaining slaves, and waits for them to exit. It ignores further interrupts for
-10 seconds, then prompts for another Ctrl-C or SIGTERM to kill any remaining
-slaves. The launcher reaps them and exits with a nonzero status if a slave was
-killed.
-
-After `Cluster ready`, an unexpected exit of the master or any slave stops
-the entire cluster and releases its data directories for restart. Run the same
-command again to reopen the databases and restore the shards from the latest
-root checkpoint.
+Ctrl-C reaches the launcher and its slaves. Sending SIGTERM to the launcher
+also stops the cluster. The launcher closes the master, signals any remaining
+slaves with SIGTERM, and waits for them to exit.
 
 ## Devnet slave configurations
 

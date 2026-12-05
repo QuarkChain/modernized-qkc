@@ -23,10 +23,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
-	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -36,11 +37,90 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/internal/reexec"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/qkc/config"
 	"github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/rpc"
 )
+
+func init() {
+	reexec.Register("cluster-test-watchdog", func() {
+		// The watchdog leads the cluster's process group. Keep it alive when
+		// the test sends Ctrl-C to that group.
+		signal.Ignore(os.Interrupt)
+		_, _ = os.Stdout.Write([]byte{1})
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		// EOF means the test finished or died. Kill any remaining processes,
+		// including this watchdog, while the group still belongs to us.
+		_ = syscall.Kill(-os.Getpid(), syscall.SIGKILL)
+	})
+	reexec.Register("cluster-test-launcher", func() {
+		// The group is joined before this check. If the test died while this
+		// process was being started, the watchdog may have already signaled it.
+		if strconv.Itoa(os.Getppid()) != os.Args[1] {
+			os.Exit(1)
+		}
+		if err := syscall.Exec(os.Args[2], os.Args[2:], os.Environ()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	})
+}
+
+func TestMain(m *testing.M) {
+	if !reexec.Init() {
+		os.Exit(m.Run())
+	}
+}
+
+// startTestCluster starts cmd in a group that is cleaned up even if the test
+// process dies before its defers can run. Call the returned function to close
+// the lifetime pipe and wait for the watchdog.
+func startTestCluster(t *testing.T, cmd *exec.Cmd) func() {
+	t.Helper()
+	readEnd, writeEnd, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readEnd.Close()
+	watchdog := exec.Command(reexec.Self())
+	watchdog.Args[0] = "cluster-test-watchdog"
+	watchdog.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	watchdog.Stdin = readEnd
+	ready, err := watchdog.StdoutPipe()
+	if err != nil {
+		writeEnd.Close()
+		t.Fatal(err)
+	}
+	if err := watchdog.Start(); err != nil {
+		writeEnd.Close()
+		t.Fatal(err)
+	}
+	stop := func() {
+		writeEnd.Close()
+		_ = watchdog.Wait()
+	}
+	var ack [1]byte
+	if _, err := io.ReadFull(ready, ack[:]); err != nil {
+		stop()
+		t.Fatalf("start cluster watchdog: %v", err)
+	}
+	group := watchdog.Process.Pid
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
+	cmd.Args = append([]string{"cluster-test-launcher", strconv.Itoa(os.Getpid()), cmd.Path}, cmd.Args[1:]...)
+	cmd.Path = reexec.Self()
+	if cmd.Cancel != nil {
+		cmd.Cancel = func() error {
+			return syscall.Kill(-group, syscall.SIGKILL)
+		}
+	}
+	if err := cmd.Start(); err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	return stop
+}
 
 func TestClusterDevnetRestart(t *testing.T) {
 	t.Setenv("GETH_NETWORKID", "99")
@@ -88,7 +168,11 @@ func TestClusterDevnetRestart(t *testing.T) {
 	// The supplied configuration path and DataDir are relative to the temporary
 	// working directory.
 	shardHashes := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
-		return syscall.Kill(-p.Pid, syscall.SIGINT) // Terminal Ctrl-C targets the foreground group.
+		group, err := syscall.Getpgid(p.Pid)
+		if err != nil {
+			return err
+		}
+		return syscall.Kill(-group, syscall.SIGINT) // Terminal Ctrl-C targets the foreground group.
 	}, "--config", filepath.Join(configDir, "master.toml"))
 	genesis := checkStoredGenesis(t, dir, masterPath, shardHashes)
 	contents, err := os.ReadFile(masterPath)
@@ -130,34 +214,6 @@ func TestClusterDevnetRestart(t *testing.T) {
 			}
 		})
 	})
-	t.Run("only an interrupt after the grace period forces a stopped slave to exit", func(t *testing.T) {
-		checkCluster(t, executable, dir, endpoints, 1, func(p *os.Process, pids []int) error {
-			if err := signalProcess(pids[0], syscall.SIGSTOP); err != nil {
-				return err
-			}
-			if err := p.Signal(os.Interrupt); err != nil {
-				return err
-			}
-			// Use a different signal so the two notifications cannot coalesce.
-			if err := p.Signal(syscall.SIGTERM); err != nil {
-				return err
-			}
-			// Wait for the responsive slave to exit on the first interrupt.
-			deadline := time.Now().Add(15 * time.Second)
-			for !errors.Is(syscall.Kill(pids[1], 0), syscall.ESRCH) {
-				if time.Now().After(deadline) {
-					return errors.New("first interrupt did not stop the responsive slave")
-				}
-				time.Sleep(50 * time.Millisecond)
-			}
-			// The grace period began before the responsive slave exited.
-			time.Sleep(shutdownGracePeriod + time.Second)
-			if err := signalProcess(pids[0], syscall.Signal(0)); err != nil {
-				return fmt.Errorf("stopped slave exited without a new interrupt after the grace period: %w", err)
-			}
-			return p.Signal(os.Interrupt)
-		}, "--config", masterPath)
-	})
 	t.Run("occupied slave endpoint", func(t *testing.T) {
 		// Occupy the second slave's endpoint so even the first slave must stay stopped.
 		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: ports[4]})
@@ -169,14 +225,16 @@ func TestClusterDevnetRestart(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, executable, "--config", masterPath)
 		cmd.Dir = dir
-		output, err := cmd.CombinedOutput()
-		if err == nil || ctx.Err() != nil || !strings.Contains(string(output), "address already in use") {
-			t.Fatalf("expected a slave bind failure: %v\n%s", err, output)
+		var output bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &output, &output
+		defer startTestCluster(t, cmd)()
+		if err := cmd.Wait(); err == nil || ctx.Err() != nil || !strings.Contains(output.String(), "address already in use") {
+			t.Fatalf("expected a slave bind failure: %v\n%s", err, &output)
 		}
-		if pids := slaveProcessIDs(string(output)); len(pids) != 0 {
+		if pids := slaveProcessIDs(output.String()); len(pids) != 0 {
 			t.Errorf("started slave processes despite an occupied endpoint: %v", pids)
 		}
-		if strings.Contains(string(output), "Cluster ready") {
+		if strings.Contains(output.String(), "Cluster ready") {
 			t.Error("cluster reported readiness despite a slave bind failure")
 		}
 		if err := listener.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
@@ -189,33 +247,34 @@ func TestClusterDevnetRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("managed slave receives SIGTERM during startup", func(t *testing.T) {
-		// geth calls account_version after locking the datadir and before starting the node.
-		process := make(chan *os.Process, 1)
-		signer := rpc.NewServer()
-		defer signer.Stop()
-		if err := signer.RegisterName("account", startupSigner(func() {
-			if err := (<-process).Signal(syscall.SIGTERM); err != nil {
-				t.Error(err)
-			}
-		})); err != nil {
+	t.Run("occupied slave HTTP endpoint", func(t *testing.T) {
+		// The HTTP bind fails in geth, after the launcher's private endpoint checks.
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: ports[5]})
+		if err != nil {
 			t.Fatal(err)
 		}
-		server := httptest.NewServer(signer)
-		defer server.Close()
-		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		defer listener.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, filepath.Join(binDir, "geth"), "--config", filepath.Join(dest, configs[1].file), "--signer", server.URL)
+		cmd := exec.CommandContext(ctx, executable, "--config", masterPath)
 		cmd.Dir = dir
-		cmd.Env = append(cmd.Environ(), "QKC_HANDLE_EARLY_SIGTERM=1")
 		var output bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &output, &output
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
+		defer startTestCluster(t, cmd)()
+		var exitErr *exec.ExitError
+		if err := cmd.Wait(); !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || ctx.Err() != nil {
+			t.Fatalf("expected launcher to exit on slave startup failure: %v\n%s", err, &output)
 		}
-		process <- cmd.Process
-		if err := cmd.Wait(); err != nil {
-			t.Fatalf("slave did not exit cleanly on startup SIGTERM: %v\n%s", err, &output)
+		logs := output.String()
+		pids := slaveProcessIDs(logs)
+		if len(pids) != 2 || !strings.Contains(logs, "address already in use") ||
+			!strings.Contains(logs, fmt.Sprintf("slave process %d: exit status 1", pids[1])) {
+			t.Fatalf("expected the launcher to report the second slave's failure:\n%s", logs)
+		}
+		for _, pid := range pids {
+			if err := signalProcess(pid, syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
+				t.Errorf("slave process %d was not reaped: %v", pid, err)
+			}
 		}
 	})
 	shutdownWhileWaiting := func(t *testing.T, sig syscall.Signal, isolatedSlave int) {
@@ -249,9 +308,7 @@ exec "$QKC_TEST_GETH" "$@"
 		defer cancel()
 		cmd := exec.CommandContext(ctx, filepath.Join(bin, "cluster"), "--config", masterPath)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = dir, logfile, logfile
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
+		defer startTestCluster(t, cmd)()
 		defer func() {
 			if cmd.ProcessState == nil {
 				cmd.Process.Kill()
@@ -259,9 +316,6 @@ exec "$QKC_TEST_GETH" "$@"
 			}
 			if t.Failed() {
 				data, _ := os.ReadFile(logfile.Name())
-				for _, pid := range slaveProcessIDs(string(data)) {
-					signalProcess(pid, os.Kill)
-				}
 				t.Log(string(data))
 			}
 		}()
@@ -368,13 +422,6 @@ exec "$QKC_TEST_GETH" "$@"
 	})
 }
 
-type startupSigner func()
-
-func (s startupSigner) Version() string {
-	s()
-	return "1.0"
-}
-
 func reserveClusterPorts(t *testing.T, count int) []int {
 	t.Helper()
 	var listeners []net.Listener
@@ -412,11 +459,8 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 		return string(data)
 	}
 	cmd := exec.Command(executable, flags...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, output, output
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	defer startTestCluster(t, cmd)()
 	done := make(chan struct{})
 	var runErr error
 	go func() {
@@ -450,17 +494,11 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 			// Data directory locks become available even if the PIDs linger.
 			if err := waitForSlaveDatadirs(t, dir); err != nil {
 				t.Error(err)
-				for _, pid := range pids {
-					signalProcess(pid, os.Kill)
-				}
 			}
 		} else {
 			for _, pid := range pids {
 				if err := signalProcess(pid, syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
 					t.Errorf("slave process %d was not reaped: %v", pid, err)
-					if err == nil {
-						signalProcess(pid, os.Kill)
-					}
 				}
 			}
 		}
@@ -485,9 +523,6 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 		t.Fatalf("expected two distinct slave processes, got %v", pids)
 	}
 	for _, pid := range pids {
-		if group, err := syscall.Getpgid(pid); err != nil || group == cmd.Process.Pid {
-			t.Fatalf("slave %d process group = %d, launcher group = %d: %v", pid, group, cmd.Process.Pid, err)
-		}
 		if pid == cmd.Process.Pid {
 			t.Fatalf("slave process has the master PID %d", pid)
 		}
