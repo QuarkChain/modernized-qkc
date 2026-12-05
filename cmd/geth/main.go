@@ -18,13 +18,10 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"os/signal"
 	"slices"
 	"sort"
-	"syscall"
 
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/cmd/utils"
@@ -317,24 +314,12 @@ func geth(ctx *cli.Context) error {
 	if args := ctx.Args().Slice(); len(args) > 0 {
 		return fmt.Errorf("invalid command: %q", args[0])
 	}
-	var shutdown context.Context
-	if os.Getenv("QKC_HANDLE_EARLY_SIGTERM") == "1" {
-		// Remember SIGTERM even while the datadir is opening.
-		var stop context.CancelFunc
-		shutdown, stop = signal.NotifyContext(ctx.Context, syscall.SIGTERM)
-		defer stop()
-	}
 
 	prepare(ctx)
 	stack := makeFullNode(ctx)
 	defer stack.Close()
 
 	startNode(ctx, stack, false)
-	if shutdown != nil {
-		// Started services must flush their databases through the normal Close path.
-		stopClose := context.AfterFunc(shutdown, func() { stack.Close() })
-		defer stopClose()
-	}
 	stack.Wait()
 	return nil
 }

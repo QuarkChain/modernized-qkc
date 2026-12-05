@@ -30,8 +30,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
-	"time"
 
 	"github.com/ethereum/go-ethereum/internal/flags"
 	"github.com/ethereum/go-ethereum/log"
@@ -39,7 +39,6 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/config"
 	"github.com/ethereum/go-ethereum/qkc/master"
 	"github.com/urfave/cli/v2"
-	"golang.org/x/sync/errgroup"
 )
 
 func main() {
@@ -65,82 +64,46 @@ func newApp() *cli.App {
 		if err != nil {
 			return fmt.Errorf("load cluster config: %w", err)
 		}
-		return runCluster(ctx.Context, cfg)
+		signalCtx, stop := signal.NotifyContext(ctx.Context, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runCluster(signalCtx, cfg)
 	}
 	return app
 }
 
-const shutdownGracePeriod = 10 * time.Second
-
 func runCluster(parent context.Context, cfg *config.MasterConfig) error {
-	masterCtx, stopMaster := context.WithCancel(parent)
-	defer stopMaster()
-	// Keep slave processes alive while the master closes its slave connections.
-	killCtx, killSlaves := context.WithCancel(context.Background())
-	defer killSlaves()
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(signals)
-
-	done := make(chan error, 1)
-	go func() { done <- runNodes(masterCtx, killCtx, cfg) }()
-	select {
-	case err := <-done:
-		return err
-	case <-signals:
+	ctx, cancel := context.WithCancelCause(parent)
+	processes, err := startSlaves(ctx, cfg.Slaves)
+	var children sync.WaitGroup
+	for _, child := range processes {
+		children.Go(func() {
+			if err := child.Wait(); err != nil {
+				cancel(fmt.Errorf("slave process %d: %w", child.Process.Pid, err))
+				return
+			}
+			cancel(fmt.Errorf("slave process %d stopped unexpectedly", child.Process.Pid))
+		})
 	}
-	grace := time.NewTimer(shutdownGracePeriod)
-	defer grace.Stop()
-	// Stop the master first; runNodes then asks the slaves to exit.
-	stopMaster()
-	log.Info("Shutting down cluster", "grace", shutdownGracePeriod)
-	select {
-	case err := <-done:
-		return err
-	case <-grace.C:
-	}
-	// Discard the signal, if any, buffered during the grace period.
-	select {
-	case <-signals:
-	default:
-	}
-	log.Warn("Shutdown grace period expired; interrupt again to force remaining slaves to exit")
-	select {
-	case err := <-done:
-		return err
-	case <-signals:
-		// Force the remaining slave processes to exit, then wait for cleanup.
-		killSlaves()
-		return <-done
-	}
-}
-
-func runNodes(parent, killCtx context.Context, cfg *config.MasterConfig) error {
-	lifetime, stop := context.WithCancel(parent)
-	children, ctx := errgroup.WithContext(lifetime)
-	processes, err := startSlaves(ctx, killCtx, cfg.Slaves, children)
 	if err == nil && ctx.Err() == nil {
 		err = runMaster(ctx, cfg)
 	}
-	// The master has finished closing its slave connections.
-	// Mark shutdown before signaling slaves so their exits are not treated as unexpected.
-	stop()
-	// Connected slaves may already be shutting down after losing the master.
-	// Signal all started slaves, including those that never connected.
-	for _, p := range processes {
-		if sigErr := p.Signal(syscall.SIGTERM); sigErr != nil && !errors.Is(sigErr, os.ErrProcessDone) {
-			err = errors.Join(err, fmt.Errorf("stop slave process %d: %w", p.Pid, sigErr))
+	// Record shutdown before signaling any slaves that are still running.
+	cancel(nil)
+	for _, child := range processes {
+		if sigErr := child.Process.Signal(syscall.SIGTERM); sigErr != nil && !errors.Is(sigErr, os.ErrProcessDone) {
+			err = errors.Join(err, fmt.Errorf("stop slave process %d: %w", child.Process.Pid, sigErr))
 		}
 	}
-	childErr := children.Wait()
-	if err != nil {
-		return err
+	children.Wait()
+	// A terminal interrupt can stop a slave before the launcher observes the signal.
+	if cause := context.Cause(ctx); parent.Err() == nil && cause != context.Canceled {
+		err = errors.Join(err, cause)
 	}
-	return childErr
+	return err
 }
 
 // startSlaves returns every process it started, even if a later slave fails to start.
-func startSlaves(ctx, killCtx context.Context, slaves []config.SlaveConfig, children *errgroup.Group) ([]*os.Process, error) {
+func startSlaves(ctx context.Context, slaves []config.SlaveConfig) ([]*exec.Cmd, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("locate cluster executable: %w", err)
@@ -158,36 +121,19 @@ func startSlaves(ctx, killCtx context.Context, slaves []config.SlaveConfig, chil
 		key, _, _ := strings.Cut(entry, "=")
 		return strings.HasPrefix(strings.ToUpper(key), "GETH_")
 	})
-	env = append(env, "QKC_HANDLE_EARLY_SIGTERM=1")
-	var processes []*os.Process
+	var processes []*exec.Cmd
 	for _, slave := range slaves {
 		if ctx.Err() != nil {
 			break
 		}
 		id := slave.Info.ChainID.String()
-		child := exec.CommandContext(killCtx, geth, "--config", slave.Path)
-		// Keep terminal interrupts in the launcher so it can stop the master first.
-		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		child := exec.Command(geth, "--config", slave.Path)
 		child.Env, child.Stdout, child.Stderr = env, os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
 			return processes, fmt.Errorf("start slave %s: %w", id, err)
 		}
-		processes = append(processes, child.Process)
+		processes = append(processes, child)
 		log.Info("Started slave process", "chain", id, "pid", child.Process.Pid)
-		children.Go(func() error {
-			if err := child.Wait(); err != nil {
-				// During startup SIGTERM can arrive before geth installs its handler.
-				var exitErr *exec.ExitError
-				if ctx.Err() != nil && errors.As(err, &exitErr) && exitErr.Sys().(syscall.WaitStatus).Signal() == syscall.SIGTERM {
-					return nil
-				}
-				return fmt.Errorf("slave %s: %w", id, err)
-			}
-			if ctx.Err() == nil {
-				return fmt.Errorf("slave %s stopped unexpectedly", id)
-			}
-			return nil
-		})
 	}
 	return processes, nil
 }
@@ -241,8 +187,10 @@ func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
 	}()
 	select {
 	case <-ctx.Done():
-		return nil
 	case <-stopped:
+	}
+	if ctx.Err() == nil {
 		return errors.New("master node stopped unexpectedly")
 	}
+	return nil
 }
