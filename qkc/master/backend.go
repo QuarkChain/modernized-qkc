@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -161,6 +162,15 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	if err := b.p2pService.BindBackend(b); err != nil {
 		return nil, err
 	}
+	b.logger.Info("")
+	b.logger.Info(strings.Repeat("-", 153))
+	b.logger.Info("QuarkChain root configuration (initialization in progress)")
+	b.logger.Info(fmt.Sprintf("Network ID: %d", cfg.NetworkID))
+	b.logger.Info(fmt.Sprintf("Consensus:  QuarkChain (%s)", rules.ConsensusType))
+	b.logger.Info(fmt.Sprintf("Genesis:    %s", genesisHash))
+	b.logger.Info(fmt.Sprintf("Shard IDs:  %v", rules.ChainIDs))
+	b.logger.Info(strings.Repeat("-", 153))
+	b.logger.Info("")
 	b.APIBackend = &APIBackend{backend: b}
 	stack.RegisterAPIs(b.APIs())
 	stack.RegisterProtocols(b.Protocols())
