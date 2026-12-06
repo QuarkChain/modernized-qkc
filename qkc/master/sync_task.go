@@ -23,9 +23,9 @@ import (
 	"maps"
 	"math/big"
 	"slices"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/qkc"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	"github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
@@ -33,10 +33,7 @@ import (
 )
 
 const (
-	rootSyncHeaderLimit   = 500              // ROOT_BLOCK_HEADER_LIST_LIMIT in pyquarkchain.
-	rootSyncBlockBatch    = 100              // ROOT_BLOCK_BATCH_SIZE in pyquarkchain.
-	rootSyncTimeout       = 30 * time.Second // SYNC_TIMEOUT in pyquarkchain.
-	rootSyncBlockAttempts = 3                // Maximum requests per batch, including the initial request.
+	rootSyncBlockAttempts = 3 // Maximum requests per batch, including the initial request.
 )
 
 // Run failures are classified for scheduling without discarding their causes.
@@ -142,7 +139,7 @@ func (t *SyncTask) Run(ctx context.Context) error {
 		return err
 	}
 	for ancestor.Number < t.targetHeader.Number {
-		limit := min(uint32(rootSyncHeaderLimit), t.targetHeader.Number-ancestor.Number)
+		limit := min(uint32(qkc.RootBlockHeaderListLimit), t.targetHeader.Number-ancestor.Number)
 		// skip=0 requests consecutive headers: their hashes identify the next
 		// blocks to download, and their parent links must extend this ancestor.
 		headers, err := t.downloadHeaders(ctx, uint64(ancestor.Number)+1, 0, limit)
@@ -154,8 +151,8 @@ func (t *SyncTask) Run(ctx context.Context) error {
 		if err := t.validateHeaders(ancestor, headers); err != nil {
 			return err
 		}
-		for start := 0; start < len(headers); start += rootSyncBlockBatch {
-			blocks, err := t.downloadBlocks(ctx, headers[start:min(start+rootSyncBlockBatch, len(headers))])
+		for start := 0; start < len(headers); start += qkc.RootBlockBatchSize {
+			blocks, err := t.downloadBlocks(ctx, headers[start:min(start+qkc.RootBlockBatchSize, len(headers))])
 			if err != nil {
 				return err
 			}
@@ -198,7 +195,7 @@ func (t *SyncTask) findAncestor(ctx context.Context, tip *types.RootBlockHeader)
 	for start <= end {
 		// Sample at most 500 heights, then narrow the interval around the last
 		// locally stored sample. uint64 arithmetic avoids height-zero underflow.
-		span := (end-start)/rootSyncHeaderLimit + 1
+		span := (end-start)/qkc.RootBlockHeaderListLimit + 1
 		limit := uint32((end-start)/span + 1)
 		// skip counts omitted heights, so skip=span-1 gives samples separated by
 		// span blocks. This searches a wide fork window without downloading all
@@ -243,7 +240,7 @@ func (t *SyncTask) findAncestor(ctx context.Context, tip *types.RootBlockHeader)
 // The reported tip becomes the target after sanity and TD checks, even if a reorg
 // leaves no usable headers for this request.
 func (t *SyncTask) downloadHeaders(ctx context.Context, start uint64, skip, limit uint32) ([]*types.RootBlockHeader, error) {
-	requestCtx, cancel := context.WithTimeout(ctx, rootSyncTimeout)
+	requestCtx, cancel := context.WithTimeout(ctx, qkc.SyncTimeout)
 	defer cancel()
 	result, err := t.p2pClient.SendGetRootHeaders(requestCtx, t.peerID, common.Hash{}, new(big.Int).SetUint64(start), limit, skip, false)
 	if err != nil {
@@ -318,7 +315,7 @@ func (t *SyncTask) validateHeaders(parent *types.RootBlockHeader, headers []*typ
 // downloadBlocks fetches one batch without importing and returns blocks in headers
 // order. The caller must supply validated, non-nil headers with unique hashes,
 // consecutive increasing heights and valid parent links. The batch must contain
-// at most rootSyncBlockBatch headers.
+// at most qkc.RootBlockBatchSize headers.
 // Each request includes all remaining missing hashes; received blocks stay cached.
 // Give up after rootSyncBlockAttempts requests, even with partial progress.
 func (t *SyncTask) downloadBlocks(ctx context.Context, headers []*types.RootBlockHeader) ([]*types.RootBlock, error) {
@@ -336,7 +333,7 @@ func (t *SyncTask) downloadBlocks(ctx context.Context, headers []*types.RootBloc
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		requestCtx, cancel := context.WithTimeout(ctx, rootSyncTimeout)
+		requestCtx, cancel := context.WithTimeout(ctx, qkc.SyncTimeout)
 		// GetRootBlocks looks up hashes independently, so request order need not
 		// match header order. The saved indices restore that order on receipt.
 		receivedBlocks, err := t.p2pClient.SendGetRootBlocks(requestCtx, t.peerID, slices.Collect(maps.Keys(hashToIndex)))

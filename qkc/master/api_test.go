@@ -21,7 +21,6 @@ import (
 	"errors"
 	"math"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -98,7 +97,7 @@ func TestAPIBackendQueries(t *testing.T) {
 		t.Fatalf("canceled hash query: %v", err)
 	}
 	// Node invokes Backend.Stop only for a started lifecycle.
-	if err := stack.Start(); err != nil {
+	if err := startTestBackend(t, b); err != nil {
 		t.Fatal(err)
 	}
 	waitBackendReady(t, b)
@@ -127,30 +126,15 @@ func nextAPITestBlock(t *testing.T, b *Backend, cfg *config.RootConfig) *qkctype
 	return block
 }
 
-// TestMasterRPCQueries checks real node registration, initialization-time reads,
+// TestMasterRPCQueries checks real node registration after cluster setup,
 // hex JSON encoding, null results and exclusion of internal mutation methods.
 func TestMasterRPCQueries(t *testing.T) {
 	stack := newTestNode(t, "pebble")
-	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	cfg, _ := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
-		close(entered)
-		<-release
-		return nil
-	}})
-	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	cfg, _ := newTestConfig(t, new(testShard))
 	genesis := seedRoot(t, stack, cfg)
 	b := newTestBackend(t, stack, cfg)
-	if err := stack.Start(); err != nil {
+	if err := startTestBackend(t, b); err != nil {
 		t.Fatal(err)
-	}
-	select {
-	case <-entered:
-	case <-testContext(t).Done():
-		t.Fatal("initialization did not begin")
-	}
-	if b.Ready() {
-		t.Fatal("expected blocked initialization")
 	}
 	client := stack.Attach()
 	defer client.Close()
@@ -220,7 +204,6 @@ func TestMasterRPCQueries(t *testing.T) {
 			t.Fatalf("internal method exposed: %s: %v", method, err)
 		}
 	}
-	once.Do(func() { close(release) })
 	waitBackendReady(t, b)
 	block := nextAPITestBlock(t, b, cfg)
 	if err := b.RootChain().InsertBlock(block); err != nil {

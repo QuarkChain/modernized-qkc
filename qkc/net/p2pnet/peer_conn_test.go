@@ -55,7 +55,7 @@ type peerTestHandler struct {
 	getRootBlocks  func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
 }
 
-func (handler *peerTestHandler) NewTip(peerID uint64, tip *qkctypes.RootBlockHeader) error {
+func (handler *peerTestHandler) HandleNewTip(peerID uint64, tip *qkctypes.RootBlockHeader) error {
 	if handler.newTip == nil {
 		return errors.New("unexpected root tip")
 	}
