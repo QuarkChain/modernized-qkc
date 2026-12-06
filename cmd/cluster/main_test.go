@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -39,6 +40,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/internal/reexec"
 	"github.com/ethereum/go-ethereum/node"
+	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/qkc/config"
 	"github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -122,6 +124,20 @@ func startTestCluster(t *testing.T, cmd *exec.Cmd) func() {
 	return stop
 }
 
+func TestClusterRejectsEmptyDataDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("QKC_TEST_DATADIR", "")
+	for _, args := range [][]string{{"--datadir", ""}, {"--datadir="}, {"--datadir", "${QKC_TEST_DATADIR}"}} {
+		err := newApp().Run(append([]string{"cluster", "--dev"}, args...))
+		if err == nil || !strings.Contains(err.Error(), "--datadir must not be empty") {
+			t.Fatalf("cluster --dev %q: got %v", args, err)
+		}
+	}
+	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
+		t.Fatalf("empty --datadir left %v in the working directory: %v", entries, err)
+	}
+}
+
 func TestClusterDevnetRestart(t *testing.T) {
 	t.Setenv("GETH_NETWORKID", "99")
 	binDir := t.TempDir()
@@ -132,11 +148,22 @@ func TestClusterDevnetRestart(t *testing.T) {
 	}
 	executable := filepath.Join(binDir, "cluster")
 	dir := t.TempDir()
+	devDir := t.TempDir()
 	configDir := filepath.Join("qkc", "config", "devnet")
 	dest := filepath.Join(dir, configDir)
-	if err := os.MkdirAll(dest, 0700); err != nil {
-		t.Fatal(err)
+	devDest := filepath.Join(devDir, configDir)
+	for _, path := range []string{dest, devDest} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
+	devSettings := strings.NewReplacer(
+		"ListenAddr = \"\"", "ListenAddr = \"127.0.0.1:0\"",
+		"NoDial = true", "NoDial = false",
+		"MaxPeers = 0", "MaxPeers = 8",
+		"NoDiscovery = true", "NoDiscovery = false",
+		"HTTPModules = [", "HTTPModules = [\"admin\", ",
+	)
 	type nodeConfig struct {
 		file, ipc            string
 		privatePort, rpcPort int
@@ -159,14 +186,55 @@ func TestClusterDevnetRestart(t *testing.T) {
 			"ListenAddr = \":30303\"", "ListenAddr = \"\"\nNoDial = true",
 			fmt.Sprintf("IPCPath = %q", cfg.ipc), "IPCPath = \"\"",
 		)
-		if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(replacer.Replace(string(original))), 0600); err != nil {
+		contents := replacer.Replace(string(original))
+		if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(devDest, cfg.file), []byte(devSettings.Replace(contents)), 0600); err != nil {
 			t.Fatal(err)
 		}
 		endpoints[i] = fmt.Sprintf("http://127.0.0.1:%d", ports[2*i+1])
 	}
 	masterPath := filepath.Join(dest, "master.toml")
-	// The supplied configuration path and DataDir are relative to the temporary
-	// working directory.
+	t.Run("dev", func(t *testing.T) {
+		stop := func(p *os.Process, _ []int) error { return p.Signal(syscall.SIGTERM) }
+		first := checkCluster(t, executable, devDir, endpoints, 0, stop, "--dev")
+		// Fresh in-memory databases accept a different genesis on the next run.
+		for _, cfg := range configs {
+			file := filepath.Join(devDest, cfg.file)
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = bytes.Replace(data, []byte("Timestamp = 0"), []byte("Timestamp = 1"), 1)
+			if err := os.WriteFile(file, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, h := range checkCluster(t, executable, devDir, endpoints, 0, stop, "--dev") {
+			if h == first[i] {
+				t.Fatalf("in-memory shard %d retained genesis %s", 100001+i, h)
+			}
+		}
+		saved := filepath.Join(devDir, "saved")
+		shards := checkCluster(t, executable, devDir, endpoints, 0, stop, "--dev", "--datadir", "saved")
+		omitRootGenesis(t, filepath.Join(devDest, "master.toml"))
+		// Start inside the saved directory so --datadir . reopens the same databases.
+		if err := os.Symlink(filepath.Join(devDir, "qkc"), filepath.Join(saved, "qkc")); err != nil {
+			t.Fatal(err)
+		}
+		if got := checkCluster(t, executable, saved, endpoints, 0, stop, "--dev", "--datadir", "."); !slices.Equal(got, shards) {
+			t.Fatalf("restored shard genesis hashes %v, want %v", got, shards)
+		}
+		for _, db := range []string{"root/qkc-master/rootchaindata", "shard-100001/geth/chaindata", "shard-100002/geth/chaindata"} {
+			if _, err := os.Stat(filepath.Join(saved, db)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(devDir, "qkc-data")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("dev used the TOML data directory: stat error %v", err)
+		}
+	})
 	shardHashes := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 		group, err := syscall.Getpgid(p.Pid)
 		if err != nil {
@@ -175,17 +243,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 		return syscall.Kill(-group, syscall.SIGINT) // Terminal Ctrl-C targets the foreground group.
 	}, "--config", filepath.Join(configDir, "master.toml"))
 	genesis := checkStoredGenesis(t, dir, masterPath, shardHashes)
-	contents, err := os.ReadFile(masterPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	withoutGenesis, _, found := strings.Cut(string(contents), "[Root.Genesis]")
-	if !found {
-		t.Fatal("devnet master TOML has no genesis section")
-	}
-	if err := os.WriteFile(masterPath, []byte(withoutGenesis), 0600); err != nil {
-		t.Fatal(err)
-	}
+	omitRootGenesis(t, masterPath)
 	shardHashes = checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 		return p.Signal(syscall.SIGTERM)
 	}, "--config", masterPath)
@@ -543,6 +601,15 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 		}
 	}
 
+	if slices.Contains(flags, "--dev") {
+		for _, endpoint := range endpoints {
+			var info p2p.NodeInfo
+			call(endpoint, "admin_nodeInfo", &info)
+			if info.ListenAddr != "" || info.Ports.Listener != 0 || info.Ports.Discovery != 0 {
+				t.Fatalf("dev node %s has an external P2P endpoint: listen %q, ports %+v", endpoint, info.ListenAddr, info.Ports)
+			}
+		}
+	}
 	var version string
 	call(endpoints[0], "web3_clientVersion", &version)
 	if version == "" {
@@ -580,6 +647,21 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 	}
 	stopRequested = true
 	return shardHashes
+}
+
+func omitRootGenesis(t *testing.T, masterPath string) {
+	t.Helper()
+	contents, err := os.ReadFile(masterPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutGenesis, _, found := strings.Cut(string(contents), "[Root.Genesis]")
+	if !found {
+		t.Fatal("devnet master TOML has no genesis section")
+	}
+	if err := os.WriteFile(masterPath, []byte(withoutGenesis), 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func waitForSlaveDatadirs(t *testing.T, dir string) error {

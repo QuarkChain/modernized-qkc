@@ -53,27 +53,50 @@ func newApp() *cli.App {
 	app := flags.NewApp("Start a local QuarkChain master node and its slaves")
 	app.Name = "cluster"
 	app.Flags = []cli.Flag{
+		&cli.BoolFlag{Name: "dev", Usage: "Start an isolated, simulated cluster using qkc/config/devnet/master.toml"},
 		&cli.PathFlag{Name: "config", Usage: "Master TOML configuration file"},
+		&cli.PathFlag{Name: "datadir", Usage: "Store dev chain data under this directory", DefaultText: "in memory"},
 	}
 	app.Action = func(ctx *cli.Context) error {
 		path := ctx.Path("config")
-		if ctx.NArg() != 0 || path == "" {
-			return errors.New("specify --config <master.toml>")
+		rawDataDir := ctx.Path("datadir")
+		load := config.LoadMaster
+		if ctx.Bool("dev") {
+			if ctx.IsSet("config") {
+				return errors.New("--dev and --config are mutually exclusive")
+			}
+			path = "qkc/config/devnet/master.toml"
+			load = config.LoadDevnet
+			if ctx.IsSet("datadir") && os.ExpandEnv(rawDataDir) == "" {
+				return errors.New("--datadir must not be empty")
+			}
+		} else if ctx.IsSet("datadir") {
+			return errors.New("--datadir requires --dev")
 		}
-		cfg, err := config.LoadMaster(path)
+		if ctx.NArg() != 0 || path == "" {
+			return errors.New("specify --dev or --config <master.toml>")
+		}
+		cfg, err := load(path)
 		if err != nil {
 			return fmt.Errorf("load cluster config: %w", err)
 		}
+		var dataDir flags.DirectoryString
+		if rawDataDir != "" {
+			if err := dataDir.Set(rawDataDir); err != nil {
+				return err
+			}
+			cfg.Node.DataDir = filepath.Join(dataDir.String(), "root")
+		}
 		signalCtx, stop := signal.NotifyContext(ctx.Context, os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return runCluster(signalCtx, cfg)
+		return runCluster(signalCtx, cfg, dataDir.String())
 	}
 	return app
 }
 
-func runCluster(parent context.Context, cfg *config.MasterConfig) error {
+func runCluster(parent context.Context, cfg *config.MasterConfig, dataDir string) error {
 	ctx, cancel := context.WithCancelCause(parent)
-	processes, err := startSlaves(ctx, cfg.Slaves)
+	processes, err := startSlaves(ctx, cfg.Slaves, cfg.Node.QKCDev, dataDir)
 	var children sync.WaitGroup
 	for _, child := range processes {
 		children.Go(func() {
@@ -103,7 +126,7 @@ func runCluster(parent context.Context, cfg *config.MasterConfig) error {
 }
 
 // startSlaves returns every process it started, even if a later slave fails to start.
-func startSlaves(ctx context.Context, slaves []config.SlaveConfig) ([]*exec.Cmd, error) {
+func startSlaves(ctx context.Context, slaves []config.SlaveConfig, dev bool, dataDir string) ([]*exec.Cmd, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("locate cluster executable: %w", err)
@@ -127,7 +150,14 @@ func startSlaves(ctx context.Context, slaves []config.SlaveConfig) ([]*exec.Cmd,
 			break
 		}
 		id := slave.Info.ChainID.String()
-		child := exec.Command(geth, "--config", slave.Path)
+		args := []string{"--config", slave.Path}
+		if dev {
+			args = append(args, "--dev")
+			if dataDir != "" {
+				args = append(args, "--datadir", filepath.Join(dataDir, "shard-"+id))
+			}
+		}
+		child := exec.Command(geth, args...)
 		child.Env, child.Stdout, child.Stderr = env, os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
 			return processes, fmt.Errorf("start slave %s: %w", id, err)

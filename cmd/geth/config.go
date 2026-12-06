@@ -45,6 +45,7 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/node"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/naoina/toml"
 	"github.com/urfave/cli/v2"
@@ -114,7 +115,7 @@ type gethConfig struct {
 	Metrics  metrics.Config
 }
 
-func loadConfig(file string, cfg *gethConfig) error {
+func loadConfig(file string, cfg *gethConfig, dev bool) error {
 	f, err := os.Open(file)
 	if err != nil {
 		return err
@@ -128,6 +129,10 @@ func loadConfig(file string, cfg *gethConfig) error {
 	}
 	if err != nil {
 		return err
+	}
+	if dev && cfg.Eth.Genesis.IsQuarkChain() {
+		cfg.Node.QKCDev = true
+		cfg.Eth.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
 	}
 	if err := cfg.Eth.Genesis.ValidateQuarkChain(); err != nil {
 		return fmt.Errorf("%s: invalid genesis: %w", file, err)
@@ -158,7 +163,7 @@ func loadBaseConfig(ctx *cli.Context) gethConfig {
 
 	// Load config file.
 	if file := ctx.String(configFileFlag.Name); file != "" {
-		if err := loadConfig(file, &cfg); err != nil {
+		if err := loadConfig(file, &cfg, ctx.Bool(utils.DeveloperFlag.Name)); err != nil {
 			utils.Fatalf("%v", err)
 		}
 	}

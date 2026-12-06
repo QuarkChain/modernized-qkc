@@ -6,14 +6,22 @@ On Unix, run these commands from the repository root.
 
 ```sh
 make cluster
-build/bin/cluster --config qkc/config/devnet/master.toml
+build/bin/cluster --dev
 ```
 
-The launcher runs the master node and starts `geth --config` with each slave
-TOML listed in `Root.ShardConfigs`. The devnet example has one master and two
-slaves, one for each shard. `make cluster` builds both executables in `build/bin`.
-Slave config paths resolve relative to the master TOML, and data directories
-resolve relative to the working directory.
+The launcher reads `qkc/config/devnet/master.toml` and starts a geth process for
+each slave listed in `Root.ShardConfigs`. In dev mode the root and both shards
+use `POW_SIMULATE` consensus.
+
+Dev mode disables external P2P listening, dialing and discovery. Chain state
+is held in memory by default. To resume across restarts, run
+`build/bin/cluster --dev --datadir ./qkc-data/local` each time. The directory
+contains `root/` and a `shard-<chainID>/` directory for each shard.
+
+To run the deployment with the consensus, networking and data directories
+specified in TOML, use `build/bin/cluster --config qkc/config/devnet/master.toml`.
+Slave config paths resolve relative to the master TOML. Relative data paths
+resolve from the working directory.
 
 The master connects to the slaves over their private RPC endpoints. The launcher
 logs `Cluster ready` once the master has initialized all shard checkpoints.

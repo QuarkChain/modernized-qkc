@@ -21,6 +21,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -639,6 +640,18 @@ func TestBackendRestartWithoutRootGenesis(t *testing.T) {
 			}
 			waitBackendReady(t, b)
 		})
+	}
+}
+
+func TestDevRejectsStoredEthashRoot(t *testing.T) {
+	stack := newTestNode(t, "pebble")
+	cfg, _ := newTestConfig(t, new(testShard))
+	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
+	seedRoot(t, stack, cfg)
+	cfg.Genesis = nil
+	cfg.Node.QKCDev = true
+	if _, err := New(stack, cfg, testDatabaseOptions()); err == nil || !strings.Contains(err.Error(), "stored root uses POW_ETHASH") {
+		t.Fatalf("opening Ethash root in dev mode: %v", err)
 	}
 }
 

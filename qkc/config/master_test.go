@@ -73,6 +73,9 @@ func TestLoadMaster(t *testing.T) {
 	if cfg.NetworkID != 2 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
 		t.Fatal("incorrect network or genesis/runtime coinbase")
 	}
+	if cfg.Node.QKCDev {
+		t.Fatal("loading a master configuration enabled dev mode")
+	}
 	if cfg.Genesis.Timestamp != 0 || cfg.Genesis.Difficulty.Cmp(big.NewInt(1024)) != 0 ||
 		cfg.Genesis.Config.ConsensusType != params.ConsensusSimulate || cfg.Genesis.Config.PoSW == nil {
 		t.Fatalf("unexpected root genesis: %+v", cfg.Genesis)
@@ -90,6 +93,27 @@ func TestLoadMaster(t *testing.T) {
 		if g.Config.ChainID.Cmp(big.NewInt(id)) != 0 || info.ChainID.Cmp(big.NewInt(id)) != 0 ||
 			info.Host != "127.0.0.1" || int(info.Port) != 38000+i || !cfg.Genesis.Config.EqualNetworkRules(g.Config.QuarkChain) {
 			t.Fatalf("shard %d: got genesis for %v, endpoint %+v", id, g.Config.ChainID, info)
+		}
+	}
+}
+
+func TestLoadDevnet(t *testing.T) {
+	path := writeMasterDeployment(t, "master.toml", func(s string) string {
+		return strings.Replace(s, "POW_SIMULATE", "POW_ETHASH", 1)
+	})
+	cfg, err := LoadDevnet(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Node.DataDir != "" || cfg.Node.P2P.MaxPeers != 0 || !cfg.Node.P2P.NoDiscovery || !cfg.Node.P2P.NoDial || cfg.Node.P2P.ListenAddr != "" {
+		t.Fatal("dev master must run in memory with external P2P disabled")
+	}
+	if !cfg.Node.QKCDev || cfg.Genesis.Config.ConsensusType != params.ConsensusSimulate {
+		t.Fatal("expected simulated root consensus")
+	}
+	for _, slave := range cfg.Slaves {
+		if slave.Genesis.Config.QuarkChain.ConsensusType != params.ConsensusSimulate {
+			t.Fatalf("expected simulated shard %v", slave.Info.ChainID)
 		}
 	}
 }
@@ -177,6 +201,7 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		name, file, old, new, want string
 	}{
 		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
+		{"dev mode is CLI-only", masterFile, "[Node]", "[Node]\nQKCDev = true", "QKCDev"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
 		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},
 		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},

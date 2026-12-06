@@ -1982,6 +1982,10 @@ func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 		cfg.Genesis = core.DefaultHoodiGenesisBlock()
 		SetDNSDiscoveryDefaults(cfg, params.HoodiGenesisHash)
 	case ctx.Bool(DeveloperFlag.Name):
+		if cfg.Genesis.IsQuarkChain() {
+			// A dev shard uses the network and genesis from its cluster.
+			break
+		}
 		cfg.NetworkId = 1337
 		cfg.SyncMode = ethconfig.FullSync
 		cfg.EnablePreimageRecording = true
