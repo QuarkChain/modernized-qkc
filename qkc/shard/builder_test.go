@@ -101,18 +101,24 @@ func newMiningEnv(t *testing.T, chainID int64) (*testEnv, *txpool.TxPool, *miner
 	return env, pool, builder
 }
 
+func addMiningTx(t *testing.T, env *testEnv, pool *txpool.TxPool) *types.Transaction {
+	t.Helper()
+	key, _ := crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
+	tx := types.MustSignNewTx(key, types.LatestSigner(env.config), &types.DynamicFeeTx{
+		ChainID: env.config.ChainID, Gas: params.TxGas, To: &common.Address{0xee},
+		GasFeeCap: big.NewInt(2 * params.GWei), GasTipCap: big.NewInt(params.GWei),
+	})
+	if err := pool.Add([]*types.Transaction{tx}, true)[0]; err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
+
 func TestBuildShardBlock(t *testing.T) {
 	for _, chainID := range []int64{10001, 10002} {
 		t.Run(big.NewInt(chainID).String(), func(t *testing.T) {
 			env, pool, _ := newMiningEnv(t, chainID)
-			key, _ := crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
-			userTx := types.MustSignNewTx(key, types.LatestSigner(env.config), &types.DynamicFeeTx{
-				ChainID: env.config.ChainID, Gas: params.TxGas, To: &common.Address{0xee},
-				GasFeeCap: big.NewInt(2 * params.GWei), GasTipCap: big.NewInt(params.GWei),
-			})
-			if err := pool.Add([]*types.Transaction{userTx}, true)[0]; err != nil {
-				t.Fatal(err)
-			}
+			userTx := addMiningTx(t, env, pool)
 			root := env.sc.rootTip.Hash()
 			args := miner.QKCBlockArgs{Timestamp: 1, FeeRecipient: common.Address{0xcc}}
 			block, err := env.sc.BuildBlock(context.Background(), args)
@@ -209,14 +215,7 @@ func TestBuildShardBlockRootReferences(t *testing.T) {
 
 func TestBuildShardBlockBuilderSettings(t *testing.T) {
 	env, pool, builder := newMiningEnv(t, 10002)
-	key, _ := crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
-	userTx := types.MustSignNewTx(key, types.LatestSigner(env.config), &types.DynamicFeeTx{
-		ChainID: env.config.ChainID, Gas: params.TxGas, To: &common.Address{0xee},
-		GasFeeCap: big.NewInt(2 * params.GWei), GasTipCap: big.NewInt(params.GWei),
-	})
-	if err := pool.Add([]*types.Transaction{userTx}, true)[0]; err != nil {
-		t.Fatal(err)
-	}
+	userTx := addMiningTx(t, env, pool)
 	// Rebuild on the same parent so only the live builder settings change.
 	for _, tt := range []struct {
 		name    string

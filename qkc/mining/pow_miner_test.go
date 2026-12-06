@@ -31,8 +31,8 @@ type countingWorkBackend struct {
 	builds byte
 }
 
-func (*countingWorkBackend) MiningHead() common.Hash {
-	return common.Hash{42}
+func (*countingWorkBackend) MiningHead() (common.Hash, uint64) {
+	return common.Hash{42}, 0
 }
 
 func (*countingWorkBackend) MiningAnchor() common.Hash {
@@ -41,9 +41,10 @@ func (*countingWorkBackend) MiningAnchor() common.Hash {
 
 func (b *countingWorkBackend) BuildMiningWork(context.Context, common.Address) (*Candidate, error) {
 	b.builds++
+	head, _ := b.MiningHead()
 	return &Candidate{
 		MiningWork: MiningWork{SealHash: common.Hash{b.builds}, Difficulty: big.NewInt(1)},
-		Parent:     b.MiningHead(),
+		Parent:     head,
 	}, nil
 }
 

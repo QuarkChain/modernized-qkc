@@ -62,9 +62,10 @@ func (s *Shard) BuildMiningWork(ctx context.Context, coinbase common.Address) (*
 	}, nil
 }
 
-// MiningHead returns the canonical shard head.
-func (s *Shard) MiningHead() common.Hash {
-	return s.CurrentBlock().Hash()
+// MiningHead returns the canonical shard head hash and time.
+func (s *Shard) MiningHead() (common.Hash, uint64) {
+	head := s.CurrentBlock()
+	return head.Hash(), head.Time
 }
 
 // MiningAnchor returns the root tip that new shard work would reference.

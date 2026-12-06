@@ -33,10 +33,10 @@ import (
 
 // MinerBackend supplies chain-specific work and tracks the mining head.
 type MinerBackend interface {
-	// BuildMiningWork returns a new candidate for the miner to cache.
+	// BuildMiningWork returns a new candidate on the current head.
 	BuildMiningWork(ctx context.Context, coinbase common.Address) (*Candidate, error)
-	// MiningHead returns the canonical head used to check a candidate's parent.
-	MiningHead() common.Hash
+	// MiningHead returns the canonical head hash and its timestamp.
+	MiningHead() (common.Hash, uint64)
 	// MiningAnchor returns the root tip for shard work, or zero for root work.
 	// GetWork checks it before serving new or cached work.
 	MiningAnchor() common.Hash
@@ -157,6 +157,12 @@ func (m *PoWMiner) getWork(ctx context.Context, coinbase common.Address) (*Candi
 	if w := m.currentWork(coinbase); w != nil {
 		return w, nil
 	}
+	return m.buildWork(ctx, coinbase, true)
+}
+
+// Simulated mining builds privately at the sampled time. Remote miners keep
+// their own cached candidate until its normal refresh or a head change.
+func (m *PoWMiner) buildWork(ctx context.Context, coinbase common.Address, cache bool) (*Candidate, error) {
 	// Build one candidate at a time, so a concurrent request for the same
 	// coinbase reuses the candidate built while it waited.
 	select {
@@ -165,8 +171,10 @@ func (m *PoWMiner) getWork(ctx context.Context, coinbase common.Address) (*Candi
 		return nil, ctx.Err()
 	}
 	defer func() { <-m.build }()
-	if w := m.currentWork(coinbase); w != nil {
-		return w, nil
+	if cache {
+		if w := m.currentWork(coinbase); w != nil {
+			return w, nil
+		}
 	}
 	for range 2 {
 		if err := ctx.Err(); err != nil {
@@ -176,8 +184,12 @@ func (m *PoWMiner) getWork(ctx context.Context, coinbase common.Address) (*Candi
 		if err != nil {
 			return nil, err
 		}
-		if candidate.Parent != m.backend.MiningHead() || candidate.Anchor != m.backend.MiningAnchor() {
+		head, _ := m.backend.MiningHead()
+		if candidate.Parent != head || candidate.Anchor != m.backend.MiningAnchor() {
 			continue
+		}
+		if !cache {
+			return candidate, nil
 		}
 		candidate.refreshAt = time.Now().Add(m.config.WorkRefresh)
 		m.mu.Lock()
@@ -191,7 +203,7 @@ func (m *PoWMiner) getWork(ctx context.Context, coinbase common.Address) (*Candi
 
 // A root reorg can orphan the root referenced by shard work without moving the shard head.
 func (m *PoWMiner) currentWork(coinbase common.Address) *Candidate {
-	head := m.backend.MiningHead()
+	head, _ := m.backend.MiningHead()
 	anchor := m.backend.MiningAnchor()
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -219,7 +231,7 @@ func (m *PoWMiner) SubmitWork(sealHash common.Hash, nonce types.BlockNonce, mixH
 // SubmitWorkWithSignature submits a seal with an optional root staking
 // signature over sealHash. Root consensus verifies the signature at import.
 func (m *PoWMiner) SubmitWorkWithSignature(sealHash common.Hash, nonce types.BlockNonce, mixHash common.Hash, signature *[65]byte) error {
-	head := m.backend.MiningHead()
+	head, _ := m.backend.MiningHead()
 	m.mu.Lock()
 	w, ok := m.works.Get(sealHash)
 	if ok && w.Parent != head {
@@ -316,31 +328,40 @@ func ForwardHeadEvents[T any](subscribe func(chan<- T) event.Subscription, chang
 // mine seals and imports work for the configured coinbase until ctx is done.
 func (m *PoWMiner) mine(ctx context.Context, changed <-chan struct{}) {
 	for ctx.Err() == nil {
-		w, err := m.getWork(ctx, m.config.Coinbase)
-		if err != nil {
-			if errors.Is(err, ErrStaleWork) {
-				continue
-			}
-			if ctx.Err() == nil {
-				log.Warn("Failed to get mining work", "err", err)
-			}
-			waitForMiningRetry(ctx)
-			continue
-		}
-		nonce, mixHash, ok := m.search(ctx, w, changed)
-		if !ok {
-			continue
-		}
-		switch err := m.SubmitWork(w.SealHash, nonce, mixHash); {
+		w, err := m.mineBlock(ctx, changed)
+		switch {
 		case err == nil:
 			log.Info("Mined block", "number", w.Number, "sealhash", w.SealHash)
+		case ctx.Err() != nil:
+			return
 		case errors.Is(err, ErrStaleWork):
-			log.Debug("Discarded stale mined block", "number", w.Number, "sealhash", w.SealHash)
+			if w != nil {
+				log.Debug("Discarded stale mined block", "number", w.Number, "sealhash", w.SealHash)
+			}
 		default:
-			log.Warn("Failed to import mined block", "number", w.Number, "err", err)
+			if w == nil {
+				log.Warn("Failed to get mining work", "err", err)
+			} else {
+				log.Warn("Failed to import mined block", "number", w.Number, "err", err)
+			}
 			waitForMiningRetry(ctx)
 		}
 	}
+}
+
+func (m *PoWMiner) mineBlock(ctx context.Context, changed <-chan struct{}) (*Candidate, error) {
+	if sim, ok := m.config.Search.(simulatedSearch); ok {
+		return sim.mine(ctx, m, changed)
+	}
+	w, err := m.getWork(ctx, m.config.Coinbase)
+	if err != nil {
+		return nil, err
+	}
+	nonce, mixHash, ok := m.search(ctx, w, changed)
+	if !ok {
+		return nil, ErrStaleWork
+	}
+	return w, m.SubmitWork(w.SealHash, nonce, mixHash)
 }
 
 // waitForMiningRetry waits before local mining retries a failed step.
@@ -366,7 +387,7 @@ func (m *PoWMiner) search(ctx context.Context, w *Candidate, changed <-chan stru
 			select {
 			case <-changed:
 				// Events may predate w, such as the import of its parent.
-				if m.backend.MiningHead() != w.Parent {
+				if head, _ := m.backend.MiningHead(); head != w.Parent {
 					cancel()
 					return
 				}

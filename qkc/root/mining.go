@@ -59,12 +59,13 @@ func (c *RootChain) BuildMiningWork(ctx context.Context, coinbase common.Address
 	}, nil
 }
 
-// MiningHead returns the canonical root tip, or zero while the chain is unavailable.
-func (c *RootChain) MiningHead() common.Hash {
+// MiningHead returns the canonical root hash and time, or zero while unavailable.
+func (c *RootChain) MiningHead() (common.Hash, uint64) {
 	if !c.Ready() {
-		return common.Hash{}
+		return common.Hash{}, 0
 	}
-	return c.RootTip().Hash()
+	head := c.RootTip()
+	return head.Hash(), head.Time
 }
 
 // MiningAnchor returns zero because root work depends only on the root head.

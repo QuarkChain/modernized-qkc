@@ -49,7 +49,7 @@ type rootClient struct {
 	broadcasts   []common.Hash
 	pingErr      error
 	onPing       func(context.Context, *types.RootBlock) error
-	onHeaders    func(context.Context) error
+	onHeaders    func(context.Context) (map[string][]*coretypes.Header, error)
 	broadcastErr error
 	onBroadcast  func(context.Context, *types.RootBlock) error
 	onStakes     func(context.Context, *big.Int, common.Address, common.Hash) (*qkcnet.RootChainStakesResult, error)
@@ -82,7 +82,7 @@ func (c *rootClient) BroadcastRootBlock(ctx context.Context, block *types.RootBl
 func (c *rootClient) GetUnconfirmedHeaderList(ctx context.Context) (map[string][]*coretypes.Header, error) {
 	c.calls = append(c.calls, "headers")
 	if c.onHeaders != nil {
-		return nil, c.onHeaders(ctx)
+		return c.onHeaders(ctx)
 	}
 	return nil, ctx.Err()
 }
@@ -554,6 +554,73 @@ func TestRootPoWMinerSimulated(t *testing.T) {
 	})
 }
 
+func TestSimulatedRootIncludesShardHeaderReportedWhileWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newRootEnvWithConsensus(t, params.ConsensusSimulate)
+		if err := f.chain.Init(); err != nil {
+			t.Fatal(err)
+		}
+		coinbase := common.Address{42}
+		parent, err := f.chain.CreateBlockToMine(t.Context(), coinbase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.chain.InsertBlock(parent); err != nil {
+			t.Fatal(err)
+		}
+		id := f.config.ChainIDs[0]
+		shard := &coretypes.Header{
+			ParentHash: f.confirmed[id.String()], Number: big.NewInt(1), Time: parent.Time(),
+			Difficulty: big.NewInt(1), Extra: (&coretypes.QKCExtra{ChainID: id, PrevRootBlock: parent.Hash()}).Encode(),
+		}
+		reported := make(chan struct{})
+		f.client.onHeaders = func(context.Context) (map[string][]*coretypes.Header, error) {
+			select {
+			case <-reported:
+				return map[string][]*coretypes.Header{id.String(): {shard}}, nil
+			default:
+				return nil, nil
+			}
+		}
+		// A zero delay makes the next block due exactly one second after parent.
+		m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{
+			Coinbase: coinbase, Search: mining.NewSimulatedSearch(0), WorkRefresh: time.Second / 2,
+		})
+		calls := len(f.client.calls)
+		if err := m.StartLocalMining(); err != nil {
+			t.Fatal(err)
+		}
+		defer m.StopLocalMining()
+		synctest.Wait()
+		time.Sleep(750 * time.Millisecond)
+		synctest.Wait()
+		if len(f.client.calls) != calls {
+			t.Fatalf("simulation made cluster calls before its block was due: %v", f.client.calls[calls:])
+		}
+		// A remote miner requests work before the shard reports its new header.
+		remote, err := m.GetWork(t.Context(), coinbase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.chain.AddShardBlockHeader(id, shard, uint256.NewInt(1)); err != nil {
+			t.Fatal(err)
+		}
+		close(reported)
+		if cached, err := m.GetWork(t.Context(), coinbase); err != nil || cached.SealHash != remote.SealHash {
+			t.Fatalf("remote work changed after shard report: work %v, err %v", cached, err)
+		}
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		block, err := f.chain.GetRootBlockByNumber(parent.Number() + 1)
+		if err != nil || block == nil {
+			t.Fatalf("missing simulated root at the deadline: %v", err)
+		}
+		if headers := block.ShardBlockHeaders(); len(headers) != 1 || headers[0].Hash() != shard.Hash() {
+			t.Fatalf("root #%d did not confirm the reported shard header %s", block.Number(), shard.Hash())
+		}
+	})
+}
+
 func TestRootPoWMinerTipChange(t *testing.T) {
 	f, _ := newInsertEnv(t)
 	m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{WorkRefresh: time.Hour})
@@ -760,10 +827,10 @@ func TestRootCreateBlockToMineCancelsShardRequest(t *testing.T) {
 		if err := f.chain.Init(); err != nil {
 			t.Fatal(err)
 		}
-		f.client.onHeaders = func(ctx context.Context) error {
+		f.client.onHeaders = func(ctx context.Context) (map[string][]*coretypes.Header, error) {
 			f.cancel()
 			<-ctx.Done()
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 		if block, err := f.chain.CreateBlockToMine(t.Context(), common.Address{}); block != nil || !errors.Is(err, context.Canceled) {
 			t.Fatalf("backend shutdown during shard request: block %v, error %v", block, err)

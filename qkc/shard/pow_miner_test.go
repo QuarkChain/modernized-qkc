@@ -376,3 +376,37 @@ func TestPoWMinerStartWithoutSearch(t *testing.T) {
 		t.Fatal("started local mining without a search")
 	}
 }
+
+func TestSimulatedShardFollowsNewParentAndIncludesPendingTx(t *testing.T) {
+	testPoWMiner(t, func(t *testing.T) {
+		env, pool, _ := newMiningEnv(t, 10002)
+		coinbase := common.Address{42}
+		m := mining.NewPoWMiner(newMiningShard(env.sc), mining.PoWMinerConfig{
+			Coinbase: coinbase, Search: mining.NewSimulatedSearch(0),
+		})
+		submitWork(t, env, m, getWork(t, m, coinbase))
+		if err := m.StartLocalMining(); err != nil {
+			t.Fatal(err)
+		}
+		defer m.StopLocalMining()
+		synctest.Wait()
+
+		// Remote PoW advances the head while the local timer is running.
+		time.Sleep(time.Second / 2)
+		parent := submitWork(t, env, m, getWork(t, m, coinbase))
+		synctest.Wait()
+		getWork(t, m, coinbase) // Cache a template on the new parent before the tx arrives.
+		time.Sleep(time.Second / 2)
+		synctest.Wait()
+		if tip := env.chain.CurrentBlock(); tip.Hash() != parent.Hash() {
+			t.Fatalf("old timer advanced the new head to #%d", tip.Number.Uint64())
+		}
+		tx := addMiningTx(t, env, pool)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		block := env.chain.GetBlockByNumber(parent.Number.Uint64() + 1)
+		if block == nil || block.ParentHash() != parent.Hash() || block.Transaction(tx.Hash()) == nil {
+			t.Fatalf("next simulated shard block did not include pending tx %s on parent %s", tx.Hash(), parent.Hash())
+		}
+	})
+}

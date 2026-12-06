@@ -42,13 +42,47 @@ func NewSimulatedSearch(blockTime time.Duration) NonceSearch {
 }
 
 func (s simulatedSearch) Search(ctx context.Context, work *MiningWork) (types.BlockNonce, common.Hash, bool) {
-	delay := time.Duration(rand.ExpFloat64() * float64(s.blockTime))
-	timer := time.NewTimer(time.Until(time.Unix(int64(work.Time), 0).Add(delay)))
+	timer := s.timer(work.Time)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
 		return types.EncodeNonce(rand.Uint64()), common.Hash{}, true
 	case <-ctx.Done():
 		return types.BlockNonce{}, common.Hash{}, false
+	}
+}
+
+func (s simulatedSearch) timer(timestamp uint64) *time.Timer {
+	delay := time.Duration(rand.ExpFloat64() * float64(s.blockTime))
+	return time.NewTimer(time.Until(time.Unix(int64(timestamp), 0).Add(delay)))
+}
+
+// mine waits once per parent, then builds with the shard headers or transactions
+// available at that time, as pyquarkchain does for local POW_SIMULATE.
+func (s simulatedSearch) mine(ctx context.Context, m *PoWMiner, changed <-chan struct{}) (*Candidate, error) {
+	parent, parentTime := m.backend.MiningHead()
+	timer := s.timer(max(uint64(time.Now().Unix()), parentTime+1))
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+			if head, _ := m.backend.MiningHead(); head != parent {
+				return nil, ErrStaleWork
+			}
+		case <-timer.C:
+			w, err := m.buildWork(ctx, m.config.Coinbase, false)
+			if err != nil {
+				return nil, err
+			}
+			if w.Parent != parent {
+				return nil, ErrStaleWork
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return w, w.Submit(types.EncodeNonce(rand.Uint64()), common.Hash{}, nil)
+		}
 	}
 }
