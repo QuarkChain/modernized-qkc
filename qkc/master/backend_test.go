@@ -193,6 +193,9 @@ func TestBackendStartupAndReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := newTestBackend(t, stack, cfg)
+	if b.devMiner != nil {
+		t.Fatal("simulated root consensus enabled local mining without dev mode")
+	}
 	if b.Ready() || b.RootChain().RootTip().Hash() != genesis.Hash() || b.Engine() == nil {
 		t.Fatal("unexpected construction state")
 	}
@@ -700,11 +703,12 @@ func TestBackendWaitReady(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	cfg, _ := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
+	cfg, slave := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
 		close(entered)
 		<-release
 		return nil
 	}})
+	cfg.Node.QKCDev = true
 	t.Cleanup(func() { once.Do(func() { close(release) }) })
 	b := newTestBackend(t, stack, cfg)
 	if err := stack.Start(); err != nil {
@@ -715,6 +719,12 @@ func TestBackendWaitReady(t *testing.T) {
 	case <-testContext(t).Done():
 		t.Fatal("checkpoint initialization did not start")
 	}
+	// A dev shard can report its first block while the checkpoint PONG is pending.
+	header := cfg.Slaves[0].Genesis.ToBlock().Header()
+	header.Number = big.NewInt(1)
+	report := make(chan error, 1)
+	reportCtx := testContext(t)
+	go func() { report <- slave.SendShardBlockHeaderToMaster(reportCtx, header, uint256.NewInt(42)) }()
 	// A caller can time out while the shared initialization is still pending.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 	defer cancel()
@@ -730,6 +740,9 @@ func TestBackendWaitReady(t *testing.T) {
 		go func() { results <- b.WaitReady(testContext(t)) }()
 	}
 	once.Do(func() { close(release) })
+	if err := <-report; err != nil {
+		t.Fatalf("early dev shard report: %v", err)
+	}
 	for range waiters {
 		if err := <-results; err != nil {
 			t.Fatalf("concurrent wait: %v", err)

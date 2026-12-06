@@ -26,7 +26,6 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
-	"github.com/ethereum/go-ethereum/qkc/shard"
 	"github.com/holiman/uint256"
 )
 
@@ -35,13 +34,13 @@ import (
 // TODO(mock): Add mock xshard deposits and root blocks here, forwarding them to
 // Shard.AddXshardTxList and Shard.Init/AddRootBlock through the bound reference.
 type mockClusterClient struct {
-	Shard *shard.Shard // Bound by Start before any requests are handled.
+	Shard slavenet.ShardBackend // Bound by Start before any requests are handled.
 }
 
 var _ clusterClient = (*mockClusterClient)(nil)
 
 func (c *mockClusterClient) Start(backend slavenet.ShardBackend) error {
-	c.Shard, _ = backend.(*shard.Shard)
+	c.Shard = backend
 	return nil
 }
 

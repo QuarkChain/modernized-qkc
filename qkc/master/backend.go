@@ -24,21 +24,25 @@ import (
 	"math/big"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/poswroot"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/masternet"
 	"github.com/ethereum/go-ethereum/qkc/net/p2pnet"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/holiman/uint256"
 )
 
 // Backend owns the root chain, engine, database and cluster service. Node owns
@@ -53,6 +57,7 @@ type Backend struct {
 	p2pService   *p2pnet.Service
 	p2pDiscovery *p2pnet.Discovery
 	chain        *root.RootChain
+	devMiner     *mining.PoWMiner
 	engine       poswroot.RootEngine
 	db           ethdb.Database
 	logger       log.Logger
@@ -69,7 +74,7 @@ type Backend struct {
 
 var (
 	_ node.Lifecycle          = (*Backend)(nil)
-	_ masternet.MasterBackend = (*root.RootChain)(nil)
+	_ masternet.MasterBackend = (*Backend)(nil)
 	_ root.ClusterClient      = (*masternet.Service)(nil)
 	_ p2pnet.MasterBackend    = (*Backend)(nil)
 )
@@ -157,6 +162,11 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
+	if cfg.Node.QKCDev {
+		b.devMiner = mining.NewPoWMiner(b.chain, mining.PoWMinerConfig{
+			Coinbase: cfg.Node.CoinbaseAddress, Search: mining.NewSimulatedSearch(10 * time.Second),
+		})
+	}
 	// TODO: Split Backend coordination from RootChain business handlers in both
 	// P2P and cluster services when wiring internal/external communication.
 	// Both services need Backend to coordinate with the other service; RootChain
@@ -188,7 +198,7 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 // Node serializes lifecycle calls, so task registration finishes before Stop
 // can wait on it; the backend needs no separate lifecycle lock or state machine.
 func (b *Backend) Start() error {
-	if err := b.cluster.Start(b.chain); err != nil {
+	if err := b.cluster.Start(b); err != nil {
 		b.initErr = err
 		close(b.initDone)
 		return errors.Join(err, b.Stop())
@@ -209,6 +219,9 @@ func (b *Backend) initialize() {
 			err = errors.New("master cluster initialization failed")
 		} else {
 			err = b.chain.Init()
+			if err == nil && b.devMiner != nil {
+				err = b.devMiner.StartLocalMining()
+			}
 		}
 	}
 	// Publish the result before shutdown cancels the backend context, so waiters
@@ -252,6 +265,9 @@ func (b *Backend) Stop() error {
 	peerErr := b.p2pService.Close()
 	err := b.cluster.Stop()
 	b.initTasks.Wait()
+	if b.devMiner != nil {
+		b.devMiner.StopLocalMining()
+	}
 	b.chain.Close()
 	return errors.Join(peerErr, err, b.engine.Close(), b.db.Close())
 }
@@ -273,6 +289,17 @@ func (b *Backend) requestShutdown() {
 // coordinate their work with the backend lifecycle; they must not close them.
 func (b *Backend) RootChain() *root.RootChain  { return b.chain }
 func (b *Backend) Engine() poswroot.RootEngine { return b.engine }
+
+// AddShardBlockHeader accepts a dev shard's first report even when another
+// shard is still acknowledging the startup checkpoint.
+func (b *Backend) AddShardBlockHeader(chainID *big.Int, header *types.Header, amount *uint256.Int) error {
+	if b.devMiner != nil {
+		if err := b.WaitReady(b.ctx); err != nil {
+			return err
+		}
+	}
+	return b.chain.AddShardBlockHeader(chainID, header, amount)
+}
 
 // APIs exposes the read-only root RPC service for node to register and host.
 func (b *Backend) APIs() []rpc.API {

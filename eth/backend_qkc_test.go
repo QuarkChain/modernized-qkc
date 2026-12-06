@@ -129,7 +129,8 @@ func initQKCBackend(t *testing.T, backend *Ethereum) *qkctypes.RootBlock {
 	root := qkctypes.NewRootBlock(&qkctypes.RootBlockHeader{
 		Difficulty: *uint256.NewInt(1), TotalDifficulty: *uint256.NewInt(1),
 	}, qkctypes.ShardBlockHeaders{backend.BlockChain().Genesis().Header()}, nil)
-	if err := backend.Shard().Init(root); err != nil {
+	// Deliver the checkpoint to the same handler used by the slave service.
+	if err := backend.clusterClient.(*mockClusterClient).Shard.Init(root); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -193,12 +194,16 @@ func TestQKCBackendIntegration(t *testing.T) {
 	}
 }
 
-// Exercise configured simulated consensus through the backend-owned chain and
-// builder.
+// A dev shard mines as soon as it receives its genesis checkpoint. The mock
+// master never sends another root block.
 func TestQKCBackendSimulatedMining(t *testing.T) {
 	config := qkcBackendConfig()
 	config.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
-	backend := startQKCBackend(t, qkcBackendNode(t, ""), &config)
+	stack := qkcBackendNode(t, "")
+	coinbase := common.Address{0x42}
+	stack.Config().QKCDev = true
+	stack.Config().CoinbaseAddress = coinbase
+	backend := startQKCBackend(t, stack, &config)
 	pow, ok := backend.Engine().(*posw.PoSW)
 	if !ok || !pow.IsSimulate() {
 		t.Fatalf("consensus engine %T, want simulated PoSW", backend.Engine())
@@ -207,24 +212,21 @@ func TestQKCBackendSimulatedMining(t *testing.T) {
 	if chain.Engine() != pow {
 		t.Fatal("BlockChain must use the Ethereum-owned PoSW engine")
 	}
-	initQKCBackend(t, backend)
-	coinbase := common.Address{0x42}
-	// Local mining does not yet select a searcher from ConsensusType.
-	backend.powMiner = mining.NewPoWMiner(backend.Shard(), mining.PoWMinerConfig{
-		Coinbase: coinbase, Search: mining.NewSimulatedSearch(100 * time.Millisecond),
-	})
-	m := backend.PoWMiner()
-	t.Cleanup(m.StopLocalMining)
-	if err := m.StartLocalMining(); err != nil {
-		t.Fatal(err)
+	checkpoints := backend.clusterClient.(*mockClusterClient).Shard
+	if err := checkpoints.Init(nil); !errors.Is(err, shard.ErrUnknownRootBlock) {
+		t.Fatalf("invalid initial checkpoint: %v", err)
 	}
-	for deadline := time.Now().Add(15 * time.Second); chain.CurrentBlock().Number.Uint64() < 3; {
+	root := initQKCBackend(t, backend)
+	if err := checkpoints.Init(root); err != nil {
+		t.Fatalf("repeated genesis checkpoint: %v", err)
+	}
+	for deadline := time.Now().Add(2 * time.Minute); chain.CurrentBlock().Number.Uint64() < 3; {
 		if time.Now().After(deadline) {
 			t.Fatalf("head #%d did not reach #3", chain.CurrentBlock().Number)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	m.StopLocalMining()
+	backend.PoWMiner().StopLocalMining()
 	head := chain.CurrentBlock()
 	parent := chain.Genesis()
 	for n := uint64(1); n <= head.Number.Uint64(); n++ {
@@ -268,6 +270,7 @@ func (s *qkcWaitingSearch) Search(ctx context.Context, _ *mining.MiningWork) (ty
 // for that real mining task to return before closing its shared database.
 func TestQKCBackendStopWaitsForMining(t *testing.T) {
 	config := qkcBackendConfig()
+	config.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
 	stack := qkcBackendNode(t, "")
 	backend := startQKCBackend(t, stack, &config)
 	initQKCBackend(t, backend)
@@ -275,7 +278,7 @@ func TestQKCBackendStopWaitsForMining(t *testing.T) {
 	release := sync.OnceFunc(func() { close(search.release) })
 	defer release()
 	if err := backend.PoWMiner().StartLocalMining(); err == nil {
-		t.Fatal("local mining started without a searcher")
+		t.Fatal("simulated consensus enabled local mining without dev mode")
 	}
 	// The default miner is idle; construct the test miner with its searcher.
 	backend.powMiner = mining.NewPoWMiner(backend.Shard(), mining.PoWMinerConfig{

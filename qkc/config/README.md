@@ -11,7 +11,9 @@ build/bin/cluster --dev
 
 The launcher reads `qkc/config/devnet/master.toml` and starts a geth process for
 each slave listed in `Root.ShardConfigs`. In dev mode the root and both shards
-use `POW_SIMULATE` consensus.
+automatically mine with `POW_SIMULATE`, including when the transaction pools are
+empty. The target block times are 10 seconds for the root and 3 seconds for each
+shard. Individual intervals vary.
 
 Dev mode disables external P2P listening, dialing and discovery. Chain state
 is held in memory by default. To resume across restarts, run

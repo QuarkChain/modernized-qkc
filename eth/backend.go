@@ -66,6 +66,7 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/shard"
+	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
 	gethversion "github.com/ethereum/go-ethereum/version"
@@ -104,6 +105,19 @@ type clusterClient interface {
 	Stop() error
 }
 
+// devShardBackend starts local mining when the master supplies the initial checkpoint.
+type devShardBackend struct {
+	slavenet.ShardBackend
+	startMining func() error
+}
+
+func (b devShardBackend) Init(root *qkctypes.RootBlock) error {
+	if err := b.ShardBackend.Init(root); err != nil {
+		return err
+	}
+	return b.startMining()
+}
+
 // Ethereum implements the Ethereum full node service.
 type Ethereum struct {
 	// core protocol objects
@@ -117,6 +131,7 @@ type Ethereum struct {
 	shard         *shard.Shard
 	powMiner      *mining.PoWMiner
 	clusterClient clusterClient
+	qkcDev        bool
 
 	miningRPCs       sync.WaitGroup
 	miningRPCStopped bool // protected by lock
@@ -443,7 +458,12 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 		if err != nil {
 			return nil, err
 		}
-		eth.powMiner = mining.NewPoWMiner(eth.shard, mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress})
+		eth.qkcDev = stack.Config().QKCDev
+		minerCfg := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
+		if eth.qkcDev {
+			minerCfg.Search = mining.NewSimulatedSearch(3 * time.Second)
+		}
+		eth.powMiner = mining.NewPoWMiner(eth.shard, minerCfg)
 	}
 
 	eth.APIBackend = &EthAPIBackend{stack.Config().ExtRPCEnabled(), stack.Config().AllowUnprotectedTxs, eth, nil}
@@ -584,7 +604,11 @@ func (s *Ethereum) Start() error {
 	s.filterMaps.Start()
 	go s.updateFilterMapsHeads()
 	if s.isQKC() {
-		if err := s.clusterClient.Start(s.shard); err != nil {
+		var backend slavenet.ShardBackend = s.shard
+		if s.qkcDev {
+			backend = devShardBackend{s.shard, sync.OnceValue(s.powMiner.StartLocalMining)}
+		}
+		if err := s.clusterClient.Start(backend); err != nil {
 			// Node does not call Stop on a lifecycle whose Start failed.
 			return errors.Join(fmt.Errorf("start slave service: %w", err), s.Stop())
 		}
