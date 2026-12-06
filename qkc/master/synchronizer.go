@@ -190,13 +190,11 @@ func (s *Synchronizer) loop() {
 			// ID. Close under mu so an old failure cannot close a reconnect.
 			// ClosePeer must not wait for handlers or call back into Synchronizer.
 			task.p2pClient.ClosePeer(task.peerID)
+			log.Warn("Root synchronization failed", "peer", task.peerID, "target", task.targetHeader.Hash(), "err", err)
 		}
 		s.current, s.currentCancel = nil, nil
 		s.mu.Unlock()
 		cancel()
-		if err != nil && !canceled {
-			log.Warn("Root synchronization failed", "peer", task.peerID, "target", task.targetHeader.Hash(), "err", err)
-		}
 	}
 }
 
