@@ -544,20 +544,20 @@ func TestSyncTaskDownloadBlocksDoesNotImport(t *testing.T) {
 	}
 }
 
-// TestSyncTaskRetainsBlocksAcrossFollowUps ensures empty intermediate replies do
-// not discard cached blocks and each request contains exactly the missing hashes.
+// TestSyncTaskRetainsBlocksAcrossFollowUps checks that partial replies retain
+// cached blocks and each request contains exactly the missing hashes.
 func TestSyncTaskRetainsBlocksAcrossFollowUps(t *testing.T) {
 	task, chain, peer := newSyncTest(t, 4)
 	peer.blocks = func(_ context.Context, hashes []common.Hash) ([]*types.RootBlock, error) {
 		remaining := []common.Hash{peer.remote[1].Hash(), peer.remote[2].Hash()}
 		switch peer.blockCalls {
 		case 1:
-			return []*types.RootBlock{peer.remote[4], peer.remote[3]}, nil
+			return []*types.RootBlock{peer.remote[4]}, nil
 		case 2:
-			if !sameSyncHashes(hashes, remaining) {
+			if !sameSyncHashes(hashes, append(remaining, peer.remote[3].Hash())) {
 				return nil, errors.New("cached block was requested again")
 			}
-			return nil, nil
+			return []*types.RootBlock{peer.remote[3]}, nil
 		case 3:
 			if !sameSyncHashes(hashes, remaining) {
 				return nil, errors.New("follow-up lost its missing hashes")
@@ -703,8 +703,8 @@ func TestSyncTaskStopsOnEmptyHeaders(t *testing.T) {
 	}
 }
 
-// TestSyncTaskBoundsMissingBlockFollowUps checks both stalled and slowly
-// progressing peers stop after three requests in total.
+// TestSyncTaskBoundsMissingBlockFollowUps checks empty replies stop immediately
+// and slow partial progress is limited to three requests in total.
 func TestSyncTaskBoundsMissingBlockFollowUps(t *testing.T) {
 	for _, mode := range []string{"empty", "one missing", "slow progress"} {
 		t.Run(mode, func(t *testing.T) {
@@ -723,15 +723,16 @@ func TestSyncTaskBoundsMissingBlockFollowUps(t *testing.T) {
 				}
 				return nil, nil
 			}
-			want := "incomplete after 3 attempts: 1 blocks missing"
+			want, wantCalls := "root block download made no progress", 1
 			switch mode {
-			case "empty":
-				want = "incomplete after 3 attempts: 5 blocks missing"
+			case "one missing":
+				wantCalls = 2
 			case "slow progress":
 				want = "incomplete after 3 attempts: 2 blocks missing"
+				wantCalls = 3
 			}
 			requireSyncError(t, task, want)
-			if peer.blockCalls != 3 || len(chain.inserted) != 0 {
+			if peer.blockCalls != wantCalls || len(chain.inserted) != 0 {
 				t.Fatalf("made %d requests and %d imports for an incomplete batch", peer.blockCalls, len(chain.inserted))
 			}
 		})
@@ -772,7 +773,9 @@ func TestSyncTaskAncestorBounds(t *testing.T) {
 					t.Fatal("lost maximum-height target")
 				}
 			} else {
-				requireSyncError(t, task, "ancestor")
+				if err := requireSyncError(t, task, "ancestor"); !errors.Is(err, ErrSyncPeer) {
+					t.Fatalf("ancestor failure classification = %v, want ErrSyncPeer", err)
+				}
 				if len(chain.inserted) != 0 {
 					t.Fatal("imported without an ancestor")
 				}
@@ -1008,7 +1011,7 @@ func TestSyncTaskSkipsValidatedShards(t *testing.T) {
 // TestSyncTaskPreservesErrorsAndCompletedImports checks errors remain identifiable
 // and interruption retains the completed prefix without importing later roots.
 func TestSyncTaskPreservesErrorsAndCompletedImports(t *testing.T) {
-	for _, stage := range []string{"lookup", "headers", "blocks", "insert", "cancel"} {
+	for _, stage := range []string{"lookup", "headers", "blocks", "insert", "verify", "cancel"} {
 		t.Run(stage, func(t *testing.T) {
 			task, chain, peer := newSyncTest(t, 3)
 			sentinel := errors.New(stage)
@@ -1021,9 +1024,12 @@ func TestSyncTaskPreservesErrorsAndCompletedImports(t *testing.T) {
 				peer.headers = func(context.Context, uint64, uint32, uint32) (*qkcnet.RootHeadersResult, error) { return nil, sentinel }
 			case "blocks":
 				peer.blocks = func(context.Context, []common.Hash) ([]*types.RootBlock, error) { return nil, sentinel }
-			case "insert":
+			case "insert", "verify":
 				chain.onInsert = func(block *types.RootBlock) error {
 					if block.Number() == 2 {
+						if stage == "verify" {
+							return errors.Join(root.ErrBlockVerification, sentinel)
+						}
 						return sentinel
 					}
 					return nil
@@ -1037,7 +1043,7 @@ func TestSyncTaskPreservesErrorsAndCompletedImports(t *testing.T) {
 				t.Fatalf("error = %v, want %v", err, sentinel)
 			}
 			want := ErrSyncLocal
-			if stage == "headers" || stage == "blocks" {
+			if stage == "headers" || stage == "blocks" || stage == "verify" {
 				want = ErrSyncPeer
 			}
 			if stage == "cancel" {
@@ -1047,11 +1053,14 @@ func TestSyncTaskPreservesErrorsAndCompletedImports(t *testing.T) {
 			} else if !errors.Is(err, want) {
 				t.Fatalf("error classification = %v, want %v", err, want)
 			}
+			if stage == "verify" && (!errors.Is(err, root.ErrBlockVerification) || errors.Is(err, ErrSyncLocal)) {
+				t.Fatalf("verification failure was not preserved as a peer error: %v", err)
+			}
 			if stage == "blocks" && peer.blockCalls != 1 {
 				t.Fatal("retried a failed block RPC")
 			}
 			wantImported := 0
-			if stage == "insert" || stage == "cancel" {
+			if stage == "insert" || stage == "verify" || stage == "cancel" {
 				wantImported = 1
 			}
 			if len(chain.inserted) != wantImported {
