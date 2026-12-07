@@ -133,8 +133,9 @@ func (service *Service) Close() error {
 }
 
 // ClosePeer disconnects one peer without waiting for its handlers to return.
-// An unknown or already closed peer is harmless; the service retains ownership
-// of handler drain and removal from the peer map.
+// Keep the peer in the map until runPeer's deferred cleanup drains its handlers
+// and removes it, preventing reuse of the ID while old handlers still run.
+// An unknown or already closed peer is harmless.
 func (service *Service) ClosePeer(clusterPeerID uint64) {
 	service.mu.Lock()
 	peer := service.peers[clusterPeerID]
