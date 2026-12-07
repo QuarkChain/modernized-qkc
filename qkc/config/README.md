@@ -27,15 +27,6 @@ specified in TOML, use `build/bin/cluster --config qkc/config/devnet/master.toml
 Slave config paths resolve relative to the master TOML. Relative data paths
 resolve from the working directory.
 
-For production PoW, set `AdjustmentCutoff` (seconds) and `AdjustmentFactor` in
-the genesis configuration, under `[Root.Genesis.Config.PoSW]` for the root and
-`[Eth.Genesis.Config.QuarkChain.PoSW]` for each shard. The cutoff sets the time
-scale for difficulty adjustment, and the factor sets the size of each adjustment.
-All validators on a chain must agree on these values. For example, pyquarkchain
-pairs a 60-second root target with a cutoff of 40 and a factor of 1024, and a
-10-second shard target with a cutoff of 7 and a factor of 512 in its
-[mainnet configuration](https://github.com/QuarkChain/pyquarkchain/blob/master/mainnet/singularity/cluster_config_template.json#L66-L135).
-
 The master connects to the slaves over their private RPC endpoints. The launcher
 logs `Cluster ready` once the master has initialized all shard checkpoints.
 
