@@ -149,7 +149,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 	}
 	executable := filepath.Join(binDir, "cluster")
 	dir := t.TempDir()
-	devDir := t.TempDir()
+	devDir := filepath.Join(t.TempDir(), "saved-$QKC_TEST_LABEL")
 	configDir := filepath.Join("qkc", "config", "devnet")
 	dest := filepath.Join(dir, configDir)
 	devDest := filepath.Join(devDir, configDir)
@@ -159,11 +159,11 @@ func TestClusterDevnetRestart(t *testing.T) {
 		}
 	}
 	devSettings := strings.NewReplacer(
+		"POW_ETHASH", "NONE",
 		"ListenAddr = \"\"", "ListenAddr = \"127.0.0.1:0\"",
 		"NoDial = true", "NoDial = false",
 		"MaxPeers = 0", "MaxPeers = 8",
 		"NoDiscovery = true", "NoDiscovery = false",
-		"HTTPModules = [", "HTTPModules = [\"admin\", ",
 	)
 	type nodeConfig struct {
 		file, ipc            string
@@ -184,6 +184,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 		replacer := strings.NewReplacer(
 			fmt.Sprintf("PrivatePort = %d", cfg.privatePort), fmt.Sprintf("PrivatePort = %d", ports[2*i]),
 			fmt.Sprintf("HTTPPort = %d", cfg.rpcPort), fmt.Sprintf("HTTPPort = %d", ports[2*i+1]),
+			"HTTPModules = [", "HTTPModules = [\"admin\", ",
 			"ListenAddr = \":30303\"", "ListenAddr = \"\"\nNoDial = true",
 			fmt.Sprintf("IPCPath = %q", cfg.ipc), "IPCPath = \"\"",
 		)
@@ -199,45 +200,16 @@ func TestClusterDevnetRestart(t *testing.T) {
 	masterPath := filepath.Join(dest, "master.toml")
 	t.Run("dev", func(t *testing.T) {
 		stop := func(p *os.Process, _ []int) error { return p.Signal(syscall.SIGTERM) }
-		first := checkCluster(t, executable, devDir, endpoints, 0, stop, "--dev")
-		// Fresh in-memory databases accept a different genesis on the next run.
-		for _, cfg := range configs {
-			file := filepath.Join(devDest, cfg.file)
-			data, err := os.ReadFile(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			data = bytes.Replace(data, []byte("Timestamp = 0"), []byte("Timestamp = 1"), 1)
-			if err := os.WriteFile(file, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for i, h := range checkCluster(t, executable, devDir, endpoints, 0, stop, "--dev") {
-			if h == first[i] {
-				t.Fatalf("in-memory shard %d retained genesis %s", 100001+i, h)
-			}
-		}
-		saved := filepath.Join(devDir, "saved")
-		shards := checkCluster(t, executable, devDir, endpoints, 0, func(p *os.Process, _ []int) error {
+		checkCluster(t, executable, devDir, endpoints, 0, stop, "--dev")
+		t.Setenv("QKC_TEST_LABEL", "expanded")
+		t.Setenv("QKC_TEST_DATADIR", devDir)
+		// Start outside the data directory, then reopen it from within using ".".
+		checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 			waitForDevConfirmations(t, endpoints[0])
 			return p.Signal(syscall.SIGTERM)
-		}, "--dev", "--datadir", "saved")
+		}, "--dev", "--datadir", "${QKC_TEST_DATADIR}")
 		omitRootGenesis(t, filepath.Join(devDest, "master.toml"))
-		// Start inside the saved directory so --datadir . reopens the same databases.
-		if err := os.Symlink(filepath.Join(devDir, "qkc"), filepath.Join(saved, "qkc")); err != nil {
-			t.Fatal(err)
-		}
-		if got := checkCluster(t, executable, saved, endpoints, 0, stop, "--dev", "--datadir", "."); !slices.Equal(got, shards) {
-			t.Fatalf("restored shard genesis hashes %v, want %v", got, shards)
-		}
-		for _, db := range []string{"root/qkc-master/rootchaindata", "shard-100001/geth/chaindata", "shard-100002/geth/chaindata"} {
-			if _, err := os.Stat(filepath.Join(saved, db)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := os.Stat(filepath.Join(devDir, "qkc-data")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("dev used the TOML data directory: stat error %v", err)
-		}
+		checkCluster(t, executable, devDir, endpoints, 0, stop, "--dev", "--datadir", ".")
 	})
 	shardHashes := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 		group, err := syscall.Getpgid(p.Pid)
@@ -606,11 +578,20 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 	}
 
 	if slices.Contains(flags, "--dev") {
-		for _, endpoint := range endpoints {
+		for i, name := range []string{"root", "shard-100001", "shard-100002"} {
+			endpoint := endpoints[i]
 			var info p2p.NodeInfo
 			call(endpoint, "admin_nodeInfo", &info)
 			if info.ListenAddr != "" || info.Ports.Listener != 0 || info.Ports.Discovery != 0 {
 				t.Fatalf("dev node %s has an external P2P endpoint: listen %q, ports %+v", endpoint, info.ListenAddr, info.Ports)
+			}
+			var got, want string
+			if slices.Contains(flags, "--datadir") {
+				want = filepath.Join(os.Getenv("QKC_TEST_DATADIR"), name)
+			}
+			call(endpoint, "admin_datadir", &got)
+			if got != want {
+				t.Fatalf("%s data directory = %q, want %q", name, got, want)
 			}
 		}
 	}

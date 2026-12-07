@@ -99,7 +99,7 @@ func TestLoadMaster(t *testing.T) {
 
 func TestLoadDevnet(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
-		return strings.Replace(s, "POW_SIMULATE", "POW_ETHASH", 1)
+		return strings.Replace(s, "POW_SIMULATE", "NONE", 1)
 	})
 	cfg, err := LoadDevnet(path)
 	if err != nil {
