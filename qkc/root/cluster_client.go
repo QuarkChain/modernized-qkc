@@ -51,6 +51,9 @@ type ClusterClient interface {
 	// and coinbase amount reports. It must return when ctx is canceled.
 	// The shard implementation bounds each remote download batch separately;
 	// validation, delivery and reporting use the caller's context lifetime.
+	// TODO(sync): When implementing shard synchronization, distinguish external
+	// peer faults from cluster RPC, storage and report failures. Preserve the peer
+	// fault classification across RPC so root synchronization can identify it.
 	SyncShardBlocks(ctx context.Context, chainID *big.Int, hashes []common.Hash, clusterPeerID uint64) error
 
 	// GetUnconfirmedHeaderList collects unconfirmed shard headers from the cluster,

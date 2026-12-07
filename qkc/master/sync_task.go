@@ -228,7 +228,7 @@ func (t *SyncTask) findAncestor(ctx context.Context, tip *types.RootBlockHeader)
 		}
 	}
 	if best == nil {
-		return nil, fmt.Errorf("%w: no common root ancestor within staleness limit", ErrSyncReorg)
+		return nil, fmt.Errorf("%w: no common root ancestor within staleness limit", ErrSyncPeer)
 	}
 	return best, nil
 }
@@ -317,7 +317,8 @@ func (t *SyncTask) validateHeaders(parent *types.RootBlockHeader, headers []*typ
 // consecutive increasing heights and valid parent links. The batch must contain
 // at most qkc.RootBlockBatchSize headers.
 // Each request includes all remaining missing hashes; received blocks stay cached.
-// Give up after rootSyncBlockAttempts requests, even with partial progress.
+// Empty replies fail immediately. Otherwise give up after rootSyncBlockAttempts
+// requests, even with partial progress.
 func (t *SyncTask) downloadBlocks(ctx context.Context, headers []*types.RootBlockHeader) ([]*types.RootBlock, error) {
 	// This map holds only missing hashes and their final result positions.
 	hashToIndex := make(map[common.Hash]int, len(headers))
@@ -346,6 +347,9 @@ func (t *SyncTask) downloadBlocks(ctx context.Context, headers []*types.RootBloc
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if len(receivedBlocks) == 0 {
+			return nil, fmt.Errorf("%w: root block download made no progress", ErrSyncPeer)
 		}
 		if len(receivedBlocks) > len(hashToIndex) {
 			return nil, fmt.Errorf("%w: too many root blocks", ErrSyncPeer)
@@ -422,6 +426,8 @@ func (t *SyncTask) syncShardBlocks(ctx context.Context, block *types.RootBlock) 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		// TODO(sync): Map explicit peer faults to ErrSyncPeer once SyncShardBlocks
+		// exposes them separately from cluster RPC, storage and report failures.
 		return fmt.Errorf("%w: sync shard dependencies: %w", ErrSyncLocal, err)
 	}
 	// Reports are not deleted, so only missing blocks need rechecking.
@@ -462,7 +468,13 @@ func (t *SyncTask) addBlock(ctx context.Context, block *types.RootBlock) error {
 		return err
 	}
 	if err := t.rootChain.InsertBlock(block); err != nil {
-		return fmt.Errorf("%w: insert root block %x: %w", ErrSyncLocal, block.Hash(), err)
+		kind := ErrSyncLocal
+		if errors.Is(err, root.ErrBlockVerification) {
+			// Verification can also fail on local dependencies, such as DB/RPC reads.
+			// We accept disconnecting the peer in those cases to keep classification simple.
+			kind = ErrSyncPeer
+		}
+		return fmt.Errorf("%w: insert root block %x: %w", kind, block.Hash(), err)
 	}
 	return nil
 }

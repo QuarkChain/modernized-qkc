@@ -403,6 +403,23 @@ func TestRootInsertStaleHeightLimit(t *testing.T) {
 	}
 }
 
+func TestRootInsertMarksVerificationFailure(t *testing.T) {
+	f := newRootEnv(t)
+	if err := f.chain.Init(); err != nil {
+		t.Fatal(err)
+	}
+	header := f.block(f.genesis, 1).Header()
+	header.Difficulty.Clear()
+	block := types.NewRootBlock(header, nil, nil)
+	err := f.chain.InsertBlock(block)
+	if !errors.Is(err, ErrBlockVerification) {
+		t.Fatalf("verification failure classification lost through insertion: %v", err)
+	}
+	if qkcrawdb.HasRootBlock(f.db, block.Hash()) || len(f.client.broadcasts) != 0 {
+		t.Fatal("invalid block was stored or broadcast")
+	}
+}
+
 func TestRootInsertLocalFailureAndRetry(t *testing.T) {
 	for _, stage := range []string{"verify", "read", "put", "committing marker", "commit"} {
 		t.Run(stage, func(t *testing.T) {
@@ -421,8 +438,12 @@ func TestRootInsertLocalFailureAndRetry(t *testing.T) {
 			case "commit":
 				f.db.batchErr = failure
 			}
-			if err := f.chain.InsertBlock(block); !errors.Is(err, failure) {
+			err := f.chain.InsertBlock(block)
+			if !errors.Is(err, failure) {
 				t.Fatal("import error lost", err)
+			}
+			if errors.Is(err, ErrBlockVerification) != (stage == "verify") {
+				t.Fatalf("wrong verification stage classification: %v", err)
 			}
 			if !f.chain.Ready() {
 				t.Fatal("local failure disabled the chain")
