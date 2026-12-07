@@ -18,24 +18,126 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math/big"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/keystore"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
 	"github.com/ethereum/go-ethereum/node"
+	"github.com/ethereum/go-ethereum/qkc/master"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/naoina/toml"
 	"github.com/urfave/cli/v2"
 )
+
+type testRootMiningAPI struct {
+	signer   common.Address
+	round    atomic.Uint64
+	accepted chan common.Hash
+}
+
+type unavailableWork struct{}
+
+func (unavailableWork) Error() string  { return "work unavailable" }
+func (unavailableWork) ErrorCode() int { return master.MiningWorkUnavailableCode }
+
+func (api *testRootMiningAPI) GetWork(coinbase *common.Address) (*master.MiningWork, error) {
+	if coinbase != nil {
+		return nil, fmt.Errorf("expected the server to choose the coinbase, got %v", *coinbase)
+	}
+	round := api.round.Load()
+	if round >= 3 {
+		return nil, unavailableWork{}
+	}
+	return &master.MiningWork{
+		SealHash:    common.Hash{byte(round + 1)},
+		Number:      hexutil.Uint64(round + 1),
+		Difficulty:  (*hexutil.Big)(big.NewInt(100)),
+		DiffDivider: 100,
+	}, nil
+}
+
+func (api *testRootMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _ common.Hash, signature hexutil.Bytes) (bool, error) {
+	round := api.round.Load()
+	if hash != (common.Hash{byte(round + 1)}) {
+		return false, fmt.Errorf("unexpected work hash %s", hash)
+	}
+	key, err := crypto.SigToPub(hash[:], signature)
+	if err != nil || crypto.PubkeyToAddress(*key) != api.signer {
+		return false, fmt.Errorf("work was not signed by the configured signer")
+	}
+	api.round.Add(1)
+	if round == 0 {
+		return false, unavailableWork{}
+	}
+	api.accepted <- hash
+	return true, nil
+}
+
+func TestMineRootLoop(t *testing.T) {
+	dir := t.TempDir()
+	keys := keystore.NewKeyStore(dir, keystore.LightScryptN, keystore.LightScryptP)
+	signer, err := keys.NewAccount("test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	passwordFile := filepath.Join(dir, "password")
+	if err := os.WriteFile(passwordFile, []byte("test-password\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	api := &testRootMiningAPI{signer: signer.Address, accepted: make(chan common.Hash, 2)}
+	server := rpc.NewServer()
+	defer server.Stop()
+	if err := server.RegisterName("root", api); err != nil {
+		t.Fatal(err)
+	}
+	http := httptest.NewServer(server)
+	defer http.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	var output bytes.Buffer
+	app := &cli.App{Commands: []*cli.Command{mineCommand}, Writer: &output}
+	done := make(chan error, 1)
+	go func() {
+		done <- app.RunContext(ctx, []string{"qkc", "mine", "--root", "--loop", "--rpc", http.URL,
+			"--signer-keystore", signer.URL.Path, "--signer-password-file", passwordFile})
+	}()
+	for _, want := range []common.Hash{{2}, {3}} {
+		select {
+		case hash := <-api.accepted:
+			if hash != want {
+				t.Fatalf("accepted work %s, want %s", hash, want)
+			}
+		case err := <-done:
+			t.Fatalf("miner stopped before accepting %s: %v\n%s", want, err, &output)
+		case <-ctx.Done():
+			t.Fatal("miner did not submit both blocks:", ctx.Err())
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("stop miner: %v\n%s", err, &output)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("miner did not stop after cancellation")
+	}
+}
 
 func m1TestConfig(t *testing.T, chainID int) string {
 	t.Helper()

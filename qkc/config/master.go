@@ -52,10 +52,11 @@ var tomlSettings = toml.Config{
 // MasterConfig contains the master node settings and the configuration of each slave.
 // Slaves follow the consensus ChainIDs order.
 type MasterConfig struct {
-	Node      node.Config
-	NetworkID uint64
-	Genesis   *root.RootGenesis
-	Slaves    []SlaveConfig
+	Node         node.Config
+	NetworkID    uint64
+	RemoteMining bool
+	Genesis      *root.RootGenesis
+	Slaves       []SlaveConfig
 }
 
 // SlaveConfig holds the configuration path, shard genesis and private endpoint of a slave.
@@ -108,6 +109,7 @@ func LoadMaster(file string) (*MasterConfig, error) {
 		Root struct {
 			NetworkID    uint64
 			ShardConfigs []string
+			RemoteMining bool
 			Genesis      *rootGenesisTOML
 		}
 	}
@@ -128,7 +130,7 @@ func LoadMaster(file string) (*MasterConfig, error) {
 	if len(spec.Root.ShardConfigs) == 0 {
 		return nil, fmt.Errorf("%s: Root.ShardConfigs must list at least one slave", file)
 	}
-	cfg := &MasterConfig{Node: spec.Node, NetworkID: spec.Root.NetworkID}
+	cfg := &MasterConfig{Node: spec.Node, NetworkID: spec.Root.NetworkID, RemoteMining: spec.Root.RemoteMining}
 	var shared *params.QuarkChainConfig
 	indices := make(map[string]int)
 	endpoints := make(map[string]string)

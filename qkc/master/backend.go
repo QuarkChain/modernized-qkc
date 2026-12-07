@@ -33,6 +33,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/masternet"
 	"github.com/ethereum/go-ethereum/qkc/net/p2pnet"
@@ -58,6 +59,10 @@ type Backend struct {
 	logger       log.Logger
 
 	APIBackend *APIBackend
+
+	miner      *mining.PoWMiner // nil when remote mining is disabled
+	miningMu   sync.Mutex       // serializes mining RPC admission with Stop
+	miningRPCs sync.WaitGroup
 
 	initTasks    sync.WaitGroup
 	shutdownOnce sync.Once
@@ -154,6 +159,9 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
+	if cfg.RemoteMining {
+		b.miner = mining.NewPoWMiner(b.chain, mining.PoWMinerConfig{})
+	}
 	// TODO: Split Backend coordination from RootChain business handlers in both
 	// P2P and cluster services when wiring internal/external communication.
 	// Both services need Backend to coordinate with the other service; RootChain
@@ -244,11 +252,14 @@ func (b *Backend) WaitReady(ctx context.Context) error {
 // Start calls it to roll back failed startup; otherwise Node calls it once for a
 // successfully started backend. It is not a concurrent/repeated-call API.
 func (b *Backend) Stop() error {
+	b.miningMu.Lock()
 	b.cancel()
+	b.miningMu.Unlock()
 	b.p2pDiscovery.Close()
 	peerErr := b.p2pService.Close()
 	err := b.cluster.Stop()
 	b.initTasks.Wait()
+	b.miningRPCs.Wait()
 	b.chain.Close()
 	return errors.Join(peerErr, err, b.engine.Close(), b.db.Close())
 }
@@ -271,9 +282,13 @@ func (b *Backend) requestShutdown() {
 func (b *Backend) RootChain() *root.RootChain  { return b.chain }
 func (b *Backend) Engine() poswroot.RootEngine { return b.engine }
 
-// APIs exposes the read-only root RPC service for node to register and host.
+// APIs exposes root queries and, when enabled, remote mining.
 func (b *Backend) APIs() []rpc.API {
-	return []rpc.API{{Namespace: "root", Service: &API{backend: b.APIBackend}}}
+	apis := []rpc.API{{Namespace: "root", Service: &API{backend: b.APIBackend}}}
+	if b.miner != nil {
+		apis = append(apis, rpc.API{Namespace: "root", Service: &miningAPI{backend: b.APIBackend}})
+	}
+	return apis
 }
 
 // Protocols supplies the qkc/1 protocol registered by New before node.Start.
