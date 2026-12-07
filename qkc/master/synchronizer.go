@@ -19,9 +19,13 @@ package master
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/big"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/qkc/root"
+	"github.com/ethereum/go-ethereum/qkc/types"
 )
 
 var errSynchronizerClosed = errors.New("root synchronizer is closed")
@@ -29,16 +33,19 @@ var errSynchronizerClosed = errors.New("root synchronizer is closed")
 // Synchronizer coalesces tasks by peer and runs them serially in TD order.
 // Only AddTask enqueues work; header responses update the running task alone.
 // Its caller owns the shared components and must keep them alive until Close
-// returns. Tasks passed to it must use the same root chain.
+// returns.
 type Synchronizer struct {
-	rootChain syncBackend
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wake      chan struct{}
-	done      chan struct{}
+	rootChain     syncBackend
+	p2pClient     root.P2PClient
+	clusterClient root.ClusterClient
+	chainIDs      map[string]bool
+	ctx           context.Context
+	cancel        context.CancelFunc
+	wake          chan struct{}
+	done          chan struct{}
 
 	mu            sync.Mutex
-	tasks         map[uint64]*SyncTask
+	tasks         map[uint64]*types.RootBlockHeader
 	current       *SyncTask
 	currentCancel context.CancelFunc
 	started       bool
@@ -47,21 +54,32 @@ type Synchronizer struct {
 
 // NewSynchronizer prepares task storage and a lifetime bounded by callerCtx or
 // Close. Tasks may be queued immediately; Start launches the worker after Init.
-func NewSynchronizer(callerCtx context.Context, chain syncBackend) (*Synchronizer, error) {
+func NewSynchronizer(callerCtx context.Context, chainIDs []*big.Int, p2pClient root.P2PClient, clusterClient root.ClusterClient, chain syncBackend) (*Synchronizer, error) {
 	if err := callerCtx.Err(); err != nil {
 		return nil, err
 	}
-	if chain == nil {
-		return nil, errors.New("missing local root chain")
+	if p2pClient == nil || clusterClient == nil || chain == nil {
+		return nil, errors.New("missing sync client or root chain")
+	}
+	if len(chainIDs) == 0 {
+		return nil, errors.New("missing shard chain IDs")
+	}
+	// Build the set once from validated configuration; tasks share it read-only.
+	ids := make(map[string]bool, len(chainIDs))
+	for _, id := range chainIDs {
+		ids[id.String()] = true
 	}
 	ctx, cancel := context.WithCancel(callerCtx)
 	s := &Synchronizer{
-		rootChain: chain,
-		ctx:       ctx,
-		cancel:    cancel,
-		wake:      make(chan struct{}, 1),
-		done:      make(chan struct{}),
-		tasks:     make(map[uint64]*SyncTask),
+		rootChain:     chain,
+		p2pClient:     p2pClient,
+		clusterClient: clusterClient,
+		chainIDs:      ids,
+		ctx:           ctx,
+		cancel:        cancel,
+		wake:          make(chan struct{}, 1),
+		done:          make(chan struct{}),
+		tasks:         make(map[uint64]*types.RootBlockHeader),
 	}
 	return s, nil
 }
@@ -89,12 +107,10 @@ func (s *Synchronizer) Start() error {
 	return nil
 }
 
-// AddTask takes ownership of a new, unrun task created by NewSyncTask. The caller
-// must submit each instance only once and must not run, inspect or modify it
-// afterward. Repeated tip notifications require separate task instances.
+// AddTask copies a peer's tip and queues it for synchronization.
 // Older tips cannot replace heavier queued work for the same peer.
 // Tasks submitted before Start are cached until the worker is started.
-func (s *Synchronizer) AddTask(task *SyncTask) error {
+func (s *Synchronizer) AddTask(peerID uint64, header *types.RootBlockHeader) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -103,51 +119,51 @@ func (s *Synchronizer) AddTask(task *SyncTask) error {
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
-	if task == nil || task.targetHeader == nil {
-		return errors.New("missing sync task or target")
+	if peerID == 0 {
+		return errors.New("missing sync peer")
 	}
-	s.addTask(task)
-	return nil
-}
-
-// addTask merges pending work while mu is held. A separate notification from
-// the active peer remains queued unless its current task fails.
-func (s *Synchronizer) addTask(task *SyncTask) {
-	if tip := s.rootChain.RootTip(); tip != nil && task.targetHeader.TotalDifficulty.Cmp(&tip.TotalDifficulty) <= 0 {
-		return
+	if err := header.SanityCheck(); err != nil {
+		return fmt.Errorf("invalid sync target: %w", err)
 	}
-	if previous := s.tasks[task.peerID]; previous != nil {
-		if task.targetHeader.TotalDifficulty.Cmp(&previous.targetHeader.TotalDifficulty) < 0 || task.targetHeader.Hash() == previous.targetHeader.Hash() {
-			return
+	if tip := s.rootChain.RootTip(); tip != nil && header.TotalDifficulty.Cmp(&tip.TotalDifficulty) <= 0 {
+		return nil
+	}
+	if previous := s.tasks[peerID]; previous != nil {
+		if header.TotalDifficulty.Cmp(&previous.TotalDifficulty) < 0 || header.Hash() == previous.Hash() {
+			return nil
 		}
 	}
-	s.tasks[task.peerID] = task
+	// A notification from the active peer stays queued unless its task fails.
+	s.tasks[peerID] = types.CopyRootBlockHeader(header)
 	// One buffered signal is enough: the map retains all pending work, including
 	// notifications arriving before the worker starts waiting.
 	select {
 	case s.wake <- struct{}{}:
 	default:
 	}
+	return nil
 }
 
 // popBestTask drops obsolete tasks and removes the highest-TD task while mu is
 // held. Run rechecks the local tip because it may advance after selection.
-func (s *Synchronizer) popBestTask() *SyncTask {
+func (s *Synchronizer) popBestTask() (*SyncTask, error) {
 	tip := s.rootChain.RootTip()
-	var best *SyncTask
-	for peerID, task := range s.tasks {
-		if task.targetHeader.TotalDifficulty.Cmp(&tip.TotalDifficulty) <= 0 {
+	var best *types.RootBlockHeader
+	var bestPeerID uint64
+	for peerID, header := range s.tasks {
+		if header.TotalDifficulty.Cmp(&tip.TotalDifficulty) <= 0 {
 			delete(s.tasks, peerID)
 			continue
 		}
-		if best == nil || task.targetHeader.TotalDifficulty.Cmp(&best.targetHeader.TotalDifficulty) > 0 {
-			best = task
+		if best == nil || header.TotalDifficulty.Cmp(&best.TotalDifficulty) > 0 {
+			best, bestPeerID = header, peerID
 		}
 	}
-	if best != nil {
-		delete(s.tasks, best.peerID)
+	if best == nil {
+		return nil, nil
 	}
-	return best
+	delete(s.tasks, bestPeerID)
+	return NewSyncTask(best, bestPeerID, s.chainIDs, s.p2pClient, s.clusterClient, s.rootChain)
 }
 
 // loop owns task execution. Queue-to-active transitions happen under one lock,
@@ -167,7 +183,12 @@ func (s *Synchronizer) loop() {
 			s.mu.Unlock()
 			return
 		}
-		task := s.popBestTask()
+		task, err := s.popBestTask()
+		if err != nil {
+			s.mu.Unlock()
+			log.Error("Failed to create root sync task", "err", err)
+			continue
+		}
 		if task == nil {
 			s.mu.Unlock()
 			select {
@@ -180,7 +201,7 @@ func (s *Synchronizer) loop() {
 		s.current, s.currentCancel = task, cancel
 		s.mu.Unlock()
 
-		err := task.Run(taskCtx)
+		err = task.Run(taskCtx)
 
 		s.mu.Lock()
 		canceled := taskCtx.Err() != nil
@@ -192,7 +213,7 @@ func (s *Synchronizer) loop() {
 		cancel()
 		if err != nil && !canceled {
 			log.Warn("Root synchronization failed", "peer", task.peerID, "target", task.targetHeader.Hash(), "err", err)
-			task.p2pClient.ClosePeer(task.peerID)
+			s.p2pClient.ClosePeer(task.peerID)
 		}
 	}
 }
