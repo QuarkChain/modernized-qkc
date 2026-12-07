@@ -704,11 +704,12 @@ func TestBackendWaitReady(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	cfg, _ := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
+	cfg, slave := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
 		close(entered)
 		<-release
 		return nil
 	}})
+	cfg.Node.QKCDev = true
 	t.Cleanup(func() { once.Do(func() { close(release) }) })
 	b := newTestBackend(t, stack, cfg)
 	if err := stack.Start(); err != nil {
@@ -718,6 +719,16 @@ func TestBackendWaitReady(t *testing.T) {
 	case <-entered:
 	case <-testContext(t).Done():
 		t.Fatal("checkpoint initialization did not start")
+	}
+	// The report must reach the database while the checkpoint PONG is pending.
+	header := cfg.Slaves[0].Genesis.ToBlock().Header()
+	header.Number = big.NewInt(1)
+	wantAmount := uint256.NewInt(42)
+	if err := slave.SendShardBlockHeaderToMaster(testContext(t), header, wantAmount); err != nil {
+		t.Fatalf("report before PONG: %v", err)
+	}
+	if amount, err := b.RootChain().GetShardBlockCoinbaseAmount(header.Hash()); err != nil || amount == nil || amount.Cmp(wantAmount) != 0 {
+		t.Fatalf("report was not persisted before PONG: %v, %v", amount, err)
 	}
 	// A caller can time out while the shared initialization is still pending.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)

@@ -61,8 +61,8 @@ var (
 // backendCtx before calling Close. Configuration must match the engine and stay
 // unchanged after New. The caller must drain in-flight operations before closing
 // shared resources.
-// master.Backend calls Init after cluster connections are ready and before
-// allowing normal business activity.
+// master.Backend calls Init after cluster connections are ready. Root block
+// construction and import require successful initialization.
 type RootChain struct {
 	backendCtx context.Context
 	config     *params.QuarkChainConfig
@@ -611,14 +611,16 @@ func (c *RootChain) GetLastConfirmedShardBlocks(hash common.Hash) (map[string]co
 	return confirmed, nil
 }
 
-// AddShardBlockHeader records a block already validated by a configured shard.
+// AddShardBlockHeader records the coinbase amount for a block already validated
+// by a configured shard. Reports are keyed by block hash and can be stored
+// before Init completes.
 // Service supplies the configured connection identity; root binds the header's
 // chain ID to that source without repeating shard consensus validation.
 // Failures are handler errors, not recoverable business rejections. Avoid
 // chainmu because a root insertion may itself be awaiting a shard RPC. The
 // backend drains Service handlers before releasing the database.
 func (c *RootChain) AddShardBlockHeader(sourceChainID *big.Int, header *coretypes.Header, amount *uint256.Int) error {
-	if !c.Ready() {
+	if c.stopping.Load() || c.backendCtx.Err() != nil {
 		return errChainNotReady
 	}
 	if header == nil {

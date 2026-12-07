@@ -575,7 +575,7 @@ func TestServiceUint256Values(t *testing.T) {
 	}
 }
 
-func TestServiceBroadcastUnavailable(t *testing.T) {
+func TestServiceRejectsCallsWhileUnavailable(t *testing.T) {
 	for _, s := range []*Service{
 		{},
 		{state: serviceStateStarting, conns: map[string]*SlaveConn{"1": {}}},
@@ -593,6 +593,10 @@ func TestServiceBroadcastUnavailable(t *testing.T) {
 		}
 		if result, err := s.GetRootChainStakes(slaveTestContext(t), big.NewInt(1), common.Address{}, common.Hash{}); result != nil || err == nil || err.Error() != "master service is not ready" {
 			t.Fatalf("unavailable cluster stakes query: result=%v, err=%v", result, err)
+		}
+		s.backend = new(serviceBackend)
+		if err := s.AddShardBlockHeader(big.NewInt(1), testHeader(), uint256.NewInt(1)); err == nil {
+			t.Fatal("unavailable cluster forwarded shard report")
 		}
 	}
 }
