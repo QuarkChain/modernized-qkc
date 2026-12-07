@@ -28,7 +28,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/poswroot"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
@@ -42,7 +41,6 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/root"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rpc"
-	"github.com/holiman/uint256"
 )
 
 // Backend owns the root chain, engine, database and cluster service. Node owns
@@ -74,7 +72,7 @@ type Backend struct {
 
 var (
 	_ node.Lifecycle          = (*Backend)(nil)
-	_ masternet.MasterBackend = (*Backend)(nil)
+	_ masternet.MasterBackend = (*root.RootChain)(nil)
 	_ root.ClusterClient      = (*masternet.Service)(nil)
 	_ p2pnet.MasterBackend    = (*Backend)(nil)
 )
@@ -199,7 +197,7 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 // Node serializes lifecycle calls, so task registration finishes before Stop
 // can wait on it; the backend needs no separate lifecycle lock or state machine.
 func (b *Backend) Start() error {
-	if err := b.cluster.Start(b); err != nil {
+	if err := b.cluster.Start(b.chain); err != nil {
 		b.initErr = err
 		close(b.initDone)
 		return errors.Join(err, b.Stop())
@@ -290,17 +288,6 @@ func (b *Backend) requestShutdown() {
 // coordinate their work with the backend lifecycle; they must not close them.
 func (b *Backend) RootChain() *root.RootChain  { return b.chain }
 func (b *Backend) Engine() poswroot.RootEngine { return b.engine }
-
-// AddShardBlockHeader accepts a dev shard's first report even when another
-// shard is still acknowledging the startup checkpoint.
-func (b *Backend) AddShardBlockHeader(chainID *big.Int, header *types.Header, amount *uint256.Int) error {
-	if b.devMiner != nil {
-		if err := b.WaitReady(b.ctx); err != nil {
-			return err
-		}
-	}
-	return b.chain.AddShardBlockHeader(chainID, header, amount)
-}
 
 // APIs exposes the read-only root RPC service for node to register and host.
 func (b *Backend) APIs() []rpc.API {
