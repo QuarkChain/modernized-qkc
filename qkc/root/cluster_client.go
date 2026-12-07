@@ -49,6 +49,9 @@ type ClusterClient interface {
 	// shard. Returns success only after all requested blocks are validated,
 	// cross-shard delivery is complete, and master has acknowledged their header
 	// and coinbase amount reports. It must return when ctx is canceled.
+	// TODO(sync): When implementing shard synchronization, distinguish external
+	// peer faults from cluster RPC, storage and report failures. Preserve the peer
+	// fault classification across RPC so root synchronization can identify it.
 	SyncShardBlocks(ctx context.Context, chainID *big.Int, hashes []common.Hash, clusterPeerID uint64) error
 
 	// GetUnconfirmedHeaderList collects unconfirmed shard headers from the cluster,

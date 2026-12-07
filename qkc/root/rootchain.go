@@ -50,6 +50,9 @@ const (
 )
 
 var (
+	// ErrBlockVerification identifies VerifyBlock failures, including errors from
+	// dependencies used during verification.
+	ErrBlockVerification   = errors.New("verify root block")
 	ErrRootDataMissing     = errors.New("missing root chain data")
 	ErrNotImplemented      = errors.New("root chain: function not implemented")
 	errChainNotInitialized = errors.New("root chain is not initialized")
@@ -334,7 +337,7 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 		// Reader methods do not acquire chainmu, so engine queries can run while
 		// insertion holds the write lock without reentering it.
 		if err := c.engine.VerifyBlock(c.backendCtx, c, block); err != nil {
-			return fmt.Errorf("verify root block: %w", err)
+			return fmt.Errorf("%w: %w", ErrBlockVerification, err)
 		}
 		confirmed, err := c.readConfirmations(block.ParentHash())
 		if err != nil {
