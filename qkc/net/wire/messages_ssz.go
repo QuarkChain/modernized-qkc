@@ -584,6 +584,165 @@ func (c *ConnectToSlavesResponse) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	return nil
 }
 
+func (c *CreateVirtualConnRequest) SizeSSZ() int {
+	size := 8
+
+	return size
+}
+
+func (c *CreateVirtualConnRequest) MarshalSSZ() ([]byte, error) {
+	buf := make([]byte, c.SizeSSZ())
+	return c.MarshalSSZTo(buf[:0])
+}
+
+func (c *CreateVirtualConnRequest) MarshalSSZTo(dst []byte) ([]byte, error) {
+	var err error
+
+	// Field 0: ClusterPeerID
+	dst = binary.LittleEndian.AppendUint64(dst, c.ClusterPeerID)
+
+	return dst, err
+}
+
+func (c *CreateVirtualConnRequest) UnmarshalSSZ(buf []byte) error {
+	var err error
+	size := uint64(len(buf))
+	if size != 8 {
+		return ssz.ErrSize
+	}
+
+	sszSlice0 := buf[0:8] // c.ClusterPeerID
+
+	// Field 0: ClusterPeerID
+	c.ClusterPeerID = binary.LittleEndian.Uint64(sszSlice0)
+	return err
+}
+
+func (c *CreateVirtualConnRequest) HashTreeRoot() ([32]byte, error) {
+	hh := ssz.DefaultHasherPool.Get()
+	if err := c.HashTreeRootWith(hh); err != nil {
+		ssz.DefaultHasherPool.Put(hh)
+		return [32]byte{}, err
+	}
+	root, err := hh.HashRoot()
+	ssz.DefaultHasherPool.Put(hh)
+	return root, err
+}
+
+func (c *CreateVirtualConnRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
+	indx := hh.Index()
+	// Field 0: ClusterPeerID
+	hh.PutUint64(c.ClusterPeerID)
+	hh.Merkleize(indx)
+	return nil
+}
+
+func (c *CreateVirtualConnResponse) SizeSSZ() int {
+	size := 4
+
+	return size
+}
+
+func (c *CreateVirtualConnResponse) MarshalSSZ() ([]byte, error) {
+	buf := make([]byte, c.SizeSSZ())
+	return c.MarshalSSZTo(buf[:0])
+}
+
+func (c *CreateVirtualConnResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
+	var err error
+
+	// Field 0: ErrorCode
+	dst = binary.LittleEndian.AppendUint32(dst, c.ErrorCode)
+
+	return dst, err
+}
+
+func (c *CreateVirtualConnResponse) UnmarshalSSZ(buf []byte) error {
+	var err error
+	size := uint64(len(buf))
+	if size != 4 {
+		return ssz.ErrSize
+	}
+
+	sszSlice0 := buf[0:4] // c.ErrorCode
+
+	// Field 0: ErrorCode
+	c.ErrorCode = binary.LittleEndian.Uint32(sszSlice0)
+	return err
+}
+
+func (c *CreateVirtualConnResponse) HashTreeRoot() ([32]byte, error) {
+	hh := ssz.DefaultHasherPool.Get()
+	if err := c.HashTreeRootWith(hh); err != nil {
+		ssz.DefaultHasherPool.Put(hh)
+		return [32]byte{}, err
+	}
+	root, err := hh.HashRoot()
+	ssz.DefaultHasherPool.Put(hh)
+	return root, err
+}
+
+func (c *CreateVirtualConnResponse) HashTreeRootWith(hh *ssz.Hasher) (err error) {
+	indx := hh.Index()
+	// Field 0: ErrorCode
+	hh.PutUint32(c.ErrorCode)
+	hh.Merkleize(indx)
+	return nil
+}
+
+func (c *DestroyVirtualConnCommand) SizeSSZ() int {
+	size := 8
+
+	return size
+}
+
+func (c *DestroyVirtualConnCommand) MarshalSSZ() ([]byte, error) {
+	buf := make([]byte, c.SizeSSZ())
+	return c.MarshalSSZTo(buf[:0])
+}
+
+func (c *DestroyVirtualConnCommand) MarshalSSZTo(dst []byte) ([]byte, error) {
+	var err error
+
+	// Field 0: ClusterPeerID
+	dst = binary.LittleEndian.AppendUint64(dst, c.ClusterPeerID)
+
+	return dst, err
+}
+
+func (c *DestroyVirtualConnCommand) UnmarshalSSZ(buf []byte) error {
+	var err error
+	size := uint64(len(buf))
+	if size != 8 {
+		return ssz.ErrSize
+	}
+
+	sszSlice0 := buf[0:8] // c.ClusterPeerID
+
+	// Field 0: ClusterPeerID
+	c.ClusterPeerID = binary.LittleEndian.Uint64(sszSlice0)
+	return err
+}
+
+func (c *DestroyVirtualConnCommand) HashTreeRoot() ([32]byte, error) {
+	hh := ssz.DefaultHasherPool.Get()
+	if err := c.HashTreeRootWith(hh); err != nil {
+		ssz.DefaultHasherPool.Put(hh)
+		return [32]byte{}, err
+	}
+	root, err := hh.HashRoot()
+	ssz.DefaultHasherPool.Put(hh)
+	return root, err
+}
+
+func (c *DestroyVirtualConnCommand) HashTreeRootWith(hh *ssz.Hasher) (err error) {
+	indx := hh.Index()
+	// Field 0: ClusterPeerID
+	hh.PutUint64(c.ClusterPeerID)
+	hh.Merkleize(indx)
+	return nil
+}
+
 func (c *AddShardBlockHeaderRequest) SizeSSZ() int {
 	size := 36
 	size += len(c.ShardBlockHeader)

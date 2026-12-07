@@ -101,7 +101,7 @@ func virtualMaster(t *testing.T) (*MasterConn, net.Conn, *virtualConnRegistry) {
 	registry := &virtualConnRegistry{peers: make(map[uint64]*VirtualConn)}
 	master, err := NewMasterConn(MasterConnConfig{
 		Conn: local, LocalChainID: big.NewInt(1),
-		Handler: &masterTestHandler{}, SlaveDialer: testSlaveDialer{}, VirtualConnResolver: registry,
+		Handler: &masterTestHandler{}, CommHandler: testMasterCommHandler{}, VirtualConnResolver: registry,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -438,6 +438,22 @@ func (backend *mockSlaveBackend) GetUnconfirmedHeaderList() ([]*types.Header, er
 	return nil, errors.New("unexpected GetUnconfirmedHeaderList")
 }
 
+func (*mockSlaveBackend) NewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+	return errors.New("unexpected NewTip")
+}
+
+func (*mockSlaveBackend) NewTransactions(types.Transactions) error {
+	return errors.New("unexpected NewTransactions")
+}
+
+func (*mockSlaveBackend) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
+	return nil, errors.New("unexpected GetShardHeaders")
+}
+
+func (*mockSlaveBackend) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
+	return nil, errors.New("unexpected GetShardBlocks")
+}
+
 func (backend *mockSlaveBackend) AddXshardTxList(hash common.Hash, deposits []*types.DepositTx) error {
 	if backend.onXshard != nil {
 		return backend.onXshard(hash, deposits)

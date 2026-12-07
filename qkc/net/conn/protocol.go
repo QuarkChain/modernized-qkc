@@ -29,14 +29,24 @@ import (
 // all cluster connection types. Handlers define which requests each side accepts.
 func ClusterSerializers() map[byte]*OpSerializer {
 	return map[byte]*OpSerializer{
-		byte(wire.ClusterOpPing):                   OpSerializerFor[wire.PingRequest, wire.PongResponse](byte(wire.ClusterOpPong)),
-		byte(wire.ClusterOpConnectToSlavesRequest): OpSerializerFor[wire.ConnectToSlavesRequest, wire.ConnectToSlavesResponse](byte(wire.ClusterOpConnectToSlavesResponse)),
+		byte(wire.ClusterOpPing):                      OpSerializerFor[wire.PingRequest, wire.PongResponse](byte(wire.ClusterOpPong)),
+		byte(wire.ClusterOpConnectToSlavesRequest):    OpSerializerFor[wire.ConnectToSlavesRequest, wire.ConnectToSlavesResponse](byte(wire.ClusterOpConnectToSlavesResponse)),
+		byte(wire.ClusterOpCreateVirtualConnRequest):  OpSerializerFor[wire.CreateVirtualConnRequest, wire.CreateVirtualConnResponse](byte(wire.ClusterOpCreateVirtualConnResponse)),
+		byte(wire.ClusterOpDestroyVirtualConnCommand): OpSerializerFor[wire.DestroyVirtualConnCommand, wire.DestroyVirtualConnCommand](byte(wire.ClusterOpDestroyVirtualConnCommand)),
 
 		byte(wire.ClusterOpAddRootBlockRequest):          OpSerializerFor[wire.AddRootBlockRequest, wire.AddRootBlockResponse](byte(wire.ClusterOpAddRootBlockResponse)),
 		byte(wire.ClusterOpGetUnconfirmedHeadersRequest): OpSerializerFor[wire.GetUnconfirmedHeadersRequest, wire.GetUnconfirmedHeadersResponse](byte(wire.ClusterOpGetUnconfirmedHeadersResponse)),
 		byte(wire.ClusterOpGetRootChainStakesRequest):    OpSerializerFor[wire.GetRootChainStakesRequest, wire.GetRootChainStakesResponse](byte(wire.ClusterOpGetRootChainStakesResponse)),
 		byte(wire.ClusterOpAddShardBlockHeaderRequest):   OpSerializerFor[wire.AddShardBlockHeaderRequest, wire.AddShardBlockHeaderResponse](byte(wire.ClusterOpAddShardBlockHeaderResponse)),
 		byte(wire.ClusterOpAddXshardTxListRequest):       OpSerializerFor[wire.AddXshardTxListRequest, wire.AddXshardTxListResponse](byte(wire.ClusterOpAddXshardTxListResponse)),
+	}
+}
+
+// ClusterNonRPCOps identifies cluster commands that never receive a response.
+// Use it together with ClusterSerializers on every cluster connection.
+func ClusterNonRPCOps() map[byte]struct{} {
+	return map[byte]struct{}{
+		byte(wire.ClusterOpDestroyVirtualConnCommand): {},
 	}
 }
 

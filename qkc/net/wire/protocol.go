@@ -76,6 +76,12 @@ func NewClusterMessage(op ClusterOp) (SSZMessage, error) {
 		return &ConnectToSlavesRequest{}, nil
 	case ClusterOpConnectToSlavesResponse:
 		return &ConnectToSlavesResponse{}, nil
+	case ClusterOpCreateVirtualConnRequest:
+		return &CreateVirtualConnRequest{}, nil
+	case ClusterOpCreateVirtualConnResponse:
+		return &CreateVirtualConnResponse{}, nil
+	case ClusterOpDestroyVirtualConnCommand:
+		return &DestroyVirtualConnCommand{}, nil
 	case ClusterOpAddRootBlockRequest:
 		return &AddRootBlockRequest{}, nil
 	case ClusterOpAddRootBlockResponse:

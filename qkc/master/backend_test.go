@@ -68,6 +68,16 @@ func (*testShard) GetRootChainStakes(common.Address, common.Hash) (*uint256.Int,
 func (*testShard) GetUnconfirmedHeaderList() ([]*coretypes.Header, error)    { return nil, nil }
 func (*testShard) AddXshardTxList(common.Hash, []*coretypes.DepositTx) error { return nil }
 
+func (*testShard) NewTip(*qkctypes.RootBlockHeader, *coretypes.Header) error { return nil }
+
+func (*testShard) NewTransactions(coretypes.Transactions) error { return nil }
+
+func (*testShard) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*coretypes.Header, error) {
+	return nil, nil
+}
+
+func (*testShard) GetShardBlocks([]common.Hash) ([]*coretypes.Block, error) { return nil, nil }
+
 func newTestNode(t *testing.T, engine string, configure ...func(*node.Config)) *node.Node {
 	t.Helper()
 	cfg := &node.Config{

@@ -7,7 +7,7 @@ hand.
 ## Workflow
 
 1. Add a unique opcode in `opcode.go` if the operation is new. Use `ClusterOp`
-   for cluster RPCs and `CommandOp` for peer commands.
+   for cluster RPCs and commands, and `CommandOp` for peer commands.
 2. Add the message struct to `messages.go` with fields in protocol order. Add
    `ssz-max` tags to variable-length fields and document the inner codec of
    any `Data` field. Use the field rules below when choosing Go types.
@@ -47,7 +47,7 @@ a payload or encoding buffer. A rejected write returns `ErrInvalidFrame`
 before emitting any bytes. The business layer owns request sizing, message
 splitting, response batching, and handling partial responses.
 
-Future virtual peer connections will multiplex frames by `ClusterPeerID` over
+Virtual peer connections multiplex frames by `ClusterPeerID` over
 the real Master–Slave TCP connection and share its frame codec. A local frame
 validation error when sending a request or response must leave the shared TCP
 connection usable.

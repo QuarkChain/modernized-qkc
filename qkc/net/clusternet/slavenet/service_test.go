@@ -57,6 +57,22 @@ type serviceBackend struct {
 	release  chan struct{}
 }
 
+func (*serviceBackend) NewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+	return errors.New("unexpected NewTip")
+}
+
+func (*serviceBackend) NewTransactions(types.Transactions) error {
+	return errors.New("unexpected NewTransactions")
+}
+
+func (*serviceBackend) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
+	return nil, errors.New("unexpected GetShardHeaders")
+}
+
+func (*serviceBackend) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
+	return nil, errors.New("unexpected GetShardBlocks")
+}
+
 func (b *serviceBackend) Init(*qkctypes.RootBlock) error { b.inits.Add(1); return b.initErr }
 func (b *serviceBackend) AddRootBlock(*qkctypes.RootBlock) (bool, error) {
 	b.roots.Add(1)
@@ -112,16 +128,10 @@ func serviceMaster(t *testing.T, s *Service, handler conn.TypedHandler) *conn.Ba
 		}
 	}
 	remote := conn.NewBaseConn(conn.Config{
-		Transport: transport,
-		Serializers: map[byte]*conn.OpSerializer{
-			byte(wire.ClusterOpPing):                         conn.OpSerializerFor[wire.PingRequest, wire.PongResponse](byte(wire.ClusterOpPong)),
-			byte(wire.ClusterOpConnectToSlavesRequest):       conn.OpSerializerFor[wire.ConnectToSlavesRequest, wire.ConnectToSlavesResponse](byte(wire.ClusterOpConnectToSlavesResponse)),
-			byte(wire.ClusterOpAddRootBlockRequest):          conn.OpSerializerFor[wire.AddRootBlockRequest, wire.AddRootBlockResponse](byte(wire.ClusterOpAddRootBlockResponse)),
-			byte(wire.ClusterOpGetRootChainStakesRequest):    conn.OpSerializerFor[wire.GetRootChainStakesRequest, wire.GetRootChainStakesResponse](byte(wire.ClusterOpGetRootChainStakesResponse)),
-			byte(wire.ClusterOpGetUnconfirmedHeadersRequest): conn.OpSerializerFor[wire.GetUnconfirmedHeadersRequest, wire.GetUnconfirmedHeadersResponse](byte(wire.ClusterOpGetUnconfirmedHeadersResponse)),
-			byte(wire.ClusterOpAddShardBlockHeaderRequest):   conn.OpSerializerFor[wire.AddShardBlockHeaderRequest, wire.AddShardBlockHeaderResponse](byte(wire.ClusterOpAddShardBlockHeaderResponse)),
-		},
-		Handlers: map[byte]conn.TypedHandler{byte(wire.ClusterOpAddShardBlockHeaderRequest): handler},
+		Transport:   transport,
+		Serializers: conn.ClusterSerializers(),
+		NonRPCOps:   conn.ClusterNonRPCOps(),
+		Handlers:    map[byte]conn.TypedHandler{byte(wire.ClusterOpAddShardBlockHeaderRequest): handler},
 	})
 	remote.Start()
 	t.Cleanup(remote.Close)

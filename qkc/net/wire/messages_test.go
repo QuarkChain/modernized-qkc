@@ -43,6 +43,9 @@ func TestNewClusterMessageRegistry(t *testing.T) {
 		{ClusterOpPong, &PongResponse{}},
 		{ClusterOpConnectToSlavesRequest, &ConnectToSlavesRequest{}},
 		{ClusterOpConnectToSlavesResponse, &ConnectToSlavesResponse{}},
+		{ClusterOpCreateVirtualConnRequest, &CreateVirtualConnRequest{}},
+		{ClusterOpCreateVirtualConnResponse, &CreateVirtualConnResponse{}},
+		{ClusterOpDestroyVirtualConnCommand, &DestroyVirtualConnCommand{}},
 		{ClusterOpAddRootBlockRequest, &AddRootBlockRequest{}},
 		{ClusterOpAddRootBlockResponse, &AddRootBlockResponse{}},
 		{ClusterOpGetUnconfirmedHeadersRequest, &GetUnconfirmedHeadersRequest{}},
@@ -64,8 +67,33 @@ func TestNewClusterMessageRegistry(t *testing.T) {
 		}
 	}
 
-	if _, err := NewClusterMessage(ClusterOp(0x99)); err == nil {
+	if _, err := NewClusterMessage(ClusterOp(0x98)); err == nil {
 		t.Fatal("NewClusterMessage: unknown opcode must be rejected")
+	}
+}
+
+func TestVirtualConnMessagesSSZ(t *testing.T) {
+	for _, entry := range []struct {
+		message SSZMessage
+		golden  []byte
+	}{
+		{&CreateVirtualConnRequest{ClusterPeerID: 0x0807060504030201}, []byte{1, 2, 3, 4, 5, 6, 7, 8}},
+		{&CreateVirtualConnResponse{ErrorCode: 0x04030201}, []byte{1, 2, 3, 4}},
+		{&DestroyVirtualConnCommand{ClusterPeerID: 0x0807060504030201}, []byte{1, 2, 3, 4, 5, 6, 7, 8}},
+	} {
+		t.Run(fmt.Sprintf("%T", entry.message), func(t *testing.T) {
+			roundTripSSZ(t, entry.message)
+			encoded := mustMarshalSSZ(t, entry.message)
+			if !bytes.Equal(encoded, entry.golden) {
+				t.Fatalf("encoding %x, want %x", encoded, entry.golden)
+			}
+			if err := entry.message.UnmarshalSSZ(encoded[:len(encoded)-1]); err == nil {
+				t.Fatal("accepted truncated message")
+			}
+			if err := entry.message.UnmarshalSSZ(append(encoded, 0)); err == nil {
+				t.Fatal("accepted oversized message")
+			}
+		})
 	}
 }
 
