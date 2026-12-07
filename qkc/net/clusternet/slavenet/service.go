@@ -47,10 +47,7 @@ type ShardBackend interface {
 	GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error)
 	GetUnconfirmedHeaderList() ([]*types.Header, error)
 	AddXshardTxList(common.Hash, []*types.DepositTx) error
-	NewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
-	NewTransactions(transactions types.Transactions) error
-	GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error)
-	GetShardBlocks(hashes []common.Hash) ([]*types.Block, error)
+	VirtualRequestHandler
 }
 
 // ServiceConfig supplies validated deployment settings, not wire messages.
@@ -276,6 +273,13 @@ func (s *Service) SendShardBlockHeaderToMaster(ctx context.Context, header *type
 	return master.SendAddShardBlockHeader(ctx, header, amount)
 }
 
+// PeerTips returns independent tip snapshots keyed by active virtual peer ID.
+func (s *Service) PeerTips() map[uint64]qkcnet.PeerTip {
+	return s.virtualManager.peerTips()
+}
+
+// SendNewTip announces the local tips to one virtual peer. Callers can use
+// PeerTips to select recipients and call SendNewTip once per selected peer.
 func (s *Service) SendNewTip(clusterPeerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
 	peer := s.virtualManager.Lookup(clusterPeerID)
 	if peer == nil {
@@ -284,12 +288,12 @@ func (s *Service) SendNewTip(clusterPeerID uint64, rootTip *qkctypes.RootBlockHe
 	return peer.SendNewTip(rootTip, shardTip)
 }
 
-func (s *Service) SendTransactions(clusterPeerID uint64, transactions types.Transactions) error {
-	peer := s.virtualManager.Lookup(clusterPeerID)
-	if peer == nil {
-		return fmt.Errorf("no virtual connection for peer %d", clusterPeerID)
-	}
-	return peer.SendTransactions(transactions)
+// BroadcastTransactions sends accepted transactions to all active virtual peers
+// except those in excludePeerIDs. Omit exclusions for locally submitted
+// transactions, and pass the source peer ID when relaying received transactions.
+// A send failure does not stop delivery to the remaining peers.
+func (s *Service) BroadcastTransactions(transactions types.Transactions, excludePeerIDs ...uint64) error {
+	return s.virtualManager.broadcastTransactions(transactions, excludePeerIDs)
 }
 
 func (s *Service) SendGetShardHeaders(ctx context.Context, clusterPeerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {

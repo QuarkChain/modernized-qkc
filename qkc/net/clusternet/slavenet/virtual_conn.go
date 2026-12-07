@@ -21,24 +21,26 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rlp"
 )
 
-// VirtualRequestHandler handles decoded shard traffic. Implementations bind
-// any required peer context when constructed. Calls may run concurrently and
+// VirtualRequestHandler handles decoded shard traffic. The notification methods
+// receive the source peer ID. Calls may run concurrently and
 // out of arrival order. Errors close only this virtual connection.
 // Retrieval handlers must bound lookup work and encoded response size to fit
 // wire.MaxP2PPayloadLen. Queries may return fewer items than requested.
 type VirtualRequestHandler interface {
-	NewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
-	NewTransactions(transactions types.Transactions) error
+	NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
+	NewTransactions(peerID uint64, transactions types.Transactions) error
 	GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error)
 	GetShardBlocks(hashes []common.Hash) ([]*types.Block, error)
 }
@@ -60,6 +62,9 @@ type VirtualConn struct {
 	*conn.BaseConn
 	transport *virtualTransport
 	handler   VirtualRequestHandler
+
+	tipMu   sync.Mutex
+	lastTip qkcnet.PeerTip
 }
 
 // NewVirtualConn wraps a peer route without starting its reader. The caller must
@@ -91,6 +96,17 @@ func NewVirtualConn(cfg VirtualConnConfig) (*VirtualConn, error) {
 }
 
 func (peer *VirtualConn) ClusterPeerID() uint64 { return peer.transport.clusterPeerID }
+
+func (peer *VirtualConn) tipSnapshot() qkcnet.PeerTip {
+	peer.tipMu.Lock()
+	tip := peer.lastTip
+	peer.tipMu.Unlock()
+	if tip.RootTip != nil {
+		tip.RootTip = qkctypes.CopyRootBlockHeader(tip.RootTip)
+		tip.ShardTip = types.CopyHeader(tip.ShardTip)
+	}
+	return tip
+}
 
 // HandleFrame queues a frame already routed by MasterConn without executing
 // business logic or blocking its reader. The caller transfers ownership of the
@@ -193,7 +209,14 @@ func (peer *VirtualConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, err
 	if err := rlp.DecodeBytes(command.ShardTip, shardTip); err != nil {
 		return nil, fmt.Errorf("decode shard tip: %w", err)
 	}
-	return nil, peer.handler.NewTip(rootTip, shardTip)
+	tip := qkcnet.PeerTip{
+		RootTip:  qkctypes.CopyRootBlockHeader(rootTip),
+		ShardTip: types.CopyHeader(shardTip),
+	}
+	peer.tipMu.Lock()
+	peer.lastTip = tip
+	peer.tipMu.Unlock()
+	return nil, peer.handler.NewTip(peer.ClusterPeerID(), rootTip, shardTip)
 }
 
 func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMessage, error) {
@@ -201,7 +224,7 @@ func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMes
 	if err := rlp.DecodeBytes(req.(*wire.NewTransactionsCommand).Transactions, &transactions); err != nil {
 		return nil, fmt.Errorf("decode transactions: %w", err)
 	}
-	return nil, peer.handler.NewTransactions(transactions)
+	return nil, peer.handler.NewTransactions(peer.ClusterPeerID(), transactions)
 }
 
 func (peer *VirtualConn) handleGetShardHeaders(req wire.SSZMessage) (wire.SSZMessage, error) {

@@ -307,13 +307,13 @@ func (s *Shard) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 }
 
 // NewTip handles a peer's root and shard tip announcement.
-func (s *Shard) NewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
+func (s *Shard) NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
 	// TODO: Submit the announced tips to shard synchronization.
 	return nil
 }
 
 // NewTransactions handles transactions received from a peer.
-func (s *Shard) NewTransactions(transactions types.Transactions) error {
+func (s *Shard) NewTransactions(peerID uint64, transactions types.Transactions) error {
 	// TODO: Submit the transactions to the shard transaction pool.
 	return nil
 }

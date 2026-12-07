@@ -120,11 +120,11 @@ func (b *serviceShard) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 }
 func (b *serviceShard) AddXshardTxList(common.Hash, []*types.DepositTx) error { return nil }
 
-func (*serviceShard) NewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+func (*serviceShard) NewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
 	return errors.New("unexpected NewTip")
 }
 
-func (*serviceShard) NewTransactions(types.Transactions) error {
+func (*serviceShard) NewTransactions(uint64, types.Transactions) error {
 	return errors.New("unexpected NewTransactions")
 }
 

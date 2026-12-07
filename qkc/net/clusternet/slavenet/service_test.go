@@ -57,11 +57,11 @@ type serviceBackend struct {
 	release  chan struct{}
 }
 
-func (*serviceBackend) NewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+func (*serviceBackend) NewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
 	return errors.New("unexpected NewTip")
 }
 
-func (*serviceBackend) NewTransactions(types.Transactions) error {
+func (*serviceBackend) NewTransactions(uint64, types.Transactions) error {
 	return errors.New("unexpected NewTransactions")
 }
 
@@ -160,6 +160,58 @@ func initializeService(t *testing.T, remote *conn.BaseConn) []byte {
 	}
 	serviceRPC(t, remote, wire.ClusterOpPing, &wire.PingRequest{HasRootTip: true, RootTip: data})
 	return data
+}
+
+func TestServiceBroadcastTransactions(t *testing.T) {
+	master, remote, _ := virtualMaster(t)
+	service := &Service{virtualManager: NewVirtualConnManager()}
+	t.Cleanup(func() {
+		service.virtualManager.Close()
+		service.virtualManager.WaitHandlers()
+	})
+	for _, peerID := range []uint64{7, 8, 9} {
+		if err := service.virtualManager.Create(VirtualConnConfig{
+			ClusterPeerID: peerID, MasterConn: master, Handler: &virtualConnHandler{},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service.DestroyVirtualConn(9)
+	peers := make(map[uint64]bool)
+	for peerID, tip := range service.PeerTips() {
+		if tip.RootTip != nil || tip.ShardTip != nil {
+			t.Fatalf("new peer has a cached tip: %+v", tip)
+		}
+		peers[peerID] = true
+	}
+	if !maps.Equal(peers, map[uint64]bool{7: true, 8: true}) {
+		t.Fatalf("unexpected active peers: %v", peers)
+	}
+	transactions := types.Transactions{types.NewTx(&types.LegacyTx{Gas: 21000})}
+	for _, test := range []struct {
+		exclude []uint64
+		want    map[uint64]bool
+	}{
+		{exclude: []uint64{7}, want: map[uint64]bool{8: true}},
+		{want: map[uint64]bool{7: true, 8: true}},
+	} {
+		result := make(chan error, 1)
+		go func() { result <- service.BroadcastTransactions(transactions, test.exclude...) }()
+		seen := make(map[uint64]bool)
+		for range test.want {
+			frame := virtualRead(t, remote)
+			if frame.Opcode != byte(wire.CommandOpNewTransactions) || frame.RPCID != 0 {
+				t.Fatalf("unexpected transaction frame: %+v", frame)
+			}
+			seen[frame.ClusterPeerID] = true
+		}
+		if !maps.Equal(seen, test.want) {
+			t.Fatalf("transaction recipients %v, want %v", seen, test.want)
+		}
+		if err := virtualAwait(t, result); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestServiceClusterRoundTrip(t *testing.T) {

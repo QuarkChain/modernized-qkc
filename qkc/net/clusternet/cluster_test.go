@@ -438,11 +438,11 @@ func (backend *mockSlaveBackend) GetUnconfirmedHeaderList() ([]*types.Header, er
 	return nil, errors.New("unexpected GetUnconfirmedHeaderList")
 }
 
-func (*mockSlaveBackend) NewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+func (*mockSlaveBackend) NewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
 	return errors.New("unexpected NewTip")
 }
 
-func (*mockSlaveBackend) NewTransactions(types.Transactions) error {
+func (*mockSlaveBackend) NewTransactions(uint64, types.Transactions) error {
 	return errors.New("unexpected NewTransactions")
 }
 

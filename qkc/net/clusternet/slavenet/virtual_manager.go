@@ -17,8 +17,13 @@
 package slavenet
 
 import (
+	"errors"
+	"fmt"
+	"slices"
 	"sync"
 
+	"github.com/ethereum/go-ethereum/core/types"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 )
 
@@ -74,6 +79,40 @@ func (manager *VirtualConnManager) Lookup(clusterPeerID uint64) *VirtualConn {
 	manager.mu.RLock()
 	defer manager.mu.RUnlock()
 	return manager.conns[clusterPeerID]
+}
+
+func (manager *VirtualConnManager) peerTips() map[uint64]qkcnet.PeerTip {
+	manager.mu.RLock()
+	defer manager.mu.RUnlock()
+	tips := make(map[uint64]qkcnet.PeerTip, len(manager.conns))
+	for peerID, peer := range manager.conns {
+		if peer.IsActive() {
+			tips[peerID] = peer.tipSnapshot()
+		}
+	}
+	return tips
+}
+
+func (manager *VirtualConnManager) broadcastTransactions(transactions types.Transactions, excludePeerIDs []uint64) error {
+	if len(transactions) == 0 {
+		return nil
+	}
+	manager.mu.RLock()
+	recipients := make([]*VirtualConn, 0, len(manager.conns))
+	for peerID, peer := range manager.conns {
+		if !slices.Contains(excludePeerIDs, peerID) && peer.IsActive() {
+			recipients = append(recipients, peer)
+		}
+	}
+	manager.mu.RUnlock()
+
+	var failures []error
+	for _, peer := range recipients {
+		if err := peer.SendTransactions(transactions); err != nil {
+			failures = append(failures, fmt.Errorf("send transactions to peer %d: %w", peer.ClusterPeerID(), err))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // Destroy removes and closes a route without waiting for its handlers.
