@@ -207,9 +207,9 @@ func newSyncTest(t *testing.T, count int, chainIDs ...int64) (*SyncTask, *syncTe
 	if len(chainIDs) == 0 {
 		chainIDs = []int64{10001, 10002}
 	}
-	var ids []*big.Int
+	ids := make(map[string]bool, len(chainIDs))
 	for _, id := range chainIDs {
-		ids = append(ids, big.NewInt(id))
+		ids[big.NewInt(id).String()] = true
 	}
 	peer := &syncTestPeer{remote: remote, byHash: make(map[common.Hash]*types.RootBlock)}
 	for _, block := range remote {
@@ -325,7 +325,7 @@ func TestSyncTaskHandlesReorgDuringDownload(t *testing.T) {
 					t.Fatal("downloaded the disconnected branch or lost the imported prefix")
 				}
 			}
-			if task.Target().Hash() != replacement[test.tipHeight].Hash() {
+			if task.targetHeader.Hash() != replacement[test.tipHeight].Hash() {
 				t.Fatal("did not retain the latest peer tip")
 			}
 		})
@@ -667,7 +667,7 @@ func TestSyncTaskRejectsMalformedReplies(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			task, chain, peer := newSyncTest(t, 2)
-			initialTarget := task.Target().Hash()
+			initialTarget := task.targetHeader.Hash()
 			test.edit(task, chain, peer)
 			err := requireSyncError(t, task, test.want)
 			want := ErrSyncPeer
@@ -677,7 +677,7 @@ func TestSyncTaskRejectsMalformedReplies(t *testing.T) {
 			if !errors.Is(err, want) {
 				t.Fatalf("error classification: %v, want %v", err, want)
 			}
-			if test.name == "lower peer TD" && task.Target().Hash() != initialTarget {
+			if test.name == "lower peer TD" && task.targetHeader.Hash() != initialTarget {
 				t.Fatal("invalid peer tip replaced the task target")
 			}
 			if len(chain.inserted) != 0 {
