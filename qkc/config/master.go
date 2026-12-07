@@ -240,7 +240,7 @@ func (c *MasterConfig) loadSlave(path string, shared *params.QuarkChainConfig) (
 		id = g.Config.ChainID.Uint64()
 	}
 	if id != c.NetworkID {
-		return SlaveConfig{}, fmt.Errorf("slave network ID %d differs from master NetworkID %d", id, c.NetworkID)
+		return SlaveConfig{}, fmt.Errorf("slave network ID %d differs from Root.NetworkID %d", id, c.NetworkID)
 	}
 	if err := checkPrivateEndpoint(spec.Node.PrivateHost, spec.Node.PrivatePort, false); err != nil {
 		return SlaveConfig{}, err
