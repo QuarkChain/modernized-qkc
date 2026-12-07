@@ -41,7 +41,6 @@ func NewSimulatedSearch(blockTime time.Duration) NonceSearch {
 }
 
 func (s simulatedSearch) Search(ctx context.Context, work *MiningWork) (types.BlockNonce, common.Hash, bool) {
-	// The sampled delay can exceed time.Duration even when the mean fits.
 	seconds, fraction := math.Modf(rand.ExpFloat64() * s.blockTime.Seconds())
 	deadline := time.Unix(int64(work.Time)+int64(seconds), int64(fraction*float64(time.Second)))
 	timer := time.NewTimer(time.Until(deadline))
