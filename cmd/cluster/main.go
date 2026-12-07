@@ -144,6 +144,11 @@ func startSlaves(ctx context.Context, slaves []config.SlaveConfig, dev bool, dat
 		key, _, _ := strings.Cut(entry, "=")
 		return strings.HasPrefix(strings.ToUpper(key), "GETH_")
 	})
+	if dataDir != "" {
+		// geth expands --datadir. An environment reference preserves literal
+		// dollar signs and tildes in the directory resolved by the launcher.
+		env = append(env, "QKC_CLUSTER_DATADIR="+dataDir)
+	}
 	var processes []*exec.Cmd
 	for _, slave := range slaves {
 		if ctx.Err() != nil {
@@ -154,7 +159,7 @@ func startSlaves(ctx context.Context, slaves []config.SlaveConfig, dev bool, dat
 		if dev {
 			args = append(args, "--dev")
 			if dataDir != "" {
-				args = append(args, "--datadir", filepath.Join(dataDir, "shard-"+id))
+				args = append(args, "--datadir", "${QKC_CLUSTER_DATADIR}/shard-"+id)
 			}
 		}
 		child := exec.Command(geth, args...)

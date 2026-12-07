@@ -45,7 +45,7 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/node"
-	"github.com/ethereum/go-ethereum/params"
+	qkcconfig "github.com/ethereum/go-ethereum/qkc/config"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/naoina/toml"
 	"github.com/urfave/cli/v2"
@@ -130,10 +130,7 @@ func loadConfig(file string, cfg *gethConfig, dev bool) error {
 	if err != nil {
 		return err
 	}
-	if dev && cfg.Eth.Genesis.IsQuarkChain() {
-		cfg.Node.QKCDev = true
-		cfg.Eth.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
-	}
+	cfg.Node.QKCDev = dev && qkcconfig.SetDevShardConsensus(cfg.Eth.Genesis)
 	if err := cfg.Eth.Genesis.ValidateQuarkChain(); err != nil {
 		return fmt.Errorf("%s: invalid genesis: %w", file, err)
 	}

@@ -163,7 +163,7 @@ func loadMaster(file string, dev bool) (*MasterConfig, error) {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(filepath.Dir(file), path)
 		}
-		slave, err := loadSlave(path, cfg.NetworkID, shared, dev)
+		slave, err := cfg.loadSlave(path, shared)
 		if err != nil {
 			return nil, fmt.Errorf("%s: slave %q: %w", file, ref, err)
 		}
@@ -202,7 +202,17 @@ func loadMaster(file string, dev bool) (*MasterConfig, error) {
 	return cfg, nil
 }
 
-func loadSlave(path string, networkID uint64, shared *params.QuarkChainConfig, dev bool) (SlaveConfig, error) {
+// SetDevShardConsensus selects simulated consensus before validation and
+// reports whether the supplied genesis configures a QuarkChain shard.
+func SetDevShardConsensus(g *core.Genesis) bool {
+	if g == nil || g.Config == nil || g.Config.QuarkChain == nil {
+		return false
+	}
+	g.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
+	return true
+}
+
+func (c *MasterConfig) loadSlave(path string, shared *params.QuarkChainConfig) (SlaveConfig, error) {
 	// Decode native geth TOML, including unrelated runtime sections so a slave
 	// can use the same file for standalone startup.
 	var spec struct {
@@ -218,8 +228,8 @@ func loadSlave(path string, networkID uint64, shared *params.QuarkChainConfig, d
 		return SlaveConfig{}, errors.New("local fork overrides are not allowed; configure forks in Genesis")
 	}
 	g := spec.Eth.Genesis
-	if dev && g.IsQuarkChain() {
-		g.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
+	if c.Node.QKCDev {
+		SetDevShardConsensus(g)
 	}
 	if err := root.ValidateShardGenesis(g, shared); err != nil {
 		return SlaveConfig{}, err
@@ -229,8 +239,8 @@ func loadSlave(path string, networkID uint64, shared *params.QuarkChainConfig, d
 	if id == 0 {
 		id = g.Config.ChainID.Uint64()
 	}
-	if id != networkID {
-		return SlaveConfig{}, fmt.Errorf("slave network ID %d differs from master NetworkID %d", id, networkID)
+	if id != c.NetworkID {
+		return SlaveConfig{}, fmt.Errorf("slave network ID %d differs from master NetworkID %d", id, c.NetworkID)
 	}
 	if err := checkPrivateEndpoint(spec.Node.PrivateHost, spec.Node.PrivatePort, false); err != nil {
 		return SlaveConfig{}, err

@@ -601,11 +601,6 @@ func PoSWStakingContractAllocs(config *params.ChainConfig) types.GenesisAlloc {
 	return alloc
 }
 
-// IsQuarkChain reports whether the supplied genesis configures a QKC shard.
-func (g *Genesis) IsQuarkChain() bool {
-	return g != nil && g.Config != nil && g.Config.QuarkChain != nil
-}
-
 // ValidateQuarkChain checks a supplied QuarkChain genesis without modifying or
 // supplementing it. A nil genesis and Ethereum genesis retain their defaults.
 func (g *Genesis) ValidateQuarkChain() error {
