@@ -62,20 +62,16 @@ func (c *synchronizerTestClient) ClosePeer(peerID uint64) {
 
 func TestSynchronizerFinishesFailureBeforePeerRemoval(t *testing.T) {
 	_, chain, _ := newSyncTest(t, 1)
-	s, err := NewSynchronizer(t.Context(), chain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	task := newSynchronizerTestTask(t, chain, 42, 1, nil)
+	client := &synchronizerTestClient{}
+	s := newSynchronizerTest(t, t.Context(), chain, client, nil)
 	closing, release := make(chan struct{}), make(chan struct{})
 	// Pause immediately before the service looks up the connection by ID,
 	// simulating preemption between task failure and the actual close.
-	task.p2pClient.(*synchronizerTestClient).closePeer = func(uint64) {
+	client.closePeer = func(uint64) {
 		close(closing)
 		<-release
 	}
-	if err := s.AddTask(task); err != nil {
+	if err := s.AddTask(42, synchronizerTestHeader(chain, 42, 1)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Start(); err != nil {

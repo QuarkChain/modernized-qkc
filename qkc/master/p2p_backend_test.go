@@ -45,7 +45,10 @@ func TestBackendAcceptsTipAfterFailedSync(t *testing.T) {
 	}
 	// No worker has started. Run the selected task against the real service,
 	// which has no connected peer, to exercise a failed synchronization.
-	task := b.synchronizer.popBestTask()
+	task, err := b.synchronizer.popBestTask()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if task == nil {
 		t.Fatal("missing task")
 	}
@@ -57,8 +60,11 @@ func TestBackendAcceptsTipAfterFailedSync(t *testing.T) {
 	if err := b.HandleNewTip(1, tip); err != nil {
 		t.Fatal(err)
 	}
-	next := b.synchronizer.popBestTask()
-	if next == nil || next.Target().Hash() != tip.Hash() {
+	next, err := b.synchronizer.popBestTask()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next == nil || next.targetHeader.Hash() != tip.Hash() {
 		t.Fatal("failed target suppressed a later tip")
 	}
 	if err := b.HandleNewTip(1, nil); err == nil {

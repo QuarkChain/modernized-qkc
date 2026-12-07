@@ -31,11 +31,7 @@ func (b *Backend) HandleNewTip(peerID uint64, tip *types.RootBlockHeader) error 
 	if err := b.ctx.Err(); err != nil {
 		return err
 	}
-	task, err := NewSyncTask(tip, peerID, b.chainIDs, b.p2pService, b.cluster, b.chain)
-	if err != nil {
-		return err
-	}
-	return b.synchronizer.AddTask(task)
+	return b.synchronizer.AddTask(peerID, tip)
 }
 
 // PeerClosed cancels queued or active sync work after inbound handlers drain.

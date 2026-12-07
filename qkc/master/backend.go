@@ -65,7 +65,6 @@ type Backend struct {
 	APIBackend *APIBackend
 
 	synchronizer *Synchronizer
-	chainIDs     []*big.Int
 	stopOnce     sync.Once
 	stopErr      error
 	tasks        sync.WaitGroup
@@ -161,8 +160,7 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
-	b.chainIDs = rules.ChainIDs
-	b.synchronizer, err = NewSynchronizer(ctx, b.chain)
+	b.synchronizer, err = NewSynchronizer(ctx, rules.ChainIDs, b.p2pService, b.cluster, b.chain)
 	if err != nil {
 		return nil, err
 	}
