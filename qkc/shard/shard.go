@@ -69,19 +69,15 @@ func New(chain *ShardChain, client ClusterClient) (*Shard, error) {
 	return &Shard{chain: chain, clusterClient: client}, nil
 }
 
-// NewWithMiner binds a shard and its miner. In dev mode the first accepted
-// checkpoint starts local mining. The caller owns and stops the miner.
-func NewWithMiner(chain *ShardChain, client ClusterClient, coinbase common.Address, dev bool) (*Shard, *mining.PoWMiner, error) {
+// NewWithMiner binds a shard and its miner. The first accepted checkpoint starts
+// a configured local seal search. The caller owns and stops the miner.
+func NewWithMiner(chain *ShardChain, client ClusterClient, cfg mining.PoWMinerConfig) (*Shard, *mining.PoWMiner, error) {
 	s, err := New(chain, client)
 	if err != nil {
 		return nil, nil, err
 	}
-	cfg := mining.PoWMinerConfig{Coinbase: coinbase}
-	if dev {
-		cfg.Search = mining.NewSimulatedSearch(3 * time.Second)
-	}
 	m := mining.NewPoWMiner(s, cfg)
-	if dev {
+	if cfg.Search != nil {
 		s.startDevMining = sync.OnceValue(m.StartLocalMining)
 	}
 	return s, m, nil

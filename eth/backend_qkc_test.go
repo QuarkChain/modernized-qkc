@@ -292,6 +292,7 @@ func TestQKCBackendStopWaitsForMining(t *testing.T) {
 	config := qkcBackendConfig()
 	config.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
 	stack := qkcBackendNode(t, "")
+	stack.Config().TargetBlockTime = 1
 	backend := startQKCBackend(t, stack, &config)
 	initQKCBackend(t, backend)
 	search := &qkcWaitingSearch{make(chan struct{}), make(chan struct{}), make(chan struct{})}

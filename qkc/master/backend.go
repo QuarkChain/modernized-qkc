@@ -164,7 +164,8 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	}
 	if cfg.Node.QKCDev {
 		b.devMiner = mining.NewPoWMiner(b.chain, mining.PoWMinerConfig{
-			Coinbase: cfg.Node.CoinbaseAddress, Search: mining.NewSimulatedSearch(10 * time.Second),
+			Coinbase: cfg.Node.CoinbaseAddress,
+			Search:   mining.NewSimulatedSearch(cfg.Node.QKCTargetBlockTime(10 * time.Second)),
 		})
 	}
 	// TODO: Split Backend coordination from RootChain business handlers in both

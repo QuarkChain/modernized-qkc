@@ -439,7 +439,11 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 			return nil, fmt.Errorf("create slave service: %w", err)
 		}
 		shardChain := shard.NewShardChain(chainDb, eth.blockchain, eth.miner)
-		eth.shard, eth.powMiner, err = shard.NewWithMiner(shardChain, eth.clusterClient, stack.Config().CoinbaseAddress, stack.Config().QKCDev)
+		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
+		if stack.Config().QKCDev {
+			minerConfig.Search = mining.NewSimulatedSearch(stack.Config().QKCTargetBlockTime(3 * time.Second))
+		}
+		eth.shard, eth.powMiner, err = shard.NewWithMiner(shardChain, eth.clusterClient, minerConfig)
 		if err != nil {
 			return nil, err
 		}

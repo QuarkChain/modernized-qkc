@@ -188,6 +188,7 @@ func TestBackendStartupAndReports(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	shard := new(testShard)
 	cfg, slave := newTestConfig(t, shard)
+	cfg.Node.TargetBlockTime = 1
 	genesis, err := root.BuildRootGenesis(cfg.Genesis, cfg.ShardGeneses())
 	if err != nil {
 		t.Fatal(err)

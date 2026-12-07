@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -99,7 +100,7 @@ func TestLoadMaster(t *testing.T) {
 
 func TestLoadDevnet(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
-		return strings.Replace(s, "POW_SIMULATE", "NONE", 1)
+		return strings.NewReplacer("POW_SIMULATE", "NONE", "TargetBlockTime = 10", "TargetBlockTime = 17").Replace(s)
 	})
 	cfg, err := LoadDevnet(path)
 	if err != nil {
@@ -110,6 +111,9 @@ func TestLoadDevnet(t *testing.T) {
 	}
 	if !cfg.Node.QKCDev || cfg.Genesis.Config.ConsensusType != params.ConsensusSimulate {
 		t.Fatal("expected simulated root consensus")
+	}
+	if got := cfg.Node.QKCTargetBlockTime(10 * time.Second); got != 17*time.Second {
+		t.Fatalf("root target block time = %v, want 17s", got)
 	}
 	for _, slave := range cfg.Slaves {
 		if slave.Genesis.Config.QuarkChain.ConsensusType != params.ConsensusSimulate {
@@ -201,6 +205,8 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		name, file, old, new, want string
 	}{
 		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
+		{"negative root target", masterFile, "TargetBlockTime = 10", "TargetBlockTime = -1", "TargetBlockTime"},
+		{"oversized shard target", slaveFile, "TargetBlockTime = 3", "TargetBlockTime = 4294967296", "TargetBlockTime"},
 		{"dev mode is CLI-only", masterFile, "[Node]", "[Node]\nQKCDev = true", "QKCDev"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
 		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},

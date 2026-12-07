@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -120,14 +121,18 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 		t.Fatal("example is missing ExtraData")
 	}
 	for _, test := range []struct {
-		name string
-		from string
-		to   string
-		want string
-		dev  bool
+		name      string
+		from      string
+		to        string
+		want      string
+		dev       bool
+		blockTime time.Duration
 	}{
 		{name: "ethash"},
 		{name: "dev overrides consensus", dev: true, from: "POW_ETHASH", to: "NONE"},
+		{name: "custom shard target", dev: true, from: "TargetBlockTime = 3", to: "TargetBlockTime = 7", blockTime: 7 * time.Second},
+		{name: "default shard target", dev: true, from: "TargetBlockTime = 3", blockTime: 3 * time.Second},
+		{name: "zero selects default shard target", dev: true, from: "TargetBlockTime = 3", to: "TargetBlockTime = 0", blockTime: 3 * time.Second},
 		{name: "simulate", from: "POW_ETHASH", to: "POW_SIMULATE"},
 		{name: "dev mode is CLI-only", from: "[Node]", to: "[Node]\nQKCDev = true", want: "QKCDev"},
 		{name: "omitted balance", from: `Balance = "1000000000000000000000000"`},
@@ -174,6 +179,9 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 				}
 				if cfg.Node.QKCDev != test.dev {
 					t.Fatalf("QKC dev mode = %t, want %t", cfg.Node.QKCDev, test.dev)
+				}
+				if got := cfg.Node.QKCTargetBlockTime(3 * time.Second); test.blockTime != 0 && got != test.blockTime {
+					t.Fatalf("shard target block time = %v, want %v", got, test.blockTime)
 				}
 				if test.dev && cfg.Eth.Genesis.Config.QuarkChain.ConsensusType != params.ConsensusSimulate {
 					t.Fatal("expected simulated shard consensus")

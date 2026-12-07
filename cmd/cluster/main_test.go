@@ -165,6 +165,8 @@ func TestClusterDevnetRestart(t *testing.T) {
 		"MaxPeers = 0", "MaxPeers = 8",
 		"NoDiscovery = true", "NoDiscovery = false",
 	)
+	// Mine with short intervals, then reopen the same data using the devnet defaults.
+	shortIntervals := strings.NewReplacer("TargetBlockTime = 10", "TargetBlockTime = 2", "TargetBlockTime = 3", "TargetBlockTime = 1")
 	type nodeConfig struct {
 		file, ipc            string
 		privatePort, rpcPort int
@@ -189,7 +191,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 			fmt.Sprintf("IPCPath = %q", cfg.ipc), "IPCPath = \"\"",
 		)
 		contents := replacer.Replace(string(original))
-		if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(contents), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(shortIntervals.Replace(contents)), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(devDest, cfg.file), []byte(devSettings.Replace(contents)), 0600); err != nil {
