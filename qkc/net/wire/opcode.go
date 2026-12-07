@@ -19,7 +19,7 @@ package wire
 // Opcode values are one byte on the wire and split into two ranges:
 //
 //   - CommandOp: P2P command opcodes, 0x00–0x7F.
-//   - ClusterOp: cluster RPC and command opcodes (Master ↔ slave, slave ↔ slave),
+//   - ClusterOp: cluster RPC opcodes (Master ↔ slave, slave ↔ slave),
 //     0x80–0xFF, defined relative to ClusterOpBase.
 //
 // The currently defined set includes cluster RPCs, the peer handshake, and
@@ -33,7 +33,7 @@ package wire
 // Values below ClusterOpBase belong to CommandOp (P2P).
 const ClusterOpBase ClusterOp = 128
 
-// ClusterOp identifies cluster RPC and command opcodes (Master ↔ slave, slave ↔ slave).
+// ClusterOp  —  cluster RPC opcodes (Master ↔ slave, slave ↔ slave)
 type ClusterOp byte
 
 const (
@@ -60,9 +60,10 @@ const (
 	ClusterOpAddXshardTxListResponse ClusterOp = 20 + ClusterOpBase // 0x94
 
 	// Master-to-slave p2p virtual connection.
-	ClusterOpCreateVirtualConnRequest  ClusterOp = 25 + ClusterOpBase // 0x99
-	ClusterOpCreateVirtualConnResponse ClusterOp = 26 + ClusterOpBase // 0x9a
-	ClusterOpDestroyVirtualConnCommand ClusterOp = 27 + ClusterOpBase // 0x9b
+	ClusterOpCreateVirtualConnRequest   ClusterOp = 25 + ClusterOpBase // 0x99
+	ClusterOpCreateVirtualConnResponse  ClusterOp = 26 + ClusterOpBase // 0x9a
+	ClusterOpDestroyVirtualConnRequest  ClusterOp = 27 + ClusterOpBase // 0x9b
+	ClusterOpDestroyVirtualConnResponse ClusterOp = 28 + ClusterOpBase // 0x9c
 
 	// Master-to-slave staking query.
 	ClusterOpGetRootChainStakesRequest  ClusterOp = 65 + ClusterOpBase // 0xc1

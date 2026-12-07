@@ -130,7 +130,6 @@ func serviceMaster(t *testing.T, s *Service, handler conn.TypedHandler) *conn.Ba
 	remote := conn.NewBaseConn(conn.Config{
 		Transport:   transport,
 		Serializers: conn.ClusterSerializers(),
-		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers:    map[byte]conn.TypedHandler{byte(wire.ClusterOpAddShardBlockHeaderRequest): handler},
 	})
 	remote.Start()
@@ -160,6 +159,26 @@ func initializeService(t *testing.T, remote *conn.BaseConn) []byte {
 	}
 	serviceRPC(t, remote, wire.ClusterOpPing, &wire.PingRequest{HasRootTip: true, RootTip: data})
 	return data
+}
+
+func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
+	service := newTestService(t, 1, &serviceBackend{}, noopShutdown)
+	master := serviceMaster(t, service, nil)
+	const peerID = 7
+	request := &wire.CreateVirtualConnRequest{ClusterPeerID: peerID}
+	serviceRPC(t, master, wire.ClusterOpCreateVirtualConnRequest, request)
+	old := service.virtualManager.Lookup(peerID)
+	if old == nil {
+		t.Fatal("create response arrived before the route was registered")
+	}
+	serviceRPC(t, master, wire.ClusterOpDestroyVirtualConnRequest, &wire.DestroyVirtualConnRequest{ClusterPeerID: peerID})
+	if service.virtualManager.Lookup(peerID) != nil || !old.IsClosed() {
+		t.Fatal("destroy response arrived before the route was removed and closed")
+	}
+	serviceRPC(t, master, wire.ClusterOpCreateVirtualConnRequest, request)
+	if peer := service.virtualManager.Lookup(peerID); peer == nil || peer == old {
+		t.Fatal("expected a new virtual connection")
+	}
 }
 
 func TestServiceBroadcastTransactions(t *testing.T) {

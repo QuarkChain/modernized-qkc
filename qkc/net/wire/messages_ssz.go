@@ -690,18 +690,18 @@ func (c *CreateVirtualConnResponse) HashTreeRootWith(hh *ssz.Hasher) (err error)
 	return nil
 }
 
-func (c *DestroyVirtualConnCommand) SizeSSZ() int {
+func (c *DestroyVirtualConnRequest) SizeSSZ() int {
 	size := 8
 
 	return size
 }
 
-func (c *DestroyVirtualConnCommand) MarshalSSZ() ([]byte, error) {
+func (c *DestroyVirtualConnRequest) MarshalSSZ() ([]byte, error) {
 	buf := make([]byte, c.SizeSSZ())
 	return c.MarshalSSZTo(buf[:0])
 }
 
-func (c *DestroyVirtualConnCommand) MarshalSSZTo(dst []byte) ([]byte, error) {
+func (c *DestroyVirtualConnRequest) MarshalSSZTo(dst []byte) ([]byte, error) {
 	var err error
 
 	// Field 0: ClusterPeerID
@@ -710,7 +710,7 @@ func (c *DestroyVirtualConnCommand) MarshalSSZTo(dst []byte) ([]byte, error) {
 	return dst, err
 }
 
-func (c *DestroyVirtualConnCommand) UnmarshalSSZ(buf []byte) error {
+func (c *DestroyVirtualConnRequest) UnmarshalSSZ(buf []byte) error {
 	var err error
 	size := uint64(len(buf))
 	if size != 8 {
@@ -724,7 +724,7 @@ func (c *DestroyVirtualConnCommand) UnmarshalSSZ(buf []byte) error {
 	return err
 }
 
-func (c *DestroyVirtualConnCommand) HashTreeRoot() ([32]byte, error) {
+func (c *DestroyVirtualConnRequest) HashTreeRoot() ([32]byte, error) {
 	hh := ssz.DefaultHasherPool.Get()
 	if err := c.HashTreeRootWith(hh); err != nil {
 		ssz.DefaultHasherPool.Put(hh)
@@ -735,10 +735,55 @@ func (c *DestroyVirtualConnCommand) HashTreeRoot() ([32]byte, error) {
 	return root, err
 }
 
-func (c *DestroyVirtualConnCommand) HashTreeRootWith(hh *ssz.Hasher) (err error) {
+func (c *DestroyVirtualConnRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	indx := hh.Index()
 	// Field 0: ClusterPeerID
 	hh.PutUint64(c.ClusterPeerID)
+	hh.Merkleize(indx)
+	return nil
+}
+
+func (c *DestroyVirtualConnResponse) SizeSSZ() int {
+	size := 0
+
+	return size
+}
+
+func (c *DestroyVirtualConnResponse) MarshalSSZ() ([]byte, error) {
+	buf := make([]byte, c.SizeSSZ())
+	return c.MarshalSSZTo(buf[:0])
+}
+
+func (c *DestroyVirtualConnResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
+	var err error
+
+	return dst, err
+}
+
+func (c *DestroyVirtualConnResponse) UnmarshalSSZ(buf []byte) error {
+	var err error
+	size := uint64(len(buf))
+	if size != 0 {
+		return ssz.ErrSize
+	}
+
+	return err
+}
+
+func (c *DestroyVirtualConnResponse) HashTreeRoot() ([32]byte, error) {
+	hh := ssz.DefaultHasherPool.Get()
+	if err := c.HashTreeRootWith(hh); err != nil {
+		ssz.DefaultHasherPool.Put(hh)
+		return [32]byte{}, err
+	}
+	root, err := hh.HashRoot()
+	ssz.DefaultHasherPool.Put(hh)
+	return root, err
+}
+
+func (c *DestroyVirtualConnResponse) HashTreeRootWith(hh *ssz.Hasher) (err error) {
+	indx := hh.Index()
+
 	hh.Merkleize(indx)
 	return nil
 }

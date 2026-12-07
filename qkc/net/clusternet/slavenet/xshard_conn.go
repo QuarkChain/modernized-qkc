@@ -83,7 +83,6 @@ func newXshardConn(nc net.Conn, localChainID, remoteChainID *big.Int, outbound b
 	xc.BaseConn = conn.NewBaseConn(conn.Config{
 		Transport:   transport,
 		Serializers: conn.ClusterSerializers(),
-		NonRPCOps:   conn.ClusterNonRPCOps(),
 		// Connections are established only between trusted cluster slaves. We do
 		// not gate business handlers on handshake completion because unvalidated
 		// peers cannot reach this listener in the current deployment.

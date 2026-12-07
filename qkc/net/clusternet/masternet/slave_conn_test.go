@@ -83,7 +83,6 @@ func newSlaveTestPair(t *testing.T, chainID *big.Int, handler SlaveRequestHandle
 	peer := conn.NewBaseConn(conn.Config{
 		Transport:   transport,
 		Serializers: conn.ClusterSerializers(),
-		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers:    peerHandlers,
 	})
 	t.Cleanup(func() { sc.Close(); peer.Close() })

@@ -46,7 +46,7 @@ type MasterRequestHandler interface {
 	GetUnconfirmedHeaders() ([]*types.Header, error)
 }
 
-// MasterCommHandler serves connection management commands received from Master.
+// MasterCommHandler serves connection management requests received from Master.
 // Calls may run concurrently. Creating and destroying virtual connections must
 // return without waiting for peer handlers or performing network I/O.
 type MasterCommHandler interface {
@@ -120,14 +120,13 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 		Transport:   transport,
 		Forwarder:   forwarder,
 		Serializers: conn.ClusterSerializers(),
-		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
 			// Handlers process received requests only.
 			// Communication layer.
 			byte(wire.ClusterOpPing):                      mc.handlePing,
 			byte(wire.ClusterOpConnectToSlavesRequest):    mc.handleConnectToSlaves,
 			byte(wire.ClusterOpCreateVirtualConnRequest):  mc.handleCreateVirtualConn,
-			byte(wire.ClusterOpDestroyVirtualConnCommand): mc.handleDestroyVirtualConn,
+			byte(wire.ClusterOpDestroyVirtualConnRequest): mc.handleDestroyVirtualConn,
 
 			// Business layer.
 			byte(wire.ClusterOpAddRootBlockRequest):          mc.handleAddRootBlock,
@@ -232,8 +231,8 @@ func (mc *MasterConn) handleCreateVirtualConn(req wire.SSZMessage) (wire.SSZMess
 }
 
 func (mc *MasterConn) handleDestroyVirtualConn(req wire.SSZMessage) (wire.SSZMessage, error) {
-	mc.commHandler.DestroyVirtualConn(req.(*wire.DestroyVirtualConnCommand).ClusterPeerID)
-	return nil, nil
+	mc.commHandler.DestroyVirtualConn(req.(*wire.DestroyVirtualConnRequest).ClusterPeerID)
+	return &wire.DestroyVirtualConnResponse{}, nil
 }
 
 // ── business RPC handlers ──────────────────────────────────────────────────

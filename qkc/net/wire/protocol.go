@@ -80,8 +80,10 @@ func NewClusterMessage(op ClusterOp) (SSZMessage, error) {
 		return &CreateVirtualConnRequest{}, nil
 	case ClusterOpCreateVirtualConnResponse:
 		return &CreateVirtualConnResponse{}, nil
-	case ClusterOpDestroyVirtualConnCommand:
-		return &DestroyVirtualConnCommand{}, nil
+	case ClusterOpDestroyVirtualConnRequest:
+		return &DestroyVirtualConnRequest{}, nil
+	case ClusterOpDestroyVirtualConnResponse:
+		return &DestroyVirtualConnResponse{}, nil
 	case ClusterOpAddRootBlockRequest:
 		return &AddRootBlockRequest{}, nil
 	case ClusterOpAddRootBlockResponse:

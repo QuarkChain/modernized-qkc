@@ -7,7 +7,7 @@ hand.
 ## Workflow
 
 1. Add a unique opcode in `opcode.go` if the operation is new. Use `ClusterOp`
-   for cluster RPCs and commands, and `CommandOp` for peer commands.
+   for cluster RPCs and `CommandOp` for peer commands.
 2. Add the message struct to `messages.go` with fields in protocol order. Add
    `ssz-max` tags to variable-length fields and document the inner codec of
    any `Data` field. Use the field rules below when choosing Go types.

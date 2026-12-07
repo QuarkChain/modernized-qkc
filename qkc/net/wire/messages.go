@@ -97,11 +97,17 @@ type CreateVirtualConnResponse struct {
 	ErrorCode uint32
 }
 
-// DestroyVirtualConnCommand removes a peer route without a response.
-// Both the frame's ClusterPeerID and RPCID must be zero.
-type DestroyVirtualConnCommand struct {
+// DestroyVirtualConnRequest removes the route for the target peer ID.
+// The frame's ClusterPeerID is zero.
+type DestroyVirtualConnRequest struct {
 	ClusterPeerID uint64
 }
+
+// DestroyVirtualConnResponse acknowledges that the slave has removed and closed
+// the route. Master must wait for this response from each affected slave before
+// creating routes with the same peer ID, since the handlers can run concurrently.
+// Previously started peer handlers and writes may still be finishing.
+type DestroyVirtualConnResponse struct{}
 
 // AddShardBlockHeaderRequest reports an accepted shard block to Master.
 // ShardBlockHeader carries an RLP-encoded geth header.

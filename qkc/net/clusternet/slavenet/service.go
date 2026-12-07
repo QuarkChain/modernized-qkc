@@ -244,7 +244,7 @@ func (s *Service) CreateVirtualConn(clusterPeerID uint64) error {
 	})
 }
 
-// DestroyVirtualConn delegates Master's destroy command to the virtual manager.
+// DestroyVirtualConn removes and closes the peer route before the RPC responds.
 func (s *Service) DestroyVirtualConn(clusterPeerID uint64) {
 	s.virtualManager.Destroy(clusterPeerID)
 }
