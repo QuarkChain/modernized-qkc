@@ -35,7 +35,7 @@ import (
 func writeRootDeployment(t *testing.T, filename string, edit func(string) string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"root.toml", "shard-100001.toml", "shard-100002.toml"} {
+	for _, name := range []string{"master.toml", "slave-100001.toml", "slave-100002.toml"} {
 		data, err := os.ReadFile(filepath.Join("devnet", name))
 		if err != nil {
 			t.Fatal(err)
@@ -51,12 +51,12 @@ func writeRootDeployment(t *testing.T, filename string, edit func(string) string
 			t.Fatal(err)
 		}
 	}
-	return filepath.Join(dir, "root.toml")
+	return filepath.Join(dir, "master.toml")
 }
 
 func TestLoadRoot(t *testing.T) {
-	path := writeRootDeployment(t, "root.toml", func(s string) string {
-		s = strings.Replace(s, `"shard-100001.toml", "shard-100002.toml"`, `"shard-100002.toml", "shard-100001.toml"`, 1)
+	path := writeRootDeployment(t, "master.toml", func(s string) string {
+		s = strings.Replace(s, `"slave-100001.toml", "slave-100002.toml"`, `"slave-100002.toml", "slave-100001.toml"`, 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
 		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
 	})
@@ -81,7 +81,12 @@ func TestLoadRoot(t *testing.T) {
 		t.Fatalf("got %d shards", len(cfg.Shards))
 	}
 	for i, id := range []int64{100001, 100002} {
-		g, slave := cfg.Shards[i].Genesis, cfg.Shards[i].Slave
+		shard := cfg.Shards[i]
+		wantPath := filepath.Join(filepath.Dir(path), "slave-"+strconv.FormatInt(id, 10)+".toml")
+		if shard.Path != wantPath {
+			t.Fatalf("slave for shard %d: TOML path = %q, want %q", id, shard.Path, wantPath)
+		}
+		g, slave := shard.Genesis, shard.Slave
 		if g.Config.ChainID.Cmp(big.NewInt(id)) != 0 || slave.ChainID.Cmp(big.NewInt(id)) != 0 ||
 			slave.Host != "127.0.0.1" || int(slave.Port) != 38000+i || !cfg.Genesis.Config.EqualNetworkRules(g.Config.QuarkChain) {
 			t.Fatalf("shard %d: got genesis for %v, endpoint %+v", id, g.Config.ChainID, slave)
@@ -114,7 +119,7 @@ func TestLoadRootDiscovery(t *testing.T) {
 		{name: "malformed ENR", seed: "enr:invalid", wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			path := writeRootDeployment(t, "root.toml", func(input string) string {
+			path := writeRootDeployment(t, "master.toml", func(input string) string {
 				input = strings.Replace(input, `ListenAddr = ":30303"`, "ListenAddr = \":30303\"\nDiscAddr = \":30305\"", 1)
 				input = strings.Replace(input, "NoDiscovery = true", "NoDiscovery = false", 1)
 				return strings.Replace(input, "BootstrapNodesV5 = []", "BootstrapNodesV5 = ["+strconv.Quote(test.seed)+"]", 1)
@@ -141,7 +146,7 @@ func TestLoadRootDiscovery(t *testing.T) {
 }
 
 func TestLoadRootWithoutGenesis(t *testing.T) {
-	path := writeRootDeployment(t, "root.toml", func(s string) string {
+	path := writeRootDeployment(t, "master.toml", func(s string) string {
 		return strings.Split(s, "[Root.Genesis]")[0]
 	})
 	cfg, err := LoadRoot(path)
@@ -152,7 +157,7 @@ func TestLoadRootWithoutGenesis(t *testing.T) {
 
 func TestLoadRootPrivateEndpoint(t *testing.T) {
 	for _, host := range []string{"0.0.0.0", "::", ""} {
-		path := writeRootDeployment(t, "root.toml", func(s string) string {
+		path := writeRootDeployment(t, "master.toml", func(s string) string {
 			if host == "" {
 				return strings.Replace(s, "PrivateHost = \"127.0.0.1\"\nPrivatePort = 18491\n", "", 1)
 			}
@@ -166,8 +171,8 @@ func TestLoadRootPrivateEndpoint(t *testing.T) {
 }
 
 func TestInvalidRootDeployment(t *testing.T) {
-	const shard = "shard-100002.toml"
-	const root = "root.toml"
+	const shard = "slave-100002.toml"
+	const root = "master.toml"
 	for _, tc := range []struct {
 		name, file, old, new, want string
 	}{
@@ -177,8 +182,8 @@ func TestInvalidRootDeployment(t *testing.T) {
 		{"missing root private RPC port", root, "PrivatePort = 18491", "", "root private endpoint: PrivatePort"},
 		{"duplicate root and shard endpoint", root, "PrivatePort = 18491", "PrivatePort = 38000", "duplicate private endpoint 127.0.0.1:38000"},
 		{"missing shard file", root, shard, "missing.toml", "missing.toml"},
-		{"missing member", root, `, "shard-100002.toml"`, "", "missing shard config for chain ID 100002"},
-		{"duplicate member", root, shard, "shard-100001.toml", "duplicate shard chain ID"},
+		{"missing member", root, `, "slave-100002.toml"`, "", "missing shard config for chain ID 100002"},
+		{"duplicate member", root, shard, "slave-100001.toml", "duplicate shard chain ID"},
 		{"fork override", shard, "[Eth]", "[Eth]\nOverrideOsaka = 0", "local fork overrides"},
 		{"network", shard, "NetworkId = 2", "NetworkId = 1", "differs from root"},
 		{"private host", shard, `PrivateHost = "127.0.0.1"`, `PrivateHost = "0.0.0.0"`, "PrivateHost"},

@@ -58,8 +58,9 @@ type RootConfig struct {
 	Shards    []ShardConfig
 }
 
-// ShardConfig is one shard's genesis and its private endpoint.
+// ShardConfig holds the shard genesis and its slave's TOML path and private endpoint.
 type ShardConfig struct {
+	Path    string
 	Genesis *core.Genesis
 	Slave   qkcnet.SlaveInfo
 }
@@ -213,7 +214,7 @@ func loadRootShard(path string, networkID uint64, shared *params.QuarkChainConfi
 		return ShardConfig{}, err
 	}
 	slave := qkcnet.SlaveInfo{Host: spec.Node.PrivateHost, Port: uint16(spec.Node.PrivatePort), ChainID: g.Config.ChainID}
-	return ShardConfig{Genesis: g, Slave: slave}, nil
+	return ShardConfig{Path: path, Genesis: g, Slave: slave}, nil
 }
 
 func load(file string, cfg interface{}) error {
