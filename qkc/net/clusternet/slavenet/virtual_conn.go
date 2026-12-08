@@ -26,7 +26,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
-	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -52,6 +51,11 @@ type VirtualConnConfig struct {
 	Logger        log.Logger
 }
 
+type peerTip struct {
+	RootTip  *qkctypes.RootBlockHeader
+	ShardTip *types.Header
+}
+
 // VirtualConn is a slave-side virtual peer with an independent RPC namespace.
 // Frames tunnel through the slave's MasterConn, whose physical link identifies
 // the local chain; no branch or chain ID is carried in internal peer frames.
@@ -64,7 +68,7 @@ type VirtualConn struct {
 	handler   VirtualRequestHandler
 
 	tipMu   sync.Mutex
-	lastTip qkcnet.PeerTip
+	lastTip peerTip
 }
 
 // NewVirtualConn wraps a peer route without starting its reader. The caller must
@@ -97,7 +101,7 @@ func NewVirtualConn(cfg VirtualConnConfig) (*VirtualConn, error) {
 
 func (peer *VirtualConn) ClusterPeerID() uint64 { return peer.transport.clusterPeerID }
 
-func (peer *VirtualConn) tipSnapshot() qkcnet.PeerTip {
+func (peer *VirtualConn) tipSnapshot() peerTip {
 	peer.tipMu.Lock()
 	tip := peer.lastTip
 	peer.tipMu.Unlock()
@@ -220,7 +224,7 @@ func (peer *VirtualConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, err
 	if err := rlp.DecodeBytes(command.ShardTip, shardTip); err != nil {
 		return nil, fmt.Errorf("decode shard tip: %w", err)
 	}
-	tip := qkcnet.PeerTip{
+	tip := peerTip{
 		RootTip:  qkctypes.CopyRootBlockHeader(rootTip),
 		ShardTip: types.CopyHeader(shardTip),
 	}

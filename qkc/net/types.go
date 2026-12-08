@@ -28,17 +28,9 @@ import (
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
-
-// PeerTip describes an active shard peer's latest decoded tip announcement.
-// Both headers are nil when the peer has not announced a tip yet.
-type PeerTip struct {
-	RootTip  *qkctypes.RootBlockHeader
-	ShardTip *types.Header
-}
 
 // RootHeadersResult contains the root tip and headers returned by a query.
 type RootHeadersResult struct {

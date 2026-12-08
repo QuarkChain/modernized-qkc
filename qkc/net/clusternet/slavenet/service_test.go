@@ -232,7 +232,7 @@ func TestServiceBroadcastNewTip(t *testing.T) {
 		}
 		peer := service.virtualManager.Lookup(peerID)
 		peer.tipMu.Lock()
-		peer.lastTip = qkcnet.PeerTip{RootTip: test.root, ShardTip: test.shard}
+		peer.lastTip = peerTip{RootTip: test.root, ShardTip: test.shard}
 		peer.tipMu.Unlock()
 		if test.send {
 			recipients[peerID] = true
