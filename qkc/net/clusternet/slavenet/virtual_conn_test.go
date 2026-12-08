@@ -43,7 +43,7 @@ type virtualConnHandler struct {
 	getBlocks       func([]common.Hash) ([]*types.Block, error)
 }
 
-func (handler *virtualConnHandler) NewTip(peerID uint64, root *qkctypes.RootBlockHeader, shard *types.Header) error {
+func (handler *virtualConnHandler) HandleNewTip(peerID uint64, root *qkctypes.RootBlockHeader, shard *types.Header) error {
 	if handler.newTip != nil {
 		return handler.newTip(peerID, root, shard)
 	}

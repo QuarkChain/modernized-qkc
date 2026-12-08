@@ -36,7 +36,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
-	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/trie"
@@ -59,10 +58,8 @@ func (c *backendClusterClient) SendShardBlockHeaderToMaster(ctx context.Context,
 
 var errTestClusterNoPeers = errors.New("test cluster has no peers")
 
-func (*backendClusterClient) PeerTips() map[uint64]qkcnet.PeerTip { return nil }
-
-func (*backendClusterClient) SendNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
-	return errTestClusterNoPeers
+func (*backendClusterClient) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+	return nil
 }
 
 func (*backendClusterClient) BroadcastTransactions(types.Transactions, ...uint64) error { return nil }

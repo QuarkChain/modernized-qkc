@@ -273,27 +273,20 @@ func (s *Service) SendShardBlockHeaderToMaster(ctx context.Context, header *type
 	return master.SendAddShardBlockHeader(ctx, header, amount)
 }
 
-// PeerTips returns independent tip snapshots keyed by active virtual peer ID.
-func (s *Service) PeerTips() map[uint64]qkcnet.PeerTip {
-	return s.virtualManager.peerTips()
-}
-
-// SendNewTip announces the local tips to one virtual peer. Callers can use
-// PeerTips to select recipients and call SendNewTip once per selected peer.
-func (s *Service) SendNewTip(clusterPeerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
-	peer := s.virtualManager.Lookup(clusterPeerID)
-	if peer == nil {
-		return fmt.Errorf("no virtual connection for peer %d", clusterPeerID)
-	}
-	return peer.SendNewTip(rootTip, shardTip)
+// BroadcastNewTip schedules best-effort delivery to active virtual peers,
+// filtering by each peer's cached tip. Tips must remain immutable after the call.
+// Encoding and delivery failures are logged per peer, not returned to the caller.
+func (s *Service) BroadcastNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
+	return s.virtualManager.BroadcastNewTip(rootTip, shardTip)
 }
 
 // BroadcastTransactions sends accepted transactions to all active virtual peers
 // except those in excludePeerIDs. Omit exclusions for locally submitted
 // transactions, and pass the source peer ID when relaying received transactions.
-// A send failure does not stop delivery to the remaining peers.
+// Delivery is best-effort and asynchronous; transactions and the slice must
+// remain immutable after the call. Per-peer failures are logged, not returned.
 func (s *Service) BroadcastTransactions(transactions types.Transactions, excludePeerIDs ...uint64) error {
-	return s.virtualManager.broadcastTransactions(transactions, excludePeerIDs)
+	return s.virtualManager.BroadcastTransactions(transactions, excludePeerIDs)
 }
 
 func (s *Service) SendGetShardHeaders(ctx context.Context, clusterPeerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {

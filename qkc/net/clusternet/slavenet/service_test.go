@@ -39,6 +39,7 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/holiman/uint256"
 )
 
@@ -57,8 +58,8 @@ type serviceBackend struct {
 	release  chan struct{}
 }
 
-func (*serviceBackend) NewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
-	return errors.New("unexpected NewTip")
+func (*serviceBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
+	return errors.New("unexpected HandleNewTip")
 }
 
 func (*serviceBackend) NewTransactions(uint64, types.Transactions) error {
@@ -181,6 +182,103 @@ func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
 	}
 }
 
+func TestServiceBroadcastNewTip(t *testing.T) {
+	master, remote, _ := virtualMaster(t)
+	service := &Service{virtualManager: NewVirtualConnManager()}
+	t.Cleanup(func() {
+		service.virtualManager.Close()
+		service.virtualManager.WaitHandlers()
+	})
+	root := &qkctypes.RootBlockHeader{Number: 20, TotalDifficulty: *uint256.NewInt(10)}
+	header := virtualHeader(5)
+	if err := service.BroadcastNewTip(nil, header); err == nil {
+		t.Fatal("nil root tip accepted")
+	}
+	if err := service.BroadcastNewTip(root, nil); err == nil {
+		t.Fatal("nil shard tip accepted")
+	}
+	if err := service.BroadcastNewTip(root, header); err != nil {
+		t.Fatalf("broadcast without peers: %v", err)
+	}
+	rootAhead := qkctypes.CopyRootBlockHeader(root)
+	rootAhead.TotalDifficulty.SetUint64(11)
+	rootBehind := qkctypes.CopyRootBlockHeader(root)
+	rootBehind.TotalDifficulty.SetUint64(9)
+	rootFork := qkctypes.CopyRootBlockHeader(root)
+	rootFork.Number++
+	shardFork := types.CopyHeader(header)
+	shardFork.Extra = []byte{1}
+	recipients := make(map[uint64]bool)
+	for index, test := range []struct {
+		root  *qkctypes.RootBlockHeader
+		shard *types.Header
+		send  bool
+	}{
+		{send: true},
+		{root: rootAhead, shard: virtualHeader(1)},
+		{root: root, shard: virtualHeader(6)},
+		{root: root, shard: header},
+		{root: root, shard: virtualHeader(4), send: true},
+		{root: root, shard: shardFork, send: true},
+		{root: rootFork, shard: virtualHeader(6), send: true},
+		{root: rootBehind, shard: virtualHeader(6), send: true},
+		{send: true},
+	} {
+		peerID := uint64(index + 1)
+		if err := service.virtualManager.Create(VirtualConnConfig{
+			ClusterPeerID: peerID, MasterConn: master, Handler: &virtualConnHandler{},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		peer := service.virtualManager.Lookup(peerID)
+		peer.tipMu.Lock()
+		peer.lastTip = qkcnet.PeerTip{RootTip: test.root, ShardTip: test.shard}
+		peer.tipMu.Unlock()
+		if test.send {
+			recipients[peerID] = true
+		}
+	}
+	service.DestroyVirtualConn(9)
+	delete(recipients, 9)
+	for range 2 {
+		result := make(chan error, 1)
+		go func() { result <- service.BroadcastNewTip(root, header) }()
+		if err := virtualAwait(t, result); err != nil {
+			t.Fatal(err)
+		}
+		seen := make(map[uint64]bool)
+		for range recipients {
+			frame := virtualRead(t, remote)
+			if frame.Opcode != byte(wire.CommandOpNewTip) || frame.RPCID != 0 {
+				t.Fatalf("unexpected tip frame: %+v", frame)
+			}
+			var command wire.NewTipCommand
+			if err := command.UnmarshalSSZ(frame.Payload); err != nil {
+				t.Fatal(err)
+			}
+			var gotRoot qkctypes.RootBlockHeader
+			if err := gotRoot.UnmarshalSSZ(command.RootTip); err != nil {
+				t.Fatal(err)
+			}
+			var gotShard types.Header
+			if err := rlp.DecodeBytes(command.ShardTip, &gotShard); err != nil {
+				t.Fatal(err)
+			}
+			if gotRoot.Hash() != root.Hash() || gotShard.Hash() != header.Hash() {
+				t.Fatal("broadcast tips changed")
+			}
+			seen[frame.ClusterPeerID] = true
+		}
+		if !maps.Equal(seen, recipients) {
+			t.Fatalf("tip recipients %v, want %v", seen, recipients)
+		}
+	}
+	service.virtualManager.Close()
+	if err := service.BroadcastNewTip(root, header); !errors.Is(err, conn.ErrConnectionClosed) {
+		t.Fatalf("broadcast after close: %v", err)
+	}
+}
+
 func TestServiceBroadcastTransactions(t *testing.T) {
 	master, remote, _ := virtualMaster(t)
 	service := &Service{virtualManager: NewVirtualConnManager()}
@@ -196,16 +294,6 @@ func TestServiceBroadcastTransactions(t *testing.T) {
 		}
 	}
 	service.DestroyVirtualConn(9)
-	peers := make(map[uint64]bool)
-	for peerID, tip := range service.PeerTips() {
-		if tip.RootTip != nil || tip.ShardTip != nil {
-			t.Fatalf("new peer has a cached tip: %+v", tip)
-		}
-		peers[peerID] = true
-	}
-	if !maps.Equal(peers, map[uint64]bool{7: true, 8: true}) {
-		t.Fatalf("unexpected active peers: %v", peers)
-	}
 	transactions := types.Transactions{types.NewTx(&types.LegacyTx{Gas: 21000})}
 	for _, test := range []struct {
 		exclude []uint64
@@ -216,6 +304,9 @@ func TestServiceBroadcastTransactions(t *testing.T) {
 	} {
 		result := make(chan error, 1)
 		go func() { result <- service.BroadcastTransactions(transactions, test.exclude...) }()
+		if err := virtualAwait(t, result); err != nil {
+			t.Fatal(err)
+		}
 		seen := make(map[uint64]bool)
 		for range test.want {
 			frame := virtualRead(t, remote)
@@ -227,10 +318,44 @@ func TestServiceBroadcastTransactions(t *testing.T) {
 		if !maps.Equal(seen, test.want) {
 			t.Fatalf("transaction recipients %v, want %v", seen, test.want)
 		}
-		if err := virtualAwait(t, result); err != nil {
-			t.Fatal(err)
-		}
 	}
+	service.virtualManager.Close()
+	if err := service.BroadcastTransactions(transactions); !errors.Is(err, conn.ErrConnectionClosed) {
+		t.Fatalf("broadcast after close: %v", err)
+	}
+}
+
+func TestVirtualConnManagerBroadcastIgnoresPeerErrors(t *testing.T) {
+	master, _, registry := virtualMaster(t)
+	manager := NewVirtualConnManager()
+	for _, peerID := range []uint64{7, 8, 9, 10} {
+		manager.conns[peerID] = virtualConn(t, master, registry, peerID, &virtualConnHandler{})
+	}
+	manager.conns[9].Close()
+	started := make(chan uint64, 4)
+	release := make(chan struct{})
+	defer close(release)
+	result := make(chan error, 1)
+	go func() {
+		result <- manager.broadcast(func(peer *VirtualConn) error {
+			started <- peer.ClusterPeerID()
+			if peer.ClusterPeerID() == 7 {
+				<-release
+			}
+			return errors.New("broadcast failed")
+		}, []uint64{10})
+	}()
+	if err := virtualAwait(t, result); err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[uint64]bool)
+	for range 2 {
+		seen[virtualAwait(t, started)] = true
+	}
+	if !maps.Equal(seen, map[uint64]bool{7: true, 8: true}) {
+		t.Fatalf("broadcast recipients: %v", seen)
+	}
+	manager.Destroy(7)
 }
 
 func TestServiceClusterRoundTrip(t *testing.T) {

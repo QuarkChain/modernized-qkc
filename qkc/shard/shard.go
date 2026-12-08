@@ -306,8 +306,8 @@ func (s *Shard) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 	return s.chain.GetUnconfirmedHeaderList()
 }
 
-// NewTip handles a peer's root and shard tip announcement.
-func (s *Shard) NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
+// HandleNewTip handles a peer's root and shard tip announcement.
+func (s *Shard) HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
 	// TODO: Submit the announced tips to shard synchronization.
 	return nil
 }

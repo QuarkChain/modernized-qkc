@@ -18,13 +18,12 @@ package slavenet
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/core/types"
-	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
 // VirtualConnManager owns peer routes multiplexed over the master's connection.
@@ -81,38 +80,45 @@ func (manager *VirtualConnManager) Lookup(clusterPeerID uint64) *VirtualConn {
 	return manager.conns[clusterPeerID]
 }
 
-func (manager *VirtualConnManager) peerTips() map[uint64]qkcnet.PeerTip {
-	manager.mu.RLock()
-	defer manager.mu.RUnlock()
-	tips := make(map[uint64]qkcnet.PeerTip, len(manager.conns))
-	for peerID, peer := range manager.conns {
-		if peer.IsActive() {
-			tips[peerID] = peer.tipSnapshot()
-		}
+func (manager *VirtualConnManager) BroadcastNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
+	if rootTip == nil || shardTip == nil {
+		return errors.New("root and shard tips must not be nil")
 	}
-	return tips
+	return manager.broadcast(func(peer *VirtualConn) error { return peer.SendNewTip(rootTip, shardTip) }, nil)
 }
 
-func (manager *VirtualConnManager) broadcastTransactions(transactions types.Transactions, excludePeerIDs []uint64) error {
+func (manager *VirtualConnManager) BroadcastTransactions(transactions types.Transactions, excludePeerIDs []uint64) error {
 	if len(transactions) == 0 {
 		return nil
 	}
+	return manager.broadcast(func(peer *VirtualConn) error { return peer.SendTransactions(transactions) }, excludePeerIDs)
+}
+
+func (manager *VirtualConnManager) broadcast(send func(*VirtualConn) error, excludePeerIDs []uint64) error {
 	manager.mu.RLock()
+	if manager.closed {
+		manager.mu.RUnlock()
+		return conn.ErrConnectionClosed
+	}
 	recipients := make([]*VirtualConn, 0, len(manager.conns))
 	for peerID, peer := range manager.conns {
-		if !slices.Contains(excludePeerIDs, peerID) && peer.IsActive() {
+		if !slices.Contains(excludePeerIDs, peerID) {
 			recipients = append(recipients, peer)
 		}
 	}
 	manager.mu.RUnlock()
 
-	var failures []error
 	for _, peer := range recipients {
-		if err := peer.SendTransactions(transactions); err != nil {
-			failures = append(failures, fmt.Errorf("send transactions to peer %d: %w", peer.ClusterPeerID(), err))
+		if !peer.IsActive() {
+			continue
 		}
+		go func(peer *VirtualConn) {
+			if err := send(peer); err != nil {
+				peer.Logger().Warn("peer broadcast failed", "peer", peer.ClusterPeerID(), "err", err)
+			}
+		}(peer)
 	}
-	return errors.Join(failures...)
+	return nil
 }
 
 // Destroy removes and closes a route without waiting for its handlers.

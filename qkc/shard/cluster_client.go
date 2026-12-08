@@ -22,7 +22,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
@@ -46,16 +45,17 @@ type ClusterClient interface {
 	// RPC failure is returned as is.
 	SendShardBlockHeaderToMaster(ctx context.Context, blockHeader *types.Header, coinbaseAmount *uint256.Int) error
 
-	// PeerTips returns the most recent tip announcements keyed by active peer ID.
-	PeerTips() map[uint64]qkcnet.PeerTip
-
-	// SendNewTip announces the local tips to one peer selected by the caller.
-	// Use PeerTips to select recipients before sending an announcement.
-	SendNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
+	// BroadcastNewTip announces local tips to active peers, filtering recipients
+	// by their most recent tip announcements inside the network layer.
+	// Delivery is asynchronous; tips must remain immutable after the call.
+	// Per-peer encoding and delivery failures are logged, not returned.
+	BroadcastNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
 
 	// BroadcastTransactions sends accepted transactions to all active peers.
 	// Pass the source peer ID when relaying received transactions to skip it.
 	// Omit exclusions for locally submitted transactions.
+	// Delivery is asynchronous; transactions and the slice must remain immutable
+	// after the call. Per-peer failures are logged, not returned.
 	BroadcastTransactions(transactions types.Transactions, excludePeerIDs ...uint64) error
 
 	SendGetShardHeaders(ctx context.Context, peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error)

@@ -39,7 +39,7 @@ import (
 // Retrieval handlers must bound lookup work and encoded response size to fit
 // wire.MaxP2PPayloadLen. Queries may return fewer items than requested.
 type VirtualRequestHandler interface {
-	NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
+	HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
 	NewTransactions(peerID uint64, transactions types.Transactions) error
 	GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error)
 	GetShardBlocks(hashes []common.Hash) ([]*types.Block, error)
@@ -120,6 +120,17 @@ func (peer *VirtualConn) HandleFrame(frame *wire.ClusterFrame) error {
 func (peer *VirtualConn) SendNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
 	if rootTip == nil || shardTip == nil {
 		return errors.New("root and shard tips must not be nil")
+	}
+	tip := peer.tipSnapshot()
+	if tip.RootTip != nil {
+		if rootTip.TotalDifficulty.Lt(&tip.RootTip.TotalDifficulty) {
+			return nil
+		}
+		if rootTip.Hash() == tip.RootTip.Hash() {
+			if shardTip.Number.Cmp(tip.ShardTip.Number) < 0 || shardTip.Hash() == tip.ShardTip.Hash() {
+				return nil
+			}
+		}
 	}
 	rootData, err := rootTip.MarshalSSZ()
 	if err != nil {
@@ -216,7 +227,7 @@ func (peer *VirtualConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, err
 	peer.tipMu.Lock()
 	peer.lastTip = tip
 	peer.tipMu.Unlock()
-	return nil, peer.handler.NewTip(peer.ClusterPeerID(), rootTip, shardTip)
+	return nil, peer.handler.HandleNewTip(peer.ClusterPeerID(), rootTip, shardTip)
 }
 
 func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMessage, error) {
