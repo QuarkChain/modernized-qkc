@@ -36,7 +36,7 @@ func (b *Backend) HandleNewTip(peerID uint64, tip *types.RootBlockHeader) error 
 
 // PeerClosed cancels queued or active sync work after inbound handlers drain.
 func (b *Backend) PeerClosed(peerID uint64) {
-	b.synchronizer.RemovePeer(peerID)
+	b.synchronizer.CancelPeerSync(peerID)
 }
 
 // GetRootHeaders serves a bounded, best-effort canonical reply and a sampled tip.
