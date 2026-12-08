@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -46,9 +45,9 @@ var _ mining.MinerBackend = (*Shard)(nil)
 // Ethereum owns the chain and cluster client. It must stop incoming requests
 // and wait for in-flight calls before closing those shared resources.
 type Shard struct {
-	chain          *ShardChain
-	clusterClient  ClusterClient
-	startDevMining func() error
+	chain         *ShardChain
+	clusterClient ClusterClient
+	localMiner    *mining.PoWMiner
 }
 
 // minedBlockDeliveryTimeout bounds RPC delivery for mining submissions.
@@ -69,8 +68,7 @@ func New(chain *ShardChain, client ClusterClient) (*Shard, error) {
 	return &Shard{chain: chain, clusterClient: client}, nil
 }
 
-// NewWithMiner binds a shard and its miner. The first accepted checkpoint starts
-// a configured local seal search. The caller owns and stops the miner.
+// NewWithMiner binds a shard and its miner. The caller owns and stops the miner.
 func NewWithMiner(chain *ShardChain, client ClusterClient, cfg mining.PoWMinerConfig) (*Shard, *mining.PoWMiner, error) {
 	s, err := New(chain, client)
 	if err != nil {
@@ -78,7 +76,7 @@ func NewWithMiner(chain *ShardChain, client ClusterClient, cfg mining.PoWMinerCo
 	}
 	m := mining.NewPoWMiner(s, cfg)
 	if cfg.Search != nil {
-		s.startDevMining = sync.OnceValue(m.StartLocalMining)
+		s.localMiner = m
 	}
 	return s, m, nil
 }
@@ -101,10 +99,24 @@ func (s *Shard) Init(root *qkctypes.RootBlock) error {
 		log.Error("Failed to initialize shard", "chain", s.chain.chain.Config().ChainID, "root", rootHash, "err", err)
 		return err
 	}
-	if s.startDevMining != nil {
-		return s.startDevMining()
-	}
 	return nil
+}
+
+// SetMining starts or stops the configured local miner.
+func (s *Shard) SetMining(enabled bool) error {
+	if !enabled {
+		if s.localMiner != nil {
+			s.localMiner.StopLocalMining()
+		}
+		return nil
+	}
+	if s.chain.RootTip() == nil {
+		return ErrRootChainUninitialized
+	}
+	if s.localMiner == nil {
+		return errors.New("local mining is unavailable for this shard")
+	}
+	return s.localMiner.StartLocalMining()
 }
 
 // CreateBlockToMine builds an unsealed candidate on the shard head, paying

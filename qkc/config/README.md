@@ -15,9 +15,10 @@ build/bin/cluster --dev
 shards use `POW_SIMULATE`, disable external P2P listening, dialing and discovery,
 and keep chain state in memory.
 
-The dev preset sets `AutoMine = true` under `[Node]` on the master and each
-shard so they mine automatically, including when the transaction pools are
-empty. `TargetBlockTime` in the same section sets each node's mean simulated
+The dev preset sets `StartSimulatedMining = true` at the top level of the
+master TOML. After all shards accept their checkpoints, the master starts
+mining across the cluster, including when the transaction pools are empty.
+`TargetBlockTime` under `[Node]` sets each node's mean simulated
 block interval in seconds. An omitted or zero value defaults to 10 seconds
 for the root and 3 seconds for a shard. You can change the interval when
 restarting with the same data directory.

@@ -194,8 +194,7 @@ func TestQKCBackendIntegration(t *testing.T) {
 	}
 }
 
-// A single genesis checkpoint starts dev mining. Replaying it after a stop
-// acknowledges the checkpoint without restarting the miner.
+// Mining requires both a root checkpoint and an explicit start request.
 func TestQKCBackendSimulatedMining(t *testing.T) {
 	// Initialize the process-wide sender workers outside the test clock.
 	core.SenderCacher()
@@ -209,7 +208,7 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	config.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
 	coinbase := common.Address{0x42}
 	stack, err := node.New(&node.Config{
-		Name: "qkc-backend-test", AutoMine: true, CoinbaseAddress: coinbase,
+		Name: "qkc-backend-test", CoinbaseAddress: coinbase,
 		P2P: p2p.Config{NoDiscovery: true, NoDial: true},
 	})
 	if err != nil {
@@ -228,18 +227,31 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	if err := backend.Shard().Init(nil); !errors.Is(err, shard.ErrUnknownRootBlock) {
 		t.Fatalf("invalid initial checkpoint: %v", err)
 	}
-	// If the rejected checkpoint already started the miner, stopping it here
-	// exposes that it consumed the valid checkpoint's one-time start.
-	backend.PoWMiner().StopLocalMining()
+	if err := backend.Shard().SetMining(true); !errors.Is(err, shard.ErrRootChainUninitialized) {
+		t.Fatalf("start mining before checkpoint: %v", err)
+	}
 	root := initQKCBackend(t, backend)
 	const miningTimeout = 2 * time.Minute
-	for deadline := time.Now().Add(miningTimeout); chain.CurrentBlock().Number.Uint64() < 3; {
-		if time.Now().After(deadline) {
-			t.Fatalf("head #%d did not reach #3", chain.CurrentBlock().Number)
-		}
-		time.Sleep(time.Second)
+	time.Sleep(miningTimeout)
+	if head := chain.CurrentBlock().Number.Uint64(); head != 0 {
+		t.Fatalf("checkpoint started mining before the master requested it: head #%d", head)
 	}
-	backend.PoWMiner().StopLocalMining()
+	waitForHeight := func(height uint64) {
+		t.Helper()
+		for deadline := time.Now().Add(miningTimeout); chain.CurrentBlock().Number.Uint64() < height; {
+			if time.Now().After(deadline) {
+				t.Fatalf("head #%d did not reach #%d", chain.CurrentBlock().Number, height)
+			}
+			time.Sleep(time.Second)
+		}
+	}
+	if err := backend.Shard().SetMining(true); err != nil {
+		t.Fatal(err)
+	}
+	waitForHeight(3)
+	if err := backend.Shard().SetMining(false); err != nil {
+		t.Fatal(err)
+	}
 	head := chain.CurrentBlock()
 	parent := chain.Genesis()
 	for n := uint64(1); n <= head.Number.Uint64(); n++ {
@@ -271,6 +283,10 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	if chain.CurrentBlock().Hash() != head.Hash() {
 		t.Fatal("repeated checkpoint restarted the stopped miner")
 	}
+	if err := backend.Shard().SetMining(true); err != nil {
+		t.Fatal(err)
+	}
+	waitForHeight(head.Number.Uint64() + 1)
 	t.Logf("Validated %d consecutive canonical blocks with simulated consensus and committed delivery", head.Number.Uint64())
 }
 
@@ -292,15 +308,11 @@ func TestQKCBackendStopWaitsForMining(t *testing.T) {
 	config := qkcBackendConfig()
 	config.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
 	stack := qkcBackendNode(t, "")
-	stack.Config().TargetBlockTime = 1
 	backend := startQKCBackend(t, stack, &config)
 	initQKCBackend(t, backend)
 	search := &qkcWaitingSearch{make(chan struct{}), make(chan struct{}), make(chan struct{})}
 	release := sync.OnceFunc(func() { close(search.release) })
 	defer release()
-	if err := backend.PoWMiner().StartLocalMining(); err == nil {
-		t.Fatal("simulated consensus enabled local mining without AutoMine")
-	}
 	// The default miner is idle; construct the test miner with its searcher.
 	backend.powMiner = mining.NewPoWMiner(backend.Shard(), mining.PoWMinerConfig{
 		Coinbase: config.Miner.PendingFeeRecipient, Search: search,

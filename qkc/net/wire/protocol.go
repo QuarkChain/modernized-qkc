@@ -96,6 +96,10 @@ func NewClusterMessage(op ClusterOp) (SSZMessage, error) {
 		return &GetRootChainStakesRequest{}, nil
 	case ClusterOpGetRootChainStakesResponse:
 		return &GetRootChainStakesResponse{}, nil
+	case ClusterOpMineRequest:
+		return &MineRequest{}, nil
+	case ClusterOpMineResponse:
+		return &MineResponse{}, nil
 
 	default:
 		return nil, fmt.Errorf("unknown ClusterOp: 0x%x", op)

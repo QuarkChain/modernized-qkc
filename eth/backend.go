@@ -217,9 +217,6 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 	if err != nil {
 		return nil, err
 	}
-	if stack.Config().AutoMine && (chainConfig.QuarkChain == nil || chainConfig.QuarkChain.ConsensusType != params.ConsensusSimulate) {
-		return nil, errors.New("Node.AutoMine requires QuarkChain POW_SIMULATE consensus")
-	}
 	// QKC does not use geth sync: the handler and downloader are never started.
 	// Pin FullSync only to skip snap-specific setup checks (the default is SnapSync).
 	if chainConfig.QuarkChain != nil {
@@ -443,7 +440,7 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 		}
 		shardChain := shard.NewShardChain(chainDb, eth.blockchain, eth.miner)
 		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
-		if stack.Config().AutoMine {
+		if chainConfig.QuarkChain.ConsensusType == params.ConsensusSimulate {
 			minerConfig.Search = mining.NewSimulatedSearch(stack.Config().QKCTargetBlockTime(3 * time.Second))
 		}
 		eth.shard, eth.powMiner, err = shard.NewWithMiner(shardChain, eth.clusterClient, minerConfig)

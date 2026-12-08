@@ -41,6 +41,7 @@ import (
 // indicate handler failures and close the connection.
 type MasterRequestHandler interface {
 	CreateShards(rootTip *qkctypes.RootBlock) error
+	SetMining(enabled bool) error
 	AddRootBlock(root *qkctypes.RootBlock) error
 	GetRootChainStakes(address common.Address, shardBlockHash common.Hash) (*qkcnet.RootChainStakesResult, error)
 	GetUnconfirmedHeaders() ([]*types.Header, error)
@@ -124,6 +125,7 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 			byte(wire.ClusterOpAddRootBlockRequest):          mc.handleAddRootBlock,
 			byte(wire.ClusterOpGetRootChainStakesRequest):    mc.handleGetRootChainStakes,
 			byte(wire.ClusterOpGetUnconfirmedHeadersRequest): mc.handleGetUnconfirmedHeaders,
+			byte(wire.ClusterOpMineRequest):                  mc.handleMine,
 		}, Logger: cfg.Logger,
 	})
 	return mc, nil
@@ -222,6 +224,16 @@ func (mc *MasterConn) handleConnectToSlaves(req wire.SSZMessage) (wire.SSZMessag
 // ── business RPC handlers ──────────────────────────────────────────────────
 // Business RPCs operate on runtime-owned state (mining, accounts,
 // transactions, queries) and delegate to MasterRequestHandler.
+
+func (mc *MasterConn) handleMine(req wire.SSZMessage) (wire.SSZMessage, error) {
+	request := req.(*wire.MineRequest)
+	code, err := wire.ErrorCode(mc.handler.SetMining(request.Mining))
+	if err != nil {
+		mc.Logger().Warn("Failed to set local mining", "mining", request.Mining, "err", err)
+		code = 1
+	}
+	return &wire.MineResponse{ErrorCode: code}, nil
+}
 
 func (mc *MasterConn) handleAddRootBlock(req wire.SSZMessage) (wire.SSZMessage, error) {
 	request := req.(*wire.AddRootBlockRequest)

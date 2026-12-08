@@ -74,7 +74,6 @@ type Config struct {
 	PrivateHost     string
 	PrivatePort     int
 	CoinbaseAddress common.Address
-	AutoMine        bool   `toml:",omitempty"` // Start local mining on a QuarkChain node using POW_SIMULATE.
 	TargetBlockTime uint32 `toml:",omitempty"` // Mean simulated block interval in seconds. Zero selects the chain default.
 
 	// KeyStoreDir is the file system folder that contains private keys. The directory can

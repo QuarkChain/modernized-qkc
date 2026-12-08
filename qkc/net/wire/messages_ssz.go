@@ -1099,6 +1099,123 @@ func (c *AddRootBlockResponse) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	return nil
 }
 
+func (c *MineRequest) SizeSSZ() int {
+	size := 1
+
+	return size
+}
+
+func (c *MineRequest) MarshalSSZ() ([]byte, error) {
+	buf := make([]byte, c.SizeSSZ())
+	return c.MarshalSSZTo(buf[:0])
+}
+
+func (c *MineRequest) MarshalSSZTo(dst []byte) ([]byte, error) {
+	var err error
+
+	// Field 0: Mining
+	if c.Mining {
+		dst = append(dst, 1)
+	} else {
+		dst = append(dst, 0)
+	}
+
+	return dst, err
+}
+
+func (c *MineRequest) UnmarshalSSZ(buf []byte) error {
+	var err error
+	size := uint64(len(buf))
+	if size != 1 {
+		return ssz.ErrSize
+	}
+
+	sszSlice0 := buf[0:1] // c.Mining
+
+	// Field 0: Mining
+	if sszSlice0[0] > 1 {
+		return ssz.ErrInvalidSerialization
+	}
+	if sszSlice0[0] == 1 {
+		c.Mining = true
+	} else {
+		c.Mining = false
+	}
+	return err
+}
+
+func (c *MineRequest) HashTreeRoot() ([32]byte, error) {
+	hh := ssz.DefaultHasherPool.Get()
+	if err := c.HashTreeRootWith(hh); err != nil {
+		ssz.DefaultHasherPool.Put(hh)
+		return [32]byte{}, err
+	}
+	root, err := hh.HashRoot()
+	ssz.DefaultHasherPool.Put(hh)
+	return root, err
+}
+
+func (c *MineRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
+	indx := hh.Index()
+	// Field 0: Mining
+	hh.PutBool(c.Mining)
+	hh.Merkleize(indx)
+	return nil
+}
+
+func (c *MineResponse) SizeSSZ() int {
+	size := 4
+
+	return size
+}
+
+func (c *MineResponse) MarshalSSZ() ([]byte, error) {
+	buf := make([]byte, c.SizeSSZ())
+	return c.MarshalSSZTo(buf[:0])
+}
+
+func (c *MineResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
+	var err error
+
+	// Field 0: ErrorCode
+	dst = binary.LittleEndian.AppendUint32(dst, c.ErrorCode)
+
+	return dst, err
+}
+
+func (c *MineResponse) UnmarshalSSZ(buf []byte) error {
+	var err error
+	size := uint64(len(buf))
+	if size != 4 {
+		return ssz.ErrSize
+	}
+
+	sszSlice0 := buf[0:4] // c.ErrorCode
+
+	// Field 0: ErrorCode
+	c.ErrorCode = binary.LittleEndian.Uint32(sszSlice0)
+	return err
+}
+
+func (c *MineResponse) HashTreeRoot() ([32]byte, error) {
+	hh := ssz.DefaultHasherPool.Get()
+	if err := c.HashTreeRootWith(hh); err != nil {
+		ssz.DefaultHasherPool.Put(hh)
+		return [32]byte{}, err
+	}
+	root, err := hh.HashRoot()
+	ssz.DefaultHasherPool.Put(hh)
+	return root, err
+}
+
+func (c *MineResponse) HashTreeRootWith(hh *ssz.Hasher) (err error) {
+	indx := hh.Index()
+	// Field 0: ErrorCode
+	hh.PutUint32(c.ErrorCode)
+	hh.Merkleize(indx)
+	return nil
+}
+
 func (c *GetUnconfirmedHeadersRequest) SizeSSZ() int {
 	size := 0
 

@@ -127,8 +127,8 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("setup root genesis: %w", err)
 	}
-	if cfg.Node.AutoMine && rules.ConsensusType != params.ConsensusSimulate {
-		return nil, fmt.Errorf("Node.AutoMine requires POW_SIMULATE, root uses %s", rules.ConsensusType)
+	if cfg.StartSimulatedMining && rules.ConsensusType != params.ConsensusSimulate {
+		return nil, fmt.Errorf("StartSimulatedMining requires POW_SIMULATE, root uses %s", rules.ConsensusType)
 	}
 	if rules.ConsensusType == params.ConsensusSimulate {
 		b.engine, err = poswroot.NewSimulate(rules)
@@ -160,7 +160,7 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
-	if cfg.Node.AutoMine {
+	if cfg.StartSimulatedMining {
 		b.devMiner = mining.NewPoWMiner(b.chain, mining.PoWMinerConfig{
 			Coinbase: cfg.Node.CoinbaseAddress,
 			Search:   mining.NewSimulatedSearch(cfg.Node.QKCTargetBlockTime(10 * time.Second)),
@@ -219,7 +219,14 @@ func (b *Backend) initialize() {
 		} else {
 			err = b.chain.Init()
 			if err == nil && b.devMiner != nil {
-				err = b.devMiner.StartLocalMining()
+				ctx, cancel := context.WithTimeout(b.ctx, 20*time.Second)
+				err = b.cluster.SetMining(ctx, true)
+				cancel()
+				if err != nil {
+					err = fmt.Errorf("start simulated mining on shards: %w", err)
+				} else {
+					err = b.devMiner.StartLocalMining()
+				}
 			}
 		}
 	}

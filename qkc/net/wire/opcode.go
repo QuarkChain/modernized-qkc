@@ -59,6 +59,10 @@ const (
 	ClusterOpAddXshardTxListRequest  ClusterOp = 19 + ClusterOpBase // 0x93
 	ClusterOpAddXshardTxListResponse ClusterOp = 20 + ClusterOpBase // 0x94
 
+	// Master-to-slave mining control uses the pyquarkchain MINE opcode slots.
+	ClusterOpMineRequest  ClusterOp = 39 + ClusterOpBase // 0xa7
+	ClusterOpMineResponse ClusterOp = 40 + ClusterOpBase // 0xa8
+
 	// Master-to-slave staking query.
 	ClusterOpGetRootChainStakesRequest  ClusterOp = 65 + ClusterOpBase // 0xc1
 	ClusterOpGetRootChainStakesResponse ClusterOp = 66 + ClusterOpBase // 0xc2

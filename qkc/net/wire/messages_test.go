@@ -53,6 +53,8 @@ func TestNewClusterMessageRegistry(t *testing.T) {
 		{ClusterOpAddXshardTxListResponse, &AddXshardTxListResponse{}},
 		{ClusterOpGetRootChainStakesRequest, &GetRootChainStakesRequest{}},
 		{ClusterOpGetRootChainStakesResponse, &GetRootChainStakesResponse{}},
+		{0xa7, &MineRequest{}},  // pyquarkchain MINE_REQUEST
+		{0xa8, &MineResponse{}}, // pyquarkchain MINE_RESPONSE
 	}
 	for _, c := range cases {
 		got, err := NewClusterMessage(c.op)
@@ -605,6 +607,29 @@ func TestSSZBooleanDecoding(t *testing.T) {
 		if err := decoded.UnmarshalSSZ(encoded); err == nil {
 			t.Fatalf("accepted invalid SSZ boolean %d", value)
 		}
+	}
+}
+
+func TestMineSSZ(t *testing.T) {
+	for _, test := range []struct {
+		message SSZMessage
+		golden  []byte
+	}{
+		{&MineRequest{}, []byte{0}},
+		{&MineRequest{Mining: true}, []byte{1}},
+		{&MineResponse{ErrorCode: 0x01020304}, []byte{4, 3, 2, 1}},
+	} {
+		roundTripSSZ(t, test.message)
+		encoded := mustMarshalSSZ(t, test.message)
+		if !bytes.Equal(encoded, test.golden) {
+			t.Errorf("%T encoded as %x, want %x", test.message, encoded, test.golden)
+		}
+		if err := test.message.UnmarshalSSZ(encoded[:len(encoded)-1]); err == nil {
+			t.Errorf("%T accepted a truncated payload", test.message)
+		}
+	}
+	if err := new(MineRequest).UnmarshalSSZ([]byte{2}); err == nil {
+		t.Fatal("accepted invalid mining boolean")
 	}
 }
 

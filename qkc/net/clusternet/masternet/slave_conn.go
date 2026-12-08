@@ -169,6 +169,22 @@ func (sc *SlaveConn) SendConnectToSlaves(ctx context.Context, slaves []qkcnet.Sl
 	return nil
 }
 
+// SetMining tells the slave to start or stop its local miner.
+func (sc *SlaveConn) SetMining(ctx context.Context, enabled bool) error {
+	resp, err := sc.SendRPC(ctx, byte(wire.ClusterOpMineRequest), &wire.MineRequest{Mining: enabled})
+	if err != nil {
+		return err
+	}
+	result, ok := resp.(*wire.MineResponse)
+	if !ok {
+		return fmt.Errorf("unexpected mine response %T", resp)
+	}
+	if result.ErrorCode != 0 {
+		return &wire.RemoteError{Code: result.ErrorCode}
+	}
+	return nil
+}
+
 // SendAddRootBlock encodes and sends a root block. A nonzero remote
 // ErrorCode is returned as *wire.RemoteError; transport and context errors are
 // returned unchanged.

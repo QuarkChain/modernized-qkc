@@ -62,6 +62,7 @@ func (s *testShard) Init(block *qkctypes.RootBlock) error {
 	}
 	return nil
 }
+func (*testShard) SetMining(bool) error                           { return nil }
 func (*testShard) AddRootBlock(*qkctypes.RootBlock) (bool, error) { return true, nil }
 func (*testShard) GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error) {
 	return new(uint256.Int), common.Address{}, nil
@@ -195,7 +196,7 @@ func TestBackendStartupAndReports(t *testing.T) {
 	}
 	b := newTestBackend(t, stack, cfg)
 	if b.devMiner != nil {
-		t.Fatal("simulated root consensus enabled local mining without AutoMine")
+		t.Fatal("simulated root consensus enabled local mining without StartSimulatedMining")
 	}
 	if b.Ready() || b.RootChain().RootTip().Hash() != genesis.Hash() || b.Engine() == nil {
 		t.Fatal("unexpected construction state")
@@ -647,15 +648,15 @@ func TestBackendRestartWithoutRootGenesis(t *testing.T) {
 	}
 }
 
-func TestAutoMineRejectsStoredEthashRoot(t *testing.T) {
+func TestStartSimulatedMiningRejectsStoredEthashRoot(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	cfg, _ := newTestConfig(t, new(testShard))
 	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
 	seedRoot(t, stack, cfg)
 	cfg.Genesis = nil
-	cfg.Node.AutoMine = true
-	if _, err := New(stack, cfg, testDatabaseOptions()); err == nil || !strings.Contains(err.Error(), "Node.AutoMine requires POW_SIMULATE") {
-		t.Fatalf("opening an Ethash root with AutoMine: %v", err)
+	cfg.StartSimulatedMining = true
+	if _, err := New(stack, cfg, testDatabaseOptions()); err == nil || !strings.Contains(err.Error(), "StartSimulatedMining requires POW_SIMULATE") {
+		t.Fatalf("opening an Ethash root with StartSimulatedMining: %v", err)
 	}
 }
 

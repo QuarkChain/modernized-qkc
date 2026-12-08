@@ -58,6 +58,7 @@ type serviceBackend struct {
 }
 
 func (b *serviceBackend) Init(*qkctypes.RootBlock) error { b.inits.Add(1); return b.initErr }
+func (*serviceBackend) SetMining(bool) error             { return nil }
 func (b *serviceBackend) AddRootBlock(*qkctypes.RootBlock) (bool, error) {
 	b.roots.Add(1)
 	if b.entered != nil {

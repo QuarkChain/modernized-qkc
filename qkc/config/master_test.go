@@ -104,9 +104,10 @@ func TestLoadMaster(t *testing.T) {
 
 func TestDevPreset(t *testing.T) {
 	type deployment struct {
-		Node node.Config
-		Eth  ethconfig.Config
-		Root struct {
+		Node                 node.Config
+		Eth                  ethconfig.Config
+		StartSimulatedMining bool
+		Root                 struct {
 			NetworkID    uint64
 			ShardConfigs []string
 			Genesis      *rootGenesisTOML
@@ -124,12 +125,12 @@ func TestDevPreset(t *testing.T) {
 	for _, file := range append([]string{"master.toml"}, master.Root.ShardConfigs...) {
 		want, got := read("devnet", file), read("dev", file)
 		want.Node.DataDir = ""
-		want.Node.AutoMine = true
 		want.Node.P2P.ListenAddr = ""
 		want.Node.P2P.MaxPeers = 0
 		want.Node.P2P.NoDial = true
 		want.Node.P2P.NoDiscovery = true
 		if file == "master.toml" {
+			want.StartSimulatedMining = true
 			want.Root.Genesis.Config.ConsensusType = params.ConsensusSimulate
 		} else {
 			want.Eth.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
@@ -223,6 +224,7 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		name, file, old, new, want string
 	}{
 		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
+		{"simulated mining with Ethash slave", masterFile, "[Node]", "StartSimulatedMining = true\n\n[Node]", "StartSimulatedMining requires POW_SIMULATE"},
 		{"negative root target", masterFile, "TargetBlockTime = 10", "TargetBlockTime = -1", "TargetBlockTime"},
 		{"oversized shard target", slaveFile, "TargetBlockTime = 3", "TargetBlockTime = 4294967296", "TargetBlockTime"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
