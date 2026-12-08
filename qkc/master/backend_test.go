@@ -195,7 +195,7 @@ func TestBackendStartupAndReports(t *testing.T) {
 	}
 	b := newTestBackend(t, stack, cfg)
 	if b.devMiner != nil {
-		t.Fatal("simulated root consensus enabled local mining without dev mode")
+		t.Fatal("simulated root consensus enabled local mining without AutoMine")
 	}
 	if b.Ready() || b.RootChain().RootTip().Hash() != genesis.Hash() || b.Engine() == nil {
 		t.Fatal("unexpected construction state")
@@ -647,15 +647,15 @@ func TestBackendRestartWithoutRootGenesis(t *testing.T) {
 	}
 }
 
-func TestDevRejectsStoredEthashRoot(t *testing.T) {
+func TestAutoMineRejectsStoredEthashRoot(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	cfg, _ := newTestConfig(t, new(testShard))
 	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
 	seedRoot(t, stack, cfg)
 	cfg.Genesis = nil
-	cfg.Node.QKCDev = true
-	if _, err := New(stack, cfg, testDatabaseOptions()); err == nil || !strings.Contains(err.Error(), "stored root uses POW_ETHASH") {
-		t.Fatalf("opening Ethash root in dev mode: %v", err)
+	cfg.Node.AutoMine = true
+	if _, err := New(stack, cfg, testDatabaseOptions()); err == nil || !strings.Contains(err.Error(), "Node.AutoMine requires POW_SIMULATE") {
+		t.Fatalf("opening an Ethash root with AutoMine: %v", err)
 	}
 }
 

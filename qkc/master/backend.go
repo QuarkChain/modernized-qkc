@@ -127,8 +127,8 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("setup root genesis: %w", err)
 	}
-	if cfg.Node.QKCDev && rules.ConsensusType != params.ConsensusSimulate {
-		return nil, fmt.Errorf("dev mode requires POW_SIMULATE, stored root uses %s", rules.ConsensusType)
+	if cfg.Node.AutoMine && rules.ConsensusType != params.ConsensusSimulate {
+		return nil, fmt.Errorf("Node.AutoMine requires POW_SIMULATE, root uses %s", rules.ConsensusType)
 	}
 	if rules.ConsensusType == params.ConsensusSimulate {
 		b.engine, err = poswroot.NewSimulate(rules)
@@ -160,7 +160,7 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
-	if cfg.Node.QKCDev {
+	if cfg.Node.AutoMine {
 		b.devMiner = mining.NewPoWMiner(b.chain, mining.PoWMinerConfig{
 			Coinbase: cfg.Node.CoinbaseAddress,
 			Search:   mining.NewSimulatedSearch(cfg.Node.QKCTargetBlockTime(10 * time.Second)),

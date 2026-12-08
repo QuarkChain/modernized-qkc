@@ -21,6 +21,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,6 +29,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/eth/ethconfig"
+	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/p2p/enr"
 	"github.com/ethereum/go-ethereum/params"
@@ -58,6 +61,7 @@ func writeMasterDeployment(t *testing.T, filename string, edit func(string) stri
 func TestLoadMaster(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
 		s = strings.Replace(s, `"slave-100001.toml", "slave-100002.toml"`, `"slave-100002.toml", "slave-100001.toml"`, 1)
+		s = strings.Replace(s, "TargetBlockTime = 10", "TargetBlockTime = 17", 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
 		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
 	})
@@ -74,8 +78,8 @@ func TestLoadMaster(t *testing.T) {
 	if cfg.NetworkID != 2 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
 		t.Fatal("incorrect network or genesis/runtime coinbase")
 	}
-	if cfg.Node.QKCDev {
-		t.Fatal("loading a master configuration enabled dev mode")
+	if got := cfg.Node.QKCTargetBlockTime(10 * time.Second); got != 17*time.Second {
+		t.Fatalf("root target block time = %v, want 17s", got)
 	}
 	if cfg.Genesis.Timestamp != 0 || cfg.Genesis.Difficulty.Cmp(big.NewInt(1024)) != 0 ||
 		cfg.Genesis.Config.ConsensusType != params.ConsensusSimulate || cfg.Genesis.Config.PoSW == nil {
@@ -98,26 +102,40 @@ func TestLoadMaster(t *testing.T) {
 	}
 }
 
-func TestLoadDevnet(t *testing.T) {
-	path := writeMasterDeployment(t, "master.toml", func(s string) string {
-		return strings.NewReplacer("POW_SIMULATE", "NONE", "TargetBlockTime = 10", "TargetBlockTime = 17").Replace(s)
-	})
-	cfg, err := LoadDevnet(path)
-	if err != nil {
-		t.Fatal(err)
+func TestDevPreset(t *testing.T) {
+	type deployment struct {
+		Node node.Config
+		Eth  ethconfig.Config
+		Root struct {
+			NetworkID    uint64
+			ShardConfigs []string
+			Genesis      *rootGenesisTOML
+		}
 	}
-	if cfg.Node.DataDir != "" || cfg.Node.P2P.MaxPeers != 0 || !cfg.Node.P2P.NoDiscovery || !cfg.Node.P2P.NoDial || cfg.Node.P2P.ListenAddr != "" {
-		t.Fatal("dev master must run in memory with external P2P disabled")
+	read := func(dir, file string) deployment {
+		t.Helper()
+		spec := deployment{Node: node.DefaultConfig}
+		if err := load(filepath.Join(dir, file), &spec); err != nil {
+			t.Fatal(err)
+		}
+		return spec
 	}
-	if !cfg.Node.QKCDev || cfg.Genesis.Config.ConsensusType != params.ConsensusSimulate {
-		t.Fatal("expected simulated root consensus")
-	}
-	if got := cfg.Node.QKCTargetBlockTime(10 * time.Second); got != 17*time.Second {
-		t.Fatalf("root target block time = %v, want 17s", got)
-	}
-	for _, slave := range cfg.Slaves {
-		if slave.Genesis.Config.QuarkChain.ConsensusType != params.ConsensusSimulate {
-			t.Fatalf("expected simulated shard %v", slave.Info.ChainID)
+	master := read("devnet", "master.toml")
+	for _, file := range append([]string{"master.toml"}, master.Root.ShardConfigs...) {
+		want, got := read("devnet", file), read("dev", file)
+		want.Node.DataDir = ""
+		want.Node.AutoMine = true
+		want.Node.P2P.ListenAddr = ""
+		want.Node.P2P.MaxPeers = 0
+		want.Node.P2P.NoDial = true
+		want.Node.P2P.NoDiscovery = true
+		if file == "master.toml" {
+			want.Root.Genesis.Config.ConsensusType = params.ConsensusSimulate
+		} else {
+			want.Eth.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("dev/%s differs from the isolated devnet configuration", file)
 		}
 	}
 }
@@ -207,7 +225,6 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
 		{"negative root target", masterFile, "TargetBlockTime = 10", "TargetBlockTime = -1", "TargetBlockTime"},
 		{"oversized shard target", slaveFile, "TargetBlockTime = 3", "TargetBlockTime = 4294967296", "TargetBlockTime"},
-		{"dev mode is CLI-only", masterFile, "[Node]", "[Node]\nQKCDev = true", "QKCDev"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
 		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},
 		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},
@@ -216,7 +233,7 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		{"missing member", masterFile, `, "slave-100002.toml"`, "", "missing slave config for chain ID 100002"},
 		{"duplicate member", masterFile, slaveFile, "slave-100001.toml", "duplicate shard chain ID"},
 		{"fork override", slaveFile, "[Eth]", "[Eth]\nOverrideOsaka = 0", "local fork overrides"},
-		{"network", slaveFile, "NetworkId = 2", "NetworkId = 1", "differs from master"},
+		{"network", slaveFile, "NetworkId = 2", "NetworkId = 1", "differs from Root.NetworkID"},
 		{"private host", slaveFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "0.0.0.0"`, "PrivateHost"},
 		{"private port", slaveFile, "PrivatePort = 38001", "PrivatePort = 65536", "PrivatePort"},
 		{"duplicate endpoint", slaveFile, "PrivatePort = 38001", "PrivatePort = 38000", "duplicate private endpoint"},

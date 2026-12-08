@@ -209,7 +209,7 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	config.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
 	coinbase := common.Address{0x42}
 	stack, err := node.New(&node.Config{
-		Name: "qkc-backend-test", QKCDev: true, CoinbaseAddress: coinbase,
+		Name: "qkc-backend-test", AutoMine: true, CoinbaseAddress: coinbase,
 		P2P: p2p.Config{NoDiscovery: true, NoDial: true},
 	})
 	if err != nil {
@@ -299,7 +299,7 @@ func TestQKCBackendStopWaitsForMining(t *testing.T) {
 	release := sync.OnceFunc(func() { close(search.release) })
 	defer release()
 	if err := backend.PoWMiner().StartLocalMining(); err == nil {
-		t.Fatal("simulated consensus enabled local mining without dev mode")
+		t.Fatal("simulated consensus enabled local mining without AutoMine")
 	}
 	// The default miner is idle; construct the test miner with its searcher.
 	backend.powMiner = mining.NewPoWMiner(backend.Shard(), mining.PoWMinerConfig{

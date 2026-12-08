@@ -148,25 +148,8 @@ func TestClusterDevnetRestart(t *testing.T) {
 		t.Fatalf("build cluster and geth: %v\n%s", err, output)
 	}
 	executable := filepath.Join(binDir, "cluster")
-	dir := t.TempDir()
-	devDir := filepath.Join(t.TempDir(), "saved-$QKC_TEST_LABEL")
+	dir := filepath.Join(t.TempDir(), "cluster-$QKC_TEST_LABEL")
 	configDir := filepath.Join("qkc", "config", "devnet")
-	dest := filepath.Join(dir, configDir)
-	devDest := filepath.Join(devDir, configDir)
-	for _, path := range []string{dest, devDest} {
-		if err := os.MkdirAll(path, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	devSettings := strings.NewReplacer(
-		"POW_ETHASH", "NONE",
-		"ListenAddr = \"\"", "ListenAddr = \"127.0.0.1:0\"",
-		"NoDial = true", "NoDial = false",
-		"MaxPeers = 0", "MaxPeers = 8",
-		"NoDiscovery = true", "NoDiscovery = false",
-	)
-	// Mine with short intervals, then reopen the same data using the devnet defaults.
-	shortIntervals := strings.NewReplacer("TargetBlockTime = 10", "TargetBlockTime = 2", "TargetBlockTime = 3", "TargetBlockTime = 1")
 	type nodeConfig struct {
 		file, ipc            string
 		privatePort, rpcPort int
@@ -178,40 +161,50 @@ func TestClusterDevnetRestart(t *testing.T) {
 	}
 	ports := reserveClusterPorts(t, 2*len(configs)+1)
 	endpoints := make([]string, len(configs))
-	for i, cfg := range configs {
-		original, err := os.ReadFile(filepath.Join("..", "..", configDir, cfg.file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		replacer := strings.NewReplacer(
-			fmt.Sprintf("PrivatePort = %d", cfg.privatePort), fmt.Sprintf("PrivatePort = %d", ports[2*i]),
-			fmt.Sprintf("HTTPPort = %d", cfg.rpcPort), fmt.Sprintf("HTTPPort = %d", ports[2*i+1]),
-			"HTTPModules = [", "HTTPModules = [\"admin\", ",
-			"ListenAddr = \":30303\"", "ListenAddr = \"\"\nNoDial = true",
-			fmt.Sprintf("IPCPath = %q", cfg.ipc), "IPCPath = \"\"",
-		)
-		contents := replacer.Replace(string(original))
-		if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(shortIntervals.Replace(contents)), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(devDest, cfg.file), []byte(devSettings.Replace(contents)), 0600); err != nil {
-			t.Fatal(err)
-		}
+	for i := range configs {
 		endpoints[i] = fmt.Sprintf("http://127.0.0.1:%d", ports[2*i+1])
 	}
-	masterPath := filepath.Join(dest, "master.toml")
+	shortIntervals := strings.NewReplacer("TargetBlockTime = 10", "TargetBlockTime = 2", "TargetBlockTime = 3", "TargetBlockTime = 1")
+	for _, preset := range []string{"devnet", "dev"} {
+		path := filepath.Join("qkc", "config", preset)
+		dest := filepath.Join(dir, path)
+		if err := os.MkdirAll(dest, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for i, cfg := range configs {
+			original, err := os.ReadFile(filepath.Join("..", "..", path, cfg.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			replacer := strings.NewReplacer(
+				fmt.Sprintf("PrivatePort = %d", cfg.privatePort), fmt.Sprintf("PrivatePort = %d", ports[2*i]),
+				fmt.Sprintf("HTTPPort = %d", cfg.rpcPort), fmt.Sprintf("HTTPPort = %d", ports[2*i+1]),
+				fmt.Sprintf("IPCPath = %q", cfg.ipc), "IPCPath = \"\"",
+			)
+			contents := replacer.Replace(string(original))
+			if preset == "devnet" {
+				contents = strings.Replace(contents, "ListenAddr = \":30303\"", "ListenAddr = \"\"\nNoDial = true", 1)
+			} else {
+				contents = strings.Replace(contents, "HTTPModules = [", "HTTPModules = [\"admin\", ", 1)
+				contents = shortIntervals.Replace(contents)
+			}
+			if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	masterPath := filepath.Join(dir, configDir, "master.toml")
 	t.Run("dev", func(t *testing.T) {
 		stop := func(p *os.Process, _ []int) error { return p.Signal(syscall.SIGTERM) }
-		checkCluster(t, executable, devDir, endpoints, 0, stop, "--dev")
+		checkCluster(t, executable, dir, endpoints, 0, stop, "--dev")
 		t.Setenv("QKC_TEST_LABEL", "expanded")
-		t.Setenv("QKC_TEST_DATADIR", devDir)
-		// Start outside the data directory, then reopen it from within using ".".
+		t.Setenv("QKC_TEST_DATADIR", filepath.Join(dir, "saved"))
 		checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 			waitForDevConfirmations(t, endpoints[0])
 			return p.Signal(syscall.SIGTERM)
 		}, "--dev", "--datadir", "${QKC_TEST_DATADIR}")
-		omitRootGenesis(t, filepath.Join(devDest, "master.toml"))
-		checkCluster(t, executable, devDir, endpoints, 0, stop, "--dev", "--datadir", ".")
+		omitRootGenesis(t, filepath.Join(dir, "qkc", "config", "dev", "master.toml"))
+		checkCluster(t, executable, dir, endpoints, 0, stop, "--dev", "--datadir", "saved")
 	})
 	shardHashes := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 		group, err := syscall.Getpgid(p.Pid)
