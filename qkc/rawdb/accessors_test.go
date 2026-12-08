@@ -296,11 +296,17 @@ func TestShardBlockCoinbaseStorage(t *testing.T) {
 	if got, err := ReadShardBlockCoinbaseAmount(db, hash); got != nil || err != nil {
 		t.Fatal("unreported block returned an amount or error", got, err)
 	}
+	if has, err := HasShardBlockCoinbaseAmount(db, hash); has || err != nil {
+		t.Fatal("unreported block has an income record", has, err)
+	}
 	// Zero is a report, and full uint256 values must survive encoding. Reusing
 	// the hash also checks pyquarkchain's overwrite behavior on repeated reports.
 	for _, amount := range []*uint256.Int{uint256.NewInt(0), new(uint256.Int).SetAllOne(), uint256.NewInt(42)} {
 		if err := WriteShardBlockCoinbaseAmount(db, hash, amount); err != nil {
 			t.Fatal(err)
+		}
+		if has, err := HasShardBlockCoinbaseAmount(db, hash); !has || err != nil {
+			t.Fatal("reported block has no income record", has, err)
 		}
 		got, err := ReadShardBlockCoinbaseAmount(db, hash)
 		if err != nil || got == nil || !got.Eq(amount) {

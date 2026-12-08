@@ -32,7 +32,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 )
 
-func writeRootDeployment(t *testing.T, filename string, edit func(string) string) string {
+func writeMasterDeployment(t *testing.T, filename string, edit func(string) string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range []string{"master.toml", "slave-100001.toml", "slave-100002.toml"} {
@@ -54,21 +54,21 @@ func writeRootDeployment(t *testing.T, filename string, edit func(string) string
 	return filepath.Join(dir, "master.toml")
 }
 
-func TestLoadRoot(t *testing.T) {
-	path := writeRootDeployment(t, "master.toml", func(s string) string {
+func TestLoadMaster(t *testing.T) {
+	path := writeMasterDeployment(t, "master.toml", func(s string) string {
 		s = strings.Replace(s, `"slave-100001.toml", "slave-100002.toml"`, `"slave-100002.toml", "slave-100001.toml"`, 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
 		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
 	})
-	cfg, err := LoadRoot(path)
+	cfg, err := LoadMaster(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Node.PrivateHost != "127.0.0.1" || cfg.Node.PrivatePort != 18491 {
-		t.Fatalf("unexpected root private JSON-RPC endpoint %s:%d", cfg.Node.PrivateHost, cfg.Node.PrivatePort)
+		t.Fatalf("unexpected master private JSON-RPC endpoint %s:%d", cfg.Node.PrivateHost, cfg.Node.PrivatePort)
 	}
 	if endpoint := cfg.Node.HTTPEndpoint(); endpoint != "127.0.0.1:18391" {
-		t.Fatalf("unexpected root HTTP endpoint %q", endpoint)
+		t.Fatalf("unexpected master HTTP endpoint %q", endpoint)
 	}
 	if cfg.NetworkID != 2 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
 		t.Fatal("incorrect network or genesis/runtime coinbase")
@@ -77,24 +77,24 @@ func TestLoadRoot(t *testing.T) {
 		cfg.Genesis.Config.ConsensusType != params.ConsensusSimulate || cfg.Genesis.Config.PoSW == nil {
 		t.Fatalf("unexpected root genesis: %+v", cfg.Genesis)
 	}
-	if len(cfg.Shards) != 2 {
-		t.Fatalf("got %d shards", len(cfg.Shards))
+	if len(cfg.Slaves) != 2 {
+		t.Fatalf("got %d slaves", len(cfg.Slaves))
 	}
 	for i, id := range []int64{100001, 100002} {
-		shard := cfg.Shards[i]
+		slave := cfg.Slaves[i]
 		wantPath := filepath.Join(filepath.Dir(path), "slave-"+strconv.FormatInt(id, 10)+".toml")
-		if shard.Path != wantPath {
-			t.Fatalf("slave for shard %d: TOML path = %q, want %q", id, shard.Path, wantPath)
+		if slave.Path != wantPath {
+			t.Fatalf("slave for shard %d: TOML path = %q, want %q", id, slave.Path, wantPath)
 		}
-		g, slave := shard.Genesis, shard.Slave
-		if g.Config.ChainID.Cmp(big.NewInt(id)) != 0 || slave.ChainID.Cmp(big.NewInt(id)) != 0 ||
-			slave.Host != "127.0.0.1" || int(slave.Port) != 38000+i || !cfg.Genesis.Config.EqualNetworkRules(g.Config.QuarkChain) {
-			t.Fatalf("shard %d: got genesis for %v, endpoint %+v", id, g.Config.ChainID, slave)
+		g, info := slave.Genesis, slave.Info
+		if g.Config.ChainID.Cmp(big.NewInt(id)) != 0 || info.ChainID.Cmp(big.NewInt(id)) != 0 ||
+			info.Host != "127.0.0.1" || int(info.Port) != 38000+i || !cfg.Genesis.Config.EqualNetworkRules(g.Config.QuarkChain) {
+			t.Fatalf("shard %d: got genesis for %v, endpoint %+v", id, g.Config.ChainID, info)
 		}
 	}
 }
 
-func TestLoadRootDiscovery(t *testing.T) {
+func TestLoadMasterDiscovery(t *testing.T) {
 	key, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -119,12 +119,12 @@ func TestLoadRootDiscovery(t *testing.T) {
 		{name: "malformed ENR", seed: "enr:invalid", wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			path := writeRootDeployment(t, "master.toml", func(input string) string {
+			path := writeMasterDeployment(t, "master.toml", func(input string) string {
 				input = strings.Replace(input, `ListenAddr = ":30303"`, "ListenAddr = \":30303\"\nDiscAddr = \":30305\"", 1)
 				input = strings.Replace(input, "NoDiscovery = true", "NoDiscovery = false", 1)
 				return strings.Replace(input, "BootstrapNodesV5 = []", "BootstrapNodesV5 = ["+strconv.Quote(test.seed)+"]", 1)
 			})
-			cfg, err := LoadRoot(path)
+			cfg, err := LoadMaster(path)
 			if test.wantErr {
 				if err == nil {
 					t.Fatal("accepted a malformed seed ENR")
@@ -145,66 +145,66 @@ func TestLoadRootDiscovery(t *testing.T) {
 	}
 }
 
-func TestLoadRootWithoutGenesis(t *testing.T) {
-	path := writeRootDeployment(t, "master.toml", func(s string) string {
+func TestLoadMasterWithoutGenesis(t *testing.T) {
+	path := writeMasterDeployment(t, "master.toml", func(s string) string {
 		return strings.Split(s, "[Root.Genesis]")[0]
 	})
-	cfg, err := LoadRoot(path)
-	if err != nil || cfg.Genesis != nil || len(cfg.Shards) != 2 {
+	cfg, err := LoadMaster(path)
+	if err != nil || cfg.Genesis != nil || len(cfg.Slaves) != 2 {
 		t.Fatalf("got %v, %v", cfg, err)
 	}
 }
 
-func TestLoadRootPrivateEndpoint(t *testing.T) {
+func TestLoadMasterPrivateEndpoint(t *testing.T) {
 	for _, host := range []string{"0.0.0.0", "::", ""} {
-		path := writeRootDeployment(t, "master.toml", func(s string) string {
+		path := writeMasterDeployment(t, "master.toml", func(s string) string {
 			if host == "" {
 				return strings.Replace(s, "PrivateHost = \"127.0.0.1\"\nPrivatePort = 18491\n", "", 1)
 			}
 			return strings.Replace(s, "PrivateHost = \"127.0.0.1\"", "PrivateHost = "+strconv.Quote(host), 1)
 		})
-		cfg, err := LoadRoot(path)
+		cfg, err := LoadMaster(path)
 		if err != nil || cfg.Node.PrivateHost != host {
-			t.Fatalf("loading root with private host %q: got %v, error %v", host, cfg, err)
+			t.Fatalf("loading master with private host %q: got %v, error %v", host, cfg, err)
 		}
 	}
 }
 
-func TestInvalidRootDeployment(t *testing.T) {
-	const shard = "slave-100002.toml"
-	const root = "master.toml"
+func TestInvalidMasterDeployment(t *testing.T) {
+	const slaveFile = "slave-100002.toml"
+	const masterFile = "master.toml"
 	for _, tc := range []struct {
 		name, file, old, new, want string
 	}{
-		{"zero root network", root, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
-		{"invalid root private host", root, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "root private endpoint: PrivateHost"},
-		{"invalid root private RPC port", root, "PrivatePort = 18491", "PrivatePort = 65536", "root private endpoint: PrivatePort"},
-		{"missing root private RPC port", root, "PrivatePort = 18491", "", "root private endpoint: PrivatePort"},
-		{"duplicate root and shard endpoint", root, "PrivatePort = 18491", "PrivatePort = 38000", "duplicate private endpoint 127.0.0.1:38000"},
-		{"missing shard file", root, shard, "missing.toml", "missing.toml"},
-		{"missing member", root, `, "slave-100002.toml"`, "", "missing shard config for chain ID 100002"},
-		{"duplicate member", root, shard, "slave-100001.toml", "duplicate shard chain ID"},
-		{"fork override", shard, "[Eth]", "[Eth]\nOverrideOsaka = 0", "local fork overrides"},
-		{"network", shard, "NetworkId = 2", "NetworkId = 1", "differs from root"},
-		{"private host", shard, `PrivateHost = "127.0.0.1"`, `PrivateHost = "0.0.0.0"`, "PrivateHost"},
-		{"private port", shard, "PrivatePort = 38001", "PrivatePort = 65536", "PrivatePort"},
-		{"duplicate endpoint", shard, "PrivatePort = 38001", "PrivatePort = 38000", "duplicate private endpoint"},
-		{"chain IDs", shard, `"100001", "100002"`, `"100001", "100002", "100003"`, "shard network rules differ"},
-		{"tax", shard, `RewardTaxRate = "0.5"`, `RewardTaxRate = "0.4"`, "shard network rules differ"},
-		{"block limit", shard, "MaxBlocksPerRootBlock = 18", "MaxBlocksPerRootBlock = 19", "shard network rules differ"},
-		{"invalid shard genesis", shard, "GasLimit = 12000000", "GasLimit = 10000", "invalid gas limit"},
-		{"missing timestamp", root, "Timestamp = 0", "", "Timestamp is required"},
-		{"difficulty overflow", root, `Difficulty = "1024"`, `Difficulty = "` + new(big.Int).Lsh(big.NewInt(1), 256).String() + `"`, "positive uint256"},
-		{"difficulty below minimum", root, `Difficulty = "1024"`, `Difficulty = "1023"`, "below MinimumDifficulty"},
-		{"invalid root consensus", root, `"POW_SIMULATE"`, `"NONE"`, "ConsensusType"},
-		{"invalid root PoSW", root, "AdjustmentCutoff = 7", "AdjustmentCutoff = 0", "posw"},
-		{"duplicate network rule", root, "[Root.Genesis.Config]", "[Root.Genesis.Config]\nMaxBlocksPerRootBlock = 18", "MaxBlocksPerRootBlock"},
+		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
+		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
+		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},
+		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},
+		{"duplicate master and slave endpoint", masterFile, "PrivatePort = 18491", "PrivatePort = 38000", "duplicate private endpoint 127.0.0.1:38000"},
+		{"missing slave file", masterFile, slaveFile, "missing.toml", "missing.toml"},
+		{"missing member", masterFile, `, "slave-100002.toml"`, "", "missing slave config for chain ID 100002"},
+		{"duplicate member", masterFile, slaveFile, "slave-100001.toml", "duplicate shard chain ID"},
+		{"fork override", slaveFile, "[Eth]", "[Eth]\nOverrideOsaka = 0", "local fork overrides"},
+		{"network", slaveFile, "NetworkId = 2", "NetworkId = 1", "differs from Root.NetworkID"},
+		{"private host", slaveFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "0.0.0.0"`, "PrivateHost"},
+		{"private port", slaveFile, "PrivatePort = 38001", "PrivatePort = 65536", "PrivatePort"},
+		{"duplicate endpoint", slaveFile, "PrivatePort = 38001", "PrivatePort = 38000", "duplicate private endpoint"},
+		{"chain IDs", slaveFile, `"100001", "100002"`, `"100001", "100002", "100003"`, "shard network rules differ"},
+		{"tax", slaveFile, `RewardTaxRate = "0.5"`, `RewardTaxRate = "0.4"`, "shard network rules differ"},
+		{"block limit", slaveFile, "MaxBlocksPerRootBlock = 18", "MaxBlocksPerRootBlock = 19", "shard network rules differ"},
+		{"invalid shard genesis", slaveFile, "GasLimit = 12000000", "GasLimit = 10000", "invalid gas limit"},
+		{"missing timestamp", masterFile, "Timestamp = 0", "", "Timestamp is required"},
+		{"difficulty overflow", masterFile, `Difficulty = "1024"`, `Difficulty = "` + new(big.Int).Lsh(big.NewInt(1), 256).String() + `"`, "positive uint256"},
+		{"difficulty below minimum", masterFile, `Difficulty = "1024"`, `Difficulty = "1023"`, "below MinimumDifficulty"},
+		{"invalid root consensus", masterFile, `"POW_SIMULATE"`, `"NONE"`, "ConsensusType"},
+		{"invalid root PoSW", masterFile, "AdjustmentCutoff = 7", "AdjustmentCutoff = 0", "posw"},
+		{"duplicate network rule", masterFile, "[Root.Genesis.Config]", "[Root.Genesis.Config]\nMaxBlocksPerRootBlock = 18", "MaxBlocksPerRootBlock"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := writeRootDeployment(t, tc.file, func(s string) string {
+			path := writeMasterDeployment(t, tc.file, func(s string) string {
 				return strings.Replace(s, tc.old, tc.new, 1)
 			})
-			if _, err := LoadRoot(path); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := LoadMaster(path); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want %q, got %v", tc.want, err)
 			}
 		})

@@ -39,7 +39,7 @@ import (
 
 func m1TestConfig(t *testing.T, chainID int) string {
 	t.Helper()
-	data, err := os.ReadFile(fmt.Sprintf("../../qkc/config/devnet/shard-%d.toml", chainID))
+	data, err := os.ReadFile(fmt.Sprintf("../../qkc/config/devnet/slave-%d.toml", chainID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func m1TestConfig(t *testing.T, chainID int) string {
 	text = strings.Replace(text, fmt.Sprintf("DataDir = %q", fmt.Sprintf("./qkc-data/devnet/shard-%d", chainID)), fmt.Sprintf("DataDir = %q", dir), 1)
 	text = strings.Replace(text, fmt.Sprintf("IPCPath = %q", fmt.Sprintf("qkc-shard-%d.ipc", chainID)), `IPCPath = ""`, 1)
 	text = strings.Replace(text, fmt.Sprintf("HTTPPort = %d", 18545+chainID-100001), "HTTPPort = 0", 1)
-	path := filepath.Join(dir, "shard.toml")
+	path := filepath.Join(dir, "slave.toml")
 	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestMine(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("Loaded POW_ETHASH fixture: chain=%s genesisDifficulty=%s R0=%s", config.Eth.Genesis.Config.ChainID, config.Eth.Genesis.Mixhash.Big(), root.Hash().TerminalString())
-	t.Logf("Started shard node and initialized R0: rpc=%s", stack.HTTPEndpoint())
+	t.Logf("Initialized shard at R0: rpc=%s", stack.HTTPEndpoint())
 	coinbase := common.Address{0xaa}
 	client, err := rpc.DialHTTP(stack.HTTPEndpoint())
 	if err != nil {

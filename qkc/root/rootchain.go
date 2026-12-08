@@ -42,13 +42,17 @@ import (
 const (
 	// Match pyquarkchain's RootDb block cache.
 	blockCacheLimit = 4096
-	// Match pyquarkchain's MAX_STALE_ROOT_BLOCK_HEIGHT_DIFF admission limit.
-	maxStaleRootBlockHeightDiff uint32 = 22500
+	// MaxStaleRootBlockHeightDiff bounds both root admission and synchronization
+	// ancestry searches, matching pyquarkchain's MAX_STALE_ROOT_BLOCK_HEIGHT_DIFF.
+	MaxStaleRootBlockHeightDiff uint32 = 22500
 	// Default timeout for RootChain cluster RPCs.
 	rpcTimeout = 30 * time.Second
 )
 
 var (
+	// ErrBlockVerification identifies VerifyBlock failures, including errors from
+	// dependencies used during verification.
+	ErrBlockVerification   = errors.New("verify root block")
 	ErrRootDataMissing     = errors.New("missing root chain data")
 	ErrNotImplemented      = errors.New("root chain: function not implemented")
 	errChainNotInitialized = errors.New("root chain is not initialized")
@@ -313,8 +317,8 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 	}
 	// Reject stale blocks before loading, verifying or broadcasting them, even
 	// if already stored. Compare heights first to avoid unsigned underflow.
-	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > maxStaleRootBlockHeightDiff {
-		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, maxStaleRootBlockHeightDiff)
+	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > MaxStaleRootBlockHeightDiff {
+		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, MaxStaleRootBlockHeightDiff)
 	}
 	hash := block.Hash()
 	stored, err := c.GetRootBlock(hash)
@@ -333,7 +337,7 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 		// Reader methods do not acquire chainmu, so engine queries can run while
 		// insertion holds the write lock without reentering it.
 		if err := c.engine.VerifyBlock(c.backendCtx, c, block); err != nil {
-			return fmt.Errorf("verify root block: %w", err)
+			return fmt.Errorf("%w: %w", ErrBlockVerification, err)
 		}
 		confirmed, err := c.readConfirmations(block.ParentHash())
 		if err != nil {
@@ -504,14 +508,14 @@ func (c *RootChain) RootTip() *types.RootBlockHeader {
 }
 
 // CreateBlockToMine builds an unsigned, unsealed candidate on the initialized root tip.
-// Parent selection waits for in-flight chain writes, including root delivery.
+// It waits for in-flight root delivery before querying shards and selects the
+// parent after the header request returns.
 // TODO(sync): Skip candidate construction while the root synchronizer is running.
 func (c *RootChain) CreateBlockToMine(ctx context.Context, coinbase common.Address) (*types.RootBlock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	parent, err := c.GetRootTipWithLock()
-	if err != nil || !c.Ready() {
+	if _, err := c.GetRootTipWithLock(); err != nil || !c.Ready() {
 		return nil, errChainNotReady
 	}
 	// A pending shard RPC must stop on either request cancellation or shutdown.
@@ -519,7 +523,22 @@ func (c *RootChain) CreateBlockToMine(ctx context.Context, coinbase common.Addre
 	defer cancel()
 	stop := context.AfterFunc(c.backendCtx, cancel)
 	defer stop()
-	return c.builder.BuildBlock(ctx, RootBlockArgs{Parent: parent, Coinbase: coinbase})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	headers, err := c.client.GetUnconfirmedHeaderList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := c.GetRootTipWithLock()
+	if err != nil || !c.Ready() {
+		return nil, errChainNotReady
+	}
+	// A nil ShardHeaders argument asks the builder to fetch them again.
+	if headers == nil {
+		headers = map[string][]*coretypes.Header{}
+	}
+	return c.builder.BuildBlock(ctx, RootBlockArgs{Parent: parent, Coinbase: coinbase, ShardHeaders: headers})
 }
 
 // GetRootTipWithLock waits for chain writes, including Init and root delivery,
@@ -637,6 +656,12 @@ func (c *RootChain) GetShardBlockCoinbaseAmount(hash common.Hash) (*uint256.Int,
 		return nil, fmt.Errorf("read shard coinbase amount %x: %w", hash, err)
 	}
 	return amount, nil
+}
+
+// HasValidatedShardBlock reports whether master has a shard validation record.
+// A reported zero coinbase amount is valid. Import validates the stored amount.
+func (c *RootChain) HasValidatedShardBlock(hash common.Hash) (bool, error) {
+	return rawdb.HasShardBlockCoinbaseAmount(c.db, hash)
 }
 
 // GetRootChainStakes returns stakes and signer at the confirmed shard state.

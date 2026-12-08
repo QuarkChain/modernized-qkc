@@ -430,7 +430,7 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 			Shutdown: func() {
 				go func() {
 					if err := stack.Close(); err != nil && !errors.Is(err, node.ErrNodeStopped) {
-						log.Error("Failed to shut down shard node", "err", err)
+						log.Error("Failed to shut down slave node", "err", err)
 					}
 				}()
 			},
