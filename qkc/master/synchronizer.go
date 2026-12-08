@@ -170,11 +170,7 @@ func (s *Synchronizer) popBestTask() (*SyncTask, error) {
 // so IsSyncing cannot report idle between selecting and starting a task.
 func (s *Synchronizer) loop() {
 	defer func() {
-		s.cancel()
-		s.mu.Lock()
-		s.closed = true
-		clear(s.tasks)
-		s.mu.Unlock()
+		s.close()
 		close(s.done)
 	}()
 	for {
@@ -219,9 +215,9 @@ func (s *Synchronizer) loop() {
 	}
 }
 
-// RemovePeer drops pending work and cancels this peer's active task. It does not
+// CancelPeerSync drops pending work and cancels this peer's active task. It does not
 // wait for an InsertBlock already in progress; the worker finishes it normally.
-func (s *Synchronizer) RemovePeer(peerID uint64) {
+func (s *Synchronizer) CancelPeerSync(peerID uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.tasks, peerID)
@@ -242,6 +238,13 @@ func (s *Synchronizer) IsSyncing() bool {
 // waits for the worker. An InsertBlock already in progress is allowed to finish.
 // It is safe before Start and may be called repeatedly or concurrently.
 func (s *Synchronizer) Close() {
+	s.close()
+	<-s.done
+}
+
+// close stops accepting work and cancels execution without waiting for the
+// worker, so it can also be called by the worker itself during shutdown.
+func (s *Synchronizer) close() {
 	s.mu.Lock()
 	if !s.closed {
 		s.closed = true
@@ -254,5 +257,4 @@ func (s *Synchronizer) Close() {
 	}
 	s.mu.Unlock()
 	s.cancel()
-	<-s.done
 }
