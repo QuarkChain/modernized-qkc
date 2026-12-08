@@ -45,6 +45,15 @@ type ClusterClient interface {
 	// replays a committing root through this method if it differs from the tip.
 	BroadcastRootBlock(ctx context.Context, block *qkctypes.RootBlock) error
 
+	// SyncShardBlocks fetches blocks from clusterPeerID through the selected
+	// shard. Returns success only after all requested blocks are validated,
+	// cross-shard delivery is complete, and master has acknowledged their header
+	// and coinbase amount reports. It must return when ctx is canceled.
+	// TODO(sync): When implementing shard synchronization, distinguish external
+	// peer faults from cluster RPC, storage and report failures. Preserve the peer
+	// fault classification across RPC so root synchronization can identify it.
+	SyncShardBlocks(ctx context.Context, chainID *big.Int, hashes []common.Hash, clusterPeerID uint64) error
+
 	// GetUnconfirmedHeaderList collects unconfirmed shard headers from the cluster,
 	// grouped by decimal chainID strings, for constructing a root block. Each shard's headers are
 	// ordered by increasing height. Master filters out headers not yet reported to
