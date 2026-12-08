@@ -50,6 +50,7 @@ type testSlaveDialer struct{}
 func (testSlaveDialer) DialToSlave(context.Context, qkcnet.SlaveInfo) error { return nil }
 
 func (h *masterTestHandler) CreateShards(root *types.RootBlock) error { h.roots <- root; return nil }
+func (*masterTestHandler) SetMining(bool) error                       { return nil }
 func (h *masterTestHandler) AddRootBlock(req *types.RootBlock) error {
 	if h.addErr != nil {
 		return h.addErr

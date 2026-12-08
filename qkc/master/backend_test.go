@@ -52,6 +52,7 @@ import (
 type testShard struct {
 	inits atomic.Int32
 	init  func(*qkctypes.RootBlock) error
+	mine  func(bool) error
 }
 
 func (s *testShard) Init(block *qkctypes.RootBlock) error {
@@ -62,6 +63,12 @@ func (s *testShard) Init(block *qkctypes.RootBlock) error {
 	return nil
 }
 func (*testShard) AddRootBlock(*qkctypes.RootBlock) (bool, error) { return true, nil }
+func (s *testShard) SetMining(enabled bool) error {
+	if s.mine != nil {
+		return s.mine(enabled)
+	}
+	return nil
+}
 func (*testShard) GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error) {
 	return new(uint256.Int), common.Address{}, nil
 }
@@ -178,6 +185,34 @@ func waitNodeClosed(t *testing.T, stack *node.Node) {
 	case <-closed:
 	case <-testContext(t).Done():
 		t.Fatal("node did not shut down")
+	}
+}
+
+func TestBackendStartsShardMiningAfterInitialization(t *testing.T) {
+	stack := newTestNode(t, "pebble")
+	shard := new(testShard)
+	started := make(chan bool, 1)
+	shard.mine = func(enabled bool) error {
+		if shard.inits.Load() != 1 {
+			return errors.New("mining requested before shard initialization")
+		}
+		started <- enabled
+		return nil
+	}
+	cfg, _ := newTestConfig(t, shard)
+	cfg.StartSimulatedMining = true
+	b := newTestBackend(t, stack, cfg)
+	if err := stack.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitBackendReady(t, b)
+	select {
+	case enabled := <-started:
+		if !enabled {
+			t.Fatal("expected mining to start")
+		}
+	default:
+		t.Fatal("master did not start shard mining")
 	}
 }
 

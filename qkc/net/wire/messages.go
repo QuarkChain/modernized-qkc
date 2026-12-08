@@ -121,6 +121,15 @@ type AddRootBlockResponse struct {
 	ErrorCode uint32
 }
 
+// MineRequest sets the running state of the slave's local miner.
+type MineRequest struct {
+	Mining bool
+}
+
+type MineResponse struct {
+	ErrorCode uint32
+}
+
 // GetUnconfirmedHeadersRequest asks a slave for its unconfirmed shard headers.
 type GetUnconfirmedHeadersRequest struct{}
 

@@ -39,6 +39,7 @@ import (
 // Initialization must finish before mining and block imports.
 type ShardBackend interface {
 	Init(*qkctypes.RootBlock) error
+	SetMining(enabled bool) error
 	AddRootBlock(*qkctypes.RootBlock) (bool, error)
 	GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error)
 	GetUnconfirmedHeaderList() ([]*types.Header, error)
@@ -256,6 +257,10 @@ func (s *Service) SendShardBlockHeaderToMaster(ctx context.Context, header *type
 // The single Shard already exists; Init establishes its root checkpoint.
 func (s *Service) CreateShards(root *qkctypes.RootBlock) error {
 	return s.backend.Init(root)
+}
+
+func (s *Service) SetMining(enabled bool) error {
+	return s.backend.SetMining(enabled)
 }
 
 func (s *Service) AddRootBlock(root *qkctypes.RootBlock) error {

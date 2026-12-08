@@ -333,6 +333,14 @@ func (s *Service) Ping(ctx context.Context, checkpoint *qkctypes.RootBlock) erro
 	return s.broadcastToSlaves(func(sc *SlaveConn) error { return sc.SendPing(ctx, checkpoint) })
 }
 
+// SetMining starts or stops local mining on all slaves and waits for their responses.
+func (s *Service) SetMining(ctx context.Context, enabled bool) error {
+	if !s.IsActive() {
+		return errors.New("master service is not ready")
+	}
+	return s.broadcastToSlaves(func(sc *SlaveConn) error { return sc.SetMining(ctx, enabled) })
+}
+
 // BroadcastRootBlock implements master.ClusterClient. Every configured slave
 // must acknowledge the root; partial delivery is returned as an error for retry.
 func (s *Service) BroadcastRootBlock(ctx context.Context, block *qkctypes.RootBlock) error {

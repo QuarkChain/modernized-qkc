@@ -24,6 +24,7 @@ import (
 	"math/big"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/poswroot"
@@ -46,16 +47,17 @@ import (
 // Callers close the node, not this backend directly. All access to business
 // resources must start after Start and finish before Stop returns.
 type Backend struct {
-	stack        *node.Node
-	ctx          context.Context
-	cancel       context.CancelFunc
-	cluster      *masternet.Service
-	p2pService   *p2pnet.Service
-	p2pDiscovery *p2pnet.Discovery
-	chain        *root.RootChain
-	engine       poswroot.RootEngine
-	db           ethdb.Database
-	logger       log.Logger
+	stack                *node.Node
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	cluster              *masternet.Service
+	p2pService           *p2pnet.Service
+	p2pDiscovery         *p2pnet.Discovery
+	chain                *root.RootChain
+	startSimulatedMining bool
+	engine               poswroot.RootEngine
+	db                   ethdb.Database
+	logger               log.Logger
 
 	APIBackend *APIBackend
 
@@ -124,6 +126,10 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("setup root genesis: %w", err)
 	}
+	if cfg.StartSimulatedMining && rules.ConsensusType != params.ConsensusSimulate {
+		return nil, fmt.Errorf("StartSimulatedMining requires POW_SIMULATE, root uses %s", rules.ConsensusType)
+	}
+	b.startSimulatedMining = cfg.StartSimulatedMining
 	if rules.ConsensusType == params.ConsensusSimulate {
 		b.engine, err = poswroot.NewSimulate(rules)
 	} else {
@@ -206,6 +212,14 @@ func (b *Backend) initialize() {
 			err = errors.New("master cluster initialization failed")
 		} else {
 			err = b.chain.Init()
+			if err == nil && b.startSimulatedMining {
+				ctx, cancel := context.WithTimeout(b.ctx, 20*time.Second)
+				err = b.cluster.SetMining(ctx, true)
+				cancel()
+				if err != nil {
+					err = fmt.Errorf("start simulated mining on shards: %w", err)
+				}
+			}
 		}
 	}
 	// Publish the result before shutdown cancels the backend context, so waiters

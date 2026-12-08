@@ -439,11 +439,14 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 			return nil, fmt.Errorf("create slave service: %w", err)
 		}
 		shardChain := shard.NewShardChain(chainDb, eth.blockchain, eth.miner)
-		eth.shard, err = shard.New(shardChain, eth.clusterClient)
+		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
+		if chainConfig.QuarkChain.ConsensusType == params.ConsensusSimulate {
+			minerConfig.Search = mining.NewSimulatedSearch(3 * time.Second)
+		}
+		eth.shard, eth.powMiner, err = shard.NewWithMiner(shardChain, eth.clusterClient, minerConfig)
 		if err != nil {
 			return nil, err
 		}
-		eth.powMiner = mining.NewPoWMiner(eth.shard, mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress})
 	}
 
 	eth.APIBackend = &EthAPIBackend{stack.Config().ExtRPCEnabled(), stack.Config().AllowUnprotectedTxs, eth, nil}

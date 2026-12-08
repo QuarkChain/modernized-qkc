@@ -104,6 +104,8 @@ func (b *serviceShard) Init(root *qkctypes.RootBlock) error {
 	b.initialized.Add(1)
 	return b.initErr
 }
+func (*serviceShard) SetMining(bool) error { return nil }
+
 func (b *serviceShard) AddRootBlock(root *qkctypes.RootBlock) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

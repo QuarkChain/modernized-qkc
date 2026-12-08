@@ -426,6 +426,10 @@ func (backend *mockSlaveBackend) Init(root *qkctypes.RootBlock) error {
 }
 
 // Unused backend operations fail if a test unexpectedly invokes them.
+func (*mockSlaveBackend) SetMining(bool) error {
+	return errors.New("unexpected SetMining")
+}
+
 func (backend *mockSlaveBackend) AddRootBlock(*qkctypes.RootBlock) (bool, error) {
 	return false, errors.New("unexpected AddRootBlock")
 }

@@ -132,9 +132,11 @@ type businessHandler struct {
 	roots     chan *qkctypes.RootBlock
 	address   common.Address
 	blockHash common.Hash
+	setMining func(bool) error
 }
 
 func (h *businessHandler) CreateShards(root *qkctypes.RootBlock) error { h.roots <- root; return nil }
+func (h *businessHandler) SetMining(enabled bool) error                { return h.setMining(enabled) }
 func (h *businessHandler) AddRootBlock(root *qkctypes.RootBlock) error { h.roots <- root; return nil }
 func (h *businessHandler) GetRootChainStakes(address common.Address, hash common.Hash) (*qkcnet.RootChainStakesResult, error) {
 	if address != h.address || hash != h.blockHash {
@@ -156,7 +158,15 @@ func TestSlaveConnRPC(t *testing.T) {
 	chainID := new(big.Int).Lsh(big.NewInt(1), 100)
 	wantID := new(big.Int).Set(chainID)
 	local, remote := net.Pipe()
-	h := &businessHandler{roots: make(chan *qkctypes.RootBlock, 2), address: common.Address{5}, blockHash: common.Hash{6}}
+	miningRequests := make(chan bool, 1)
+	miningErrors := make(chan error, 1)
+	h := &businessHandler{
+		roots: make(chan *qkctypes.RootBlock, 2), address: common.Address{5}, blockHash: common.Hash{6},
+		setMining: func(enabled bool) error {
+			miningRequests <- enabled
+			return <-miningErrors
+		},
+	}
 	receivedHeader := make(chan *types.Header, 1)
 	sc, err := NewSlaveConn(SlaveConnConfig{Conn: local, RemoteChainID: chainID,
 		Handler: slaveHandlerFunc{addShardBlockHeader: func(source *big.Int, header *types.Header, amount *uint256.Int) error {
@@ -193,6 +203,23 @@ func TestSlaveConnRPC(t *testing.T) {
 	}
 	if got := <-h.roots; got.Hash() != root.Hash() {
 		t.Fatal("root tip changed")
+	}
+	miningErrors <- errors.New("no local mining search")
+	var mineErr *wire.RemoteError
+	if err := sc.SetMining(ctx, true); !errors.As(err, &mineErr) || mineErr.Code != 1 {
+		t.Fatalf("start mining rejection: %v", err)
+	}
+	if got := <-miningRequests; !got {
+		t.Fatal("mining rejection received a stop request")
+	}
+	for _, enabled := range []bool{true, false} {
+		miningErrors <- nil
+		if err := sc.SetMining(ctx, enabled); err != nil {
+			t.Fatalf("set mining to %t: %v", enabled, err)
+		}
+		if got := <-miningRequests; got != enabled {
+			t.Fatalf("received mining state %t, want %t", got, enabled)
+		}
 	}
 	if err := sc.SendAddRootBlock(ctx, root); err != nil {
 		t.Fatal(err)
