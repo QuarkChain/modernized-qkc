@@ -680,10 +680,10 @@ func TestRootPoWMinerLocalSlowStakeQuery(t *testing.T) {
 				if err := f.chain.Init(); err != nil {
 					t.Fatal(err)
 				}
-				f.client.onStakes = func(ctx context.Context, _ *big.Int, _ common.Address, _ common.Hash) (*clusternet.RootChainStakesResult, error) {
+				f.client.onStakes = func(ctx context.Context, _ *big.Int, _ common.Address, _ common.Hash) (*qkcnet.RootChainStakesResult, error) {
 					select {
 					case <-time.After(delay):
-						return &clusternet.RootChainStakesResult{Stakes: new(uint256.Int)}, nil
+						return &qkcnet.RootChainStakesResult{Stakes: new(uint256.Int)}, nil
 					case <-ctx.Done():
 						return nil, ctx.Err()
 					}
