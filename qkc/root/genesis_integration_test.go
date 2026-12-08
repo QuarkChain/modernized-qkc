@@ -31,7 +31,7 @@ import (
 )
 
 func TestDevnetRootGenesisRecovery(t *testing.T) {
-	cfg, err := config.LoadRoot(filepath.Join("..", "config", "devnet", "root.toml"))
+	cfg, err := config.LoadMaster(filepath.Join("..", "config", "devnet", "master.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
