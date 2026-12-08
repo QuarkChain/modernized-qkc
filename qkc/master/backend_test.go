@@ -229,7 +229,7 @@ func TestBackendStartupAndReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := newTestBackend(t, stack, cfg)
-	if b.devMiner != nil {
+	if b.localMiner != nil {
 		t.Fatal("simulated root consensus enabled local mining without StartSimulatedMining")
 	}
 	if b.Ready() || b.RootChain().RootTip().Hash() != genesis.Hash() || b.Engine() == nil {

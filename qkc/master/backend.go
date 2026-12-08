@@ -55,7 +55,7 @@ type Backend struct {
 	p2pService   *p2pnet.Service
 	p2pDiscovery *p2pnet.Discovery
 	chain        *root.RootChain
-	devMiner     *mining.PoWMiner
+	localMiner   *mining.PoWMiner
 	engine       poswroot.RootEngine
 	db           ethdb.Database
 	logger       log.Logger
@@ -161,7 +161,7 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
 	if cfg.StartSimulatedMining {
-		b.devMiner = mining.NewPoWMiner(b.chain, mining.PoWMinerConfig{
+		b.localMiner = mining.NewPoWMiner(b.chain, mining.PoWMinerConfig{
 			Coinbase: cfg.Node.CoinbaseAddress,
 			Search:   mining.NewSimulatedSearch(cfg.Node.QKCTargetBlockTime(10 * time.Second)),
 		})
@@ -218,14 +218,14 @@ func (b *Backend) initialize() {
 			err = errors.New("master cluster initialization failed")
 		} else {
 			err = b.chain.Init()
-			if err == nil && b.devMiner != nil {
+			if err == nil && b.localMiner != nil {
 				ctx, cancel := context.WithTimeout(b.ctx, 20*time.Second)
 				err = b.cluster.SetMining(ctx, true)
 				cancel()
 				if err != nil {
 					err = fmt.Errorf("start simulated mining on shards: %w", err)
 				} else {
-					err = b.devMiner.StartLocalMining()
+					err = b.localMiner.StartLocalMining()
 				}
 			}
 		}
@@ -271,8 +271,8 @@ func (b *Backend) Stop() error {
 	peerErr := b.p2pService.Close()
 	err := b.cluster.Stop()
 	b.initTasks.Wait()
-	if b.devMiner != nil {
-		b.devMiner.StopLocalMining()
+	if b.localMiner != nil {
+		b.localMiner.StopLocalMining()
 	}
 	b.chain.Close()
 	return errors.Join(peerErr, err, b.engine.Close(), b.db.Close())
