@@ -126,9 +126,9 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 		blockTime time.Duration
 	}{
 		{name: "ethash"},
-		{name: "custom shard target", from: "TargetBlockTime = 3", to: "TargetBlockTime = 7", blockTime: 7 * time.Second},
-		{name: "default shard target", from: "TargetBlockTime = 3", blockTime: 3 * time.Second},
-		{name: "zero selects default shard target", from: "TargetBlockTime = 3", to: "TargetBlockTime = 0", blockTime: 3 * time.Second},
+		{name: "custom shard target", from: "[Node]", to: "[Node]\nTargetBlockTime = 7", blockTime: 7 * time.Second},
+		{name: "default shard target", blockTime: 3 * time.Second},
+		{name: "zero selects default shard target", from: "[Node]", to: "[Node]\nTargetBlockTime = 0", blockTime: 3 * time.Second},
 		{name: "simulate", from: "POW_ETHASH", to: "POW_SIMULATE"},
 		{name: "omitted balance", from: `Balance = "1000000000000000000000000"`},
 		{name: "consensus", from: "POW_ETHASH", to: "NONE", want: "invalid ConsensusType"},

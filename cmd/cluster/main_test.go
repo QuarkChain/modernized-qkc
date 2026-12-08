@@ -125,20 +125,6 @@ func startTestCluster(t *testing.T, cmd *exec.Cmd) func() {
 	return stop
 }
 
-func TestClusterRejectsEmptyDataDir(t *testing.T) {
-	t.Chdir(t.TempDir())
-	t.Setenv("QKC_TEST_DATADIR", "")
-	for _, args := range [][]string{{"--datadir", ""}, {"--datadir="}, {"--datadir", "${QKC_TEST_DATADIR}"}} {
-		err := newApp().Run(append([]string{"cluster", "--dev"}, args...))
-		if err == nil || !strings.Contains(err.Error(), "--datadir must not be empty") {
-			t.Fatalf("cluster --dev %q: got %v", args, err)
-		}
-	}
-	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
-		t.Fatalf("empty --datadir left %v in the working directory: %v", entries, err)
-	}
-}
-
 func TestClusterDevnetRestart(t *testing.T) {
 	t.Setenv("GETH_NETWORKID", "99")
 	binDir := t.TempDir()
@@ -148,7 +134,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 		t.Fatalf("build cluster and geth: %v\n%s", err, output)
 	}
 	executable := filepath.Join(binDir, "cluster")
-	dir := filepath.Join(t.TempDir(), "cluster-$QKC_TEST_LABEL")
+	dir := t.TempDir()
 	configDir := filepath.Join("qkc", "config", "devnet")
 	type nodeConfig struct {
 		file, ipc            string
@@ -197,14 +183,27 @@ func TestClusterDevnetRestart(t *testing.T) {
 	t.Run("dev", func(t *testing.T) {
 		stop := func(p *os.Process, _ []int) error { return p.Signal(syscall.SIGTERM) }
 		checkCluster(t, executable, dir, endpoints, 0, stop, "--dev")
-		t.Setenv("QKC_TEST_LABEL", "expanded")
-		t.Setenv("QKC_TEST_DATADIR", filepath.Join(dir, "saved"))
+
+		devConfigDir := filepath.Join("qkc", "config", "dev")
+		for _, cfg := range configs {
+			path := filepath.Join(dir, devConfigDir, cfg.file)
+			contents, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dataDir := filepath.Join("qkc-data", "dev", strings.TrimSuffix(cfg.file, ".toml"))
+			updated := strings.Replace(string(contents), `DataDir = ""`, fmt.Sprintf("DataDir = %q", dataDir), 1)
+			if err := os.WriteFile(path, []byte(updated), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		devMasterPath := filepath.Join(devConfigDir, "master.toml")
 		checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 			waitForDevConfirmations(t, endpoints[0])
 			return p.Signal(syscall.SIGTERM)
-		}, "--dev", "--datadir", "${QKC_TEST_DATADIR}")
-		omitRootGenesis(t, filepath.Join(dir, "qkc", "config", "dev", "master.toml"))
-		checkCluster(t, executable, dir, endpoints, 0, stop, "--dev", "--datadir", "saved")
+		}, "--config", devMasterPath)
+		omitRootGenesis(t, filepath.Join(dir, devMasterPath))
+		checkCluster(t, executable, dir, endpoints, 0, stop, "--config", devMasterPath)
 	})
 	shardHashes := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 		group, err := syscall.Getpgid(p.Pid)
@@ -580,13 +579,10 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 			if info.ListenAddr != "" || info.Ports.Listener != 0 || info.Ports.Discovery != 0 {
 				t.Fatalf("dev node %s has an external P2P endpoint: listen %q, ports %+v", endpoint, info.ListenAddr, info.Ports)
 			}
-			var got, want string
-			if slices.Contains(flags, "--datadir") {
-				want = filepath.Join(os.Getenv("QKC_TEST_DATADIR"), name)
-			}
+			var got string
 			call(endpoint, "admin_datadir", &got)
-			if got != want {
-				t.Fatalf("%s data directory = %q, want %q", name, got, want)
+			if got != "" {
+				t.Fatalf("%s data directory = %q, want in-memory storage", name, got)
 			}
 		}
 	}

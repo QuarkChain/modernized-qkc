@@ -12,8 +12,8 @@ build/bin/cluster --dev
 `cluster --dev` selects [dev/master.toml](dev/master.toml), just like
 `cluster --config qkc/config/dev/master.toml`. The launcher starts
 `geth --config` for each shard listed in `Root.ShardConfigs`. The root and both
-shards use `POW_SIMULATE`, disable external P2P listening, dialing and discovery,
-and keep chain state in memory.
+shards use `POW_SIMULATE` and disable external P2P listening, dialing and
+discovery. The dev preset sets `DataDir = ""` and keeps chain state in memory.
 
 The dev preset sets `StartSimulatedMining = true` at the top level of the
 master TOML. After all shards accept their checkpoints, the master starts
@@ -23,9 +23,9 @@ block interval in seconds. An omitted or zero value defaults to 10 seconds
 for the root and 3 seconds for a shard. You can change the interval when
 restarting with the same data directory.
 
-To resume across restarts, run
-`build/bin/cluster --dev --datadir ./qkc-data/local` each time. The directory
-contains `root/` and a `shard-<chainID>/` directory for each shard.
+To resume across restarts, set `DataDir` under `[Node]` in the master and slave
+TOMLs. Give each node its own directory, for example `./qkc-data/local/root`,
+`./qkc-data/local/shard-100001`, and `./qkc-data/local/shard-100002`.
 
 To run the devnet example with Ethash on shard 100001, use
 `build/bin/cluster --config qkc/config/devnet/master.toml`.

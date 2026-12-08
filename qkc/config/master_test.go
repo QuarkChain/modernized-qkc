@@ -61,7 +61,7 @@ func writeMasterDeployment(t *testing.T, filename string, edit func(string) stri
 func TestLoadMaster(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
 		s = strings.Replace(s, `"slave-100001.toml", "slave-100002.toml"`, `"slave-100002.toml", "slave-100001.toml"`, 1)
-		s = strings.Replace(s, "TargetBlockTime = 10", "TargetBlockTime = 17", 1)
+		s = strings.Replace(s, "[Node]", "[Node]\nTargetBlockTime = 17", 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
 		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
 	})
@@ -131,8 +131,10 @@ func TestDevPreset(t *testing.T) {
 		want.Node.P2P.NoDiscovery = true
 		if file == "master.toml" {
 			want.StartSimulatedMining = true
+			want.Node.TargetBlockTime = 10
 			want.Root.Genesis.Config.ConsensusType = params.ConsensusSimulate
 		} else {
+			want.Node.TargetBlockTime = 3
 			want.Eth.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
 		}
 		if !reflect.DeepEqual(got, want) {
@@ -225,8 +227,8 @@ func TestInvalidMasterDeployment(t *testing.T) {
 	}{
 		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
 		{"simulated mining with Ethash slave", masterFile, "[Node]", "StartSimulatedMining = true\n\n[Node]", "StartSimulatedMining requires POW_SIMULATE"},
-		{"negative root target", masterFile, "TargetBlockTime = 10", "TargetBlockTime = -1", "TargetBlockTime"},
-		{"oversized shard target", slaveFile, "TargetBlockTime = 3", "TargetBlockTime = 4294967296", "TargetBlockTime"},
+		{"negative root target", masterFile, "[Node]", "[Node]\nTargetBlockTime = -1", "TargetBlockTime"},
+		{"oversized shard target", slaveFile, "[Node]", "[Node]\nTargetBlockTime = 4294967296", "TargetBlockTime"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
 		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},
 		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},

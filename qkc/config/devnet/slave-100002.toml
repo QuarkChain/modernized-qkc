@@ -11,7 +11,6 @@ DataDir = "./qkc-data/devnet/shard-100002"
 PrivateHost = "127.0.0.1"
 PrivatePort = 38001
 CoinbaseAddress = "0x3333333333333333333333333333333333333333"
-TargetBlockTime = 3
 IPCPath = "qkc-shard-100002.ipc"
 HTTPHost = "127.0.0.1"
 HTTPPort = 18546
