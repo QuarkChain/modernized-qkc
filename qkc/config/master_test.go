@@ -210,7 +210,7 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		{"missing member", masterFile, `, "slave-100002.toml"`, "", "missing slave config for chain ID 100002"},
 		{"duplicate member", masterFile, slaveFile, "slave-100001.toml", "duplicate shard chain ID"},
 		{"fork override", slaveFile, "[Eth]", "[Eth]\nOverrideOsaka = 0", "local fork overrides"},
-		{"network", slaveFile, "NetworkId = 2", "NetworkId = 1", "differs from master"},
+		{"network", slaveFile, "NetworkId = 2", "NetworkId = 1", "differs from Root.NetworkID"},
 		{"private host", slaveFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "0.0.0.0"`, "PrivateHost"},
 		{"private port", slaveFile, "PrivatePort = 38001", "PrivatePort = 65536", "PrivatePort"},
 		{"duplicate endpoint", slaveFile, "PrivatePort = 38001", "PrivatePort = 38000", "duplicate private endpoint"},
