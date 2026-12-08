@@ -68,11 +68,10 @@ type Config struct {
 	P2P p2p.Config
 
 	// QuarkChain's private RPC endpoint (root JSON-RPC or shard cluster RPC)
-	// and mining recipient.
+	// and mining recipient. Runtime wiring is pending.
 	PrivateHost     string
 	PrivatePort     int
 	CoinbaseAddress common.Address
-	QKCDev          bool `toml:"-"` // Set by --dev for QuarkChain nodes.
 
 	// KeyStoreDir is the file system folder that contains private keys. The directory can
 	// be specified as a relative path, in which case it is resolved relative to the

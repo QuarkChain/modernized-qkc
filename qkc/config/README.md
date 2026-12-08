@@ -9,17 +9,18 @@ make cluster
 build/bin/cluster --dev
 ```
 
-The launcher reads `qkc/config/devnet/master.toml` and starts a geth process for
-each slave listed in `Root.ShardConfigs`. In dev mode the root and both shards
-use `POW_SIMULATE` consensus.
+`cluster --dev` selects [dev/master.toml](dev/master.toml), just like
+`cluster --config qkc/config/dev/master.toml`. The launcher starts
+`geth --config` for each shard listed in `Root.ShardConfigs`. The root and both
+shards use `POW_SIMULATE`, disable external P2P listening, dialing and discovery,
+and keep chain state in memory.
 
-Dev mode disables external P2P listening, dialing and discovery. Chain state
-is held in memory by default. To resume across restarts, run
+To resume across restarts, run
 `build/bin/cluster --dev --datadir ./qkc-data/local` each time. The directory
 contains `root/` and a `shard-<chainID>/` directory for each shard.
 
-To run the deployment with the consensus, networking and data directories
-specified in TOML, use `build/bin/cluster --config qkc/config/devnet/master.toml`.
+To run the devnet example with Ethash on shard 100001, use
+`build/bin/cluster --config qkc/config/devnet/master.toml`.
 Slave config paths resolve relative to the master TOML. Relative data paths
 resolve from the working directory.
 

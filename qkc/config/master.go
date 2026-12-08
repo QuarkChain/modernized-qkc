@@ -35,7 +35,6 @@ import (
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/node"
-	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/root"
@@ -104,16 +103,6 @@ func (g *rootGenesisTOML) resolve(shared *params.QuarkChainConfig) (*root.RootGe
 // It neither opens databases nor connects to slaves. An omitted
 // Root.Genesis is left nil so the caller can reopen an initialized root DB.
 func LoadMaster(file string) (*MasterConfig, error) {
-	return loadMaster(file, false)
-}
-
-// LoadDevnet loads the deployment with simulated root and shard consensus
-// and an isolated, in-memory master node.
-func LoadDevnet(file string) (*MasterConfig, error) {
-	return loadMaster(file, true)
-}
-
-func loadMaster(file string, dev bool) (*MasterConfig, error) {
 	var spec struct {
 		Node node.Config
 		Root struct {
@@ -132,14 +121,6 @@ func loadMaster(file string, dev bool) (*MasterConfig, error) {
 	}
 	if err := load(file, &spec); err != nil {
 		return nil, err
-	}
-	if dev {
-		spec.Node.QKCDev = true
-		spec.Node.DataDir = ""
-		spec.Node.P2P = p2p.Config{NoDial: true, NoDiscovery: true}
-		if spec.Root.Genesis != nil {
-			spec.Root.Genesis.Config.ConsensusType = params.ConsensusSimulate
-		}
 	}
 	if spec.Root.NetworkID == 0 {
 		return nil, fmt.Errorf("%s: Root.NetworkID must be positive", file)
@@ -163,7 +144,7 @@ func loadMaster(file string, dev bool) (*MasterConfig, error) {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(filepath.Dir(file), path)
 		}
-		slave, err := cfg.loadSlave(path, shared)
+		slave, err := loadSlave(path, cfg.NetworkID, shared)
 		if err != nil {
 			return nil, fmt.Errorf("%s: slave %q: %w", file, ref, err)
 		}
@@ -202,17 +183,7 @@ func loadMaster(file string, dev bool) (*MasterConfig, error) {
 	return cfg, nil
 }
 
-// SetDevShardConsensus selects simulated consensus before validation and
-// reports whether the supplied genesis configures a QuarkChain shard.
-func SetDevShardConsensus(g *core.Genesis) bool {
-	if g == nil || g.Config == nil || g.Config.QuarkChain == nil {
-		return false
-	}
-	g.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
-	return true
-}
-
-func (c *MasterConfig) loadSlave(path string, shared *params.QuarkChainConfig) (SlaveConfig, error) {
+func loadSlave(path string, networkID uint64, shared *params.QuarkChainConfig) (SlaveConfig, error) {
 	// Decode native geth TOML, including unrelated runtime sections so a slave
 	// can use the same file for standalone startup.
 	var spec struct {
@@ -228,9 +199,6 @@ func (c *MasterConfig) loadSlave(path string, shared *params.QuarkChainConfig) (
 		return SlaveConfig{}, errors.New("local fork overrides are not allowed; configure forks in Genesis")
 	}
 	g := spec.Eth.Genesis
-	if c.Node.QKCDev {
-		SetDevShardConsensus(g)
-	}
 	if err := root.ValidateShardGenesis(g, shared); err != nil {
 		return SlaveConfig{}, err
 	}
@@ -239,8 +207,8 @@ func (c *MasterConfig) loadSlave(path string, shared *params.QuarkChainConfig) (
 	if id == 0 {
 		id = g.Config.ChainID.Uint64()
 	}
-	if id != c.NetworkID {
-		return SlaveConfig{}, fmt.Errorf("slave network ID %d differs from Root.NetworkID %d", id, c.NetworkID)
+	if id != networkID {
+		return SlaveConfig{}, fmt.Errorf("slave network ID %d differs from Root.NetworkID %d", id, networkID)
 	}
 	if err := checkPrivateEndpoint(spec.Node.PrivateHost, spec.Node.PrivatePort, false); err != nil {
 		return SlaveConfig{}, err

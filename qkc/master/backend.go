@@ -124,9 +124,6 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("setup root genesis: %w", err)
 	}
-	if cfg.Node.QKCDev && rules.ConsensusType != params.ConsensusSimulate {
-		return nil, fmt.Errorf("dev mode requires POW_SIMULATE, stored root uses %s", rules.ConsensusType)
-	}
 	if rules.ConsensusType == params.ConsensusSimulate {
 		b.engine, err = poswroot.NewSimulate(rules)
 	} else {

@@ -21,12 +21,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/eth/ethconfig"
+	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/p2p/enr"
 	"github.com/ethereum/go-ethereum/params"
@@ -73,9 +76,6 @@ func TestLoadMaster(t *testing.T) {
 	if cfg.NetworkID != 2 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
 		t.Fatal("incorrect network or genesis/runtime coinbase")
 	}
-	if cfg.Node.QKCDev {
-		t.Fatal("loading a master configuration enabled dev mode")
-	}
 	if cfg.Genesis.Timestamp != 0 || cfg.Genesis.Difficulty.Cmp(big.NewInt(1024)) != 0 ||
 		cfg.Genesis.Config.ConsensusType != params.ConsensusSimulate || cfg.Genesis.Config.PoSW == nil {
 		t.Fatalf("unexpected root genesis: %+v", cfg.Genesis)
@@ -97,23 +97,39 @@ func TestLoadMaster(t *testing.T) {
 	}
 }
 
-func TestLoadDevnet(t *testing.T) {
-	path := writeMasterDeployment(t, "master.toml", func(s string) string {
-		return strings.Replace(s, "POW_SIMULATE", "NONE", 1)
-	})
-	cfg, err := LoadDevnet(path)
-	if err != nil {
-		t.Fatal(err)
+func TestDevPreset(t *testing.T) {
+	type deployment struct {
+		Node node.Config
+		Eth  ethconfig.Config
+		Root struct {
+			NetworkID    uint64
+			ShardConfigs []string
+			Genesis      *rootGenesisTOML
+		}
 	}
-	if cfg.Node.DataDir != "" || cfg.Node.P2P.MaxPeers != 0 || !cfg.Node.P2P.NoDiscovery || !cfg.Node.P2P.NoDial || cfg.Node.P2P.ListenAddr != "" {
-		t.Fatal("dev master must run in memory with external P2P disabled")
+	read := func(dir, file string) deployment {
+		t.Helper()
+		spec := deployment{Node: node.DefaultConfig}
+		if err := load(filepath.Join(dir, file), &spec); err != nil {
+			t.Fatal(err)
+		}
+		return spec
 	}
-	if !cfg.Node.QKCDev || cfg.Genesis.Config.ConsensusType != params.ConsensusSimulate {
-		t.Fatal("expected simulated root consensus")
-	}
-	for _, slave := range cfg.Slaves {
-		if slave.Genesis.Config.QuarkChain.ConsensusType != params.ConsensusSimulate {
-			t.Fatalf("expected simulated shard %v", slave.Info.ChainID)
+	master := read("devnet", "master.toml")
+	for _, file := range append([]string{"master.toml"}, master.Root.ShardConfigs...) {
+		want, got := read("devnet", file), read("dev", file)
+		want.Node.DataDir = ""
+		want.Node.P2P.ListenAddr = ""
+		want.Node.P2P.MaxPeers = 0
+		want.Node.P2P.NoDial = true
+		want.Node.P2P.NoDiscovery = true
+		if file == "master.toml" {
+			want.Root.Genesis.Config.ConsensusType = params.ConsensusSimulate
+		} else {
+			want.Eth.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("dev/%s differs from the isolated devnet configuration", file)
 		}
 	}
 }
@@ -201,7 +217,6 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		name, file, old, new, want string
 	}{
 		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
-		{"dev mode is CLI-only", masterFile, "[Node]", "[Node]\nQKCDev = true", "QKCDev"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
 		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},
 		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},
