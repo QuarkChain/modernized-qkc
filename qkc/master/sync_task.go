@@ -39,13 +39,14 @@ const (
 	rootSyncBlockAttempts = 3                // Maximum requests per batch, including the initial request.
 )
 
-// Run failures are classified for scheduling without discarding their causes.
+// Run failures retain diagnostic categories and their underlying causes.
+// The synchronizer disconnects peers on any uncanceled failure, regardless of category.
 var (
 	// ErrSyncPeer identifies failed peer requests or unusable responses. The
 	// wrapped cause distinguishes transport failures from invalid peer data.
 	ErrSyncPeer = errors.New("root sync peer failure")
 	// ErrSyncReorg means the peer branch no longer connects to the task's
-	// search/import state. Target supplies the latest checked tip for rescheduling.
+	// search/import state. The task ends without automatically scheduling a retry.
 	ErrSyncReorg = errors.New("root sync target changed")
 	// ErrSyncLocal identifies failed chain operations or shard dependencies;
 	// an InsertBlock error alone does not establish that the peer is at fault.
@@ -56,6 +57,8 @@ var (
 // Stored, validated roots include side branches.
 // Nil lookup results mean unavailable data; other failures must be returned.
 type syncBackend interface {
+	// Ready reports completed root initialization and an active chain lifetime.
+	Ready() bool
 	// RootTip is an immutable snapshot used to compare fork-choice weight.
 	RootTip() *types.RootBlockHeader
 	// Hash lookups must work on stored side branches, not only the canonical chain.
@@ -73,7 +76,7 @@ var _ syncBackend = (*root.RootChain)(nil)
 // SyncTask synchronizes roots from one peer, following the tip reported in header
 // responses. The owner runs tasks serially and supplies initialized components
 // for the entire Run call.
-// Peer selection, penalties and rescheduling belong to the synchronizer.
+// Task scheduling belongs to the synchronizer.
 type SyncTask struct {
 	targetHeader  *types.RootBlockHeader
 	peerID        uint64
@@ -83,9 +86,9 @@ type SyncTask struct {
 	chainIDs      map[string]bool
 }
 
-// NewSyncTask takes chainIDs from the validated node configuration.
-// The caller must not modify target while the task is in use.
-func NewSyncTask(target *types.RootBlockHeader, peerID uint64, chainIDs []*big.Int, p2pClient root.P2PClient, clusterClient root.ClusterClient, chain syncBackend) (*SyncTask, error) {
+// NewSyncTask takes a read-only chain ID set from the validated node configuration.
+// The caller must not modify target or chainIDs while the task is in use.
+func NewSyncTask(target *types.RootBlockHeader, peerID uint64, chainIDs map[string]bool, p2pClient root.P2PClient, clusterClient root.ClusterClient, chain syncBackend) (*SyncTask, error) {
 	if peerID == 0 || p2pClient == nil || clusterClient == nil || chain == nil {
 		return nil, errors.New("missing sync peer or client")
 	}
@@ -95,23 +98,15 @@ func NewSyncTask(target *types.RootBlockHeader, peerID uint64, chainIDs []*big.I
 	if len(chainIDs) == 0 {
 		return nil, errors.New("missing shard chain IDs")
 	}
-	allowedChainIDs := make(map[string]bool, len(chainIDs))
-	for _, id := range chainIDs {
-		allowedChainIDs[id.String()] = true
-	}
 	return &SyncTask{
 		targetHeader:  target,
 		peerID:        peerID,
 		p2pClient:     p2pClient,
 		clusterClient: clusterClient,
 		rootChain:     chain,
-		chainIDs:      allowedChainIDs,
+		chainIDs:      chainIDs,
 	}, nil
 }
-
-// Target returns the latest checked peer tip, including updates retained when
-// Run fails. The header is immutable; call Target before or after Run, not during it.
-func (t *SyncTask) Target() *types.RootBlockHeader { return t.targetHeader }
 
 // Run imports missing roots up to the latest reported target after their shard
 // dependencies complete. Completed imports remain stored on failure. Cancellation
@@ -148,7 +143,7 @@ func (t *SyncTask) Run(ctx context.Context) error {
 			return err
 		}
 		// A reorg may invalidate the ancestor. Reject disconnected headers before
-		// downloading blocks; the caller can reschedule using the updated target.
+		// downloading blocks and end the task if they no longer connect.
 		if err := t.validateHeaders(ancestor, headers); err != nil {
 			return err
 		}
@@ -264,8 +259,8 @@ func (t *SyncTask) downloadHeaders(ctx context.Context, start uint64, skip, limi
 	if result.RootTip.TotalDifficulty.Cmp(&t.targetHeader.TotalDifficulty) < 0 {
 		return nil, fmt.Errorf("%w: peer root total difficulty is lower than sync target", ErrSyncPeer)
 	}
-	// Retain the checked tip even if a reorg makes the requested height
-	// unavailable, so the caller can reschedule against the latest target.
+	// Keep the checked tip as this task's target, even if a reorg makes the
+	// requested height unavailable.
 	t.targetHeader = result.RootTip
 	if uint64(result.RootTip.Number) < start {
 		return nil, fmt.Errorf("%w: peer root tip is below requested height", ErrSyncReorg)
@@ -412,9 +407,9 @@ func (t *SyncTask) syncShardBlocks(ctx context.Context, block *types.RootBlock) 
 			missing[key].hashes = append(missing[key].hashes, header.Hash())
 		}
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, rootSyncTimeout)
-	defer cancel()
-	group, groupCtx := errgroup.WithContext(requestCtx)
+	// Shards bound each remote download batch. Validation, cross-shard delivery
+	// and reporting share the caller's lifetime rather than one download timeout.
+	group, groupCtx := errgroup.WithContext(ctx)
 	for _, shard := range missing {
 		group.Go(func() error {
 			if err := groupCtx.Err(); err != nil {

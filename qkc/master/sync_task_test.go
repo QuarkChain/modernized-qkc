@@ -51,6 +51,9 @@ type syncTestChain struct {
 	shardErr  error
 }
 
+// Ready keeps this import fixture usable; startup transitions are tested separately.
+func (c *syncTestChain) Ready() bool { return true }
+
 // RootTip exposes the fake's fork-choice head independently of stored side roots.
 func (c *syncTestChain) RootTip() *types.RootBlockHeader { return c.tip }
 
@@ -106,8 +109,13 @@ type syncTestPeer struct {
 	byHash      map[common.Hash]*types.RootBlock
 	headerCalls int
 	blockCalls  int
+	closed      []uint64
 	headers     func(context.Context, uint64, uint32, uint32) (*qkcnet.RootHeadersResult, error)
 	blocks      func(context.Context, []common.Hash) ([]*types.RootBlock, error)
+}
+
+func (p *syncTestPeer) ClosePeer(peerID uint64) {
+	p.closed = append(p.closed, peerID)
 }
 
 // BroadcastNewTip rejects announcements because task execution must not broadcast.
@@ -199,9 +207,9 @@ func newSyncTest(t *testing.T, count int, chainIDs ...int64) (*SyncTask, *syncTe
 	if len(chainIDs) == 0 {
 		chainIDs = []int64{10001, 10002}
 	}
-	var ids []*big.Int
+	ids := make(map[string]bool, len(chainIDs))
 	for _, id := range chainIDs {
-		ids = append(ids, big.NewInt(id))
+		ids[big.NewInt(id).String()] = true
 	}
 	peer := &syncTestPeer{remote: remote, byHash: make(map[common.Hash]*types.RootBlock)}
 	for _, block := range remote {
@@ -317,7 +325,7 @@ func TestSyncTaskHandlesReorgDuringDownload(t *testing.T) {
 					t.Fatal("downloaded the disconnected branch or lost the imported prefix")
 				}
 			}
-			if task.Target().Hash() != replacement[test.tipHeight].Hash() {
+			if task.targetHeader.Hash() != replacement[test.tipHeight].Hash() {
 				t.Fatal("did not retain the latest peer tip")
 			}
 		})
@@ -659,7 +667,7 @@ func TestSyncTaskRejectsMalformedReplies(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			task, chain, peer := newSyncTest(t, 2)
-			initialTarget := task.Target().Hash()
+			initialTarget := task.targetHeader.Hash()
 			test.edit(task, chain, peer)
 			err := requireSyncError(t, task, test.want)
 			want := ErrSyncPeer
@@ -669,7 +677,7 @@ func TestSyncTaskRejectsMalformedReplies(t *testing.T) {
 			if !errors.Is(err, want) {
 				t.Fatalf("error classification: %v, want %v", err, want)
 			}
-			if test.name == "lower peer TD" && task.Target().Hash() != initialTarget {
+			if test.name == "lower peer TD" && task.targetHeader.Hash() != initialTarget {
 				t.Fatal("invalid peer tip replaced the task target")
 			}
 			if len(chain.inserted) != 0 {
@@ -840,10 +848,67 @@ func TestSyncTaskWaitsForShardReportsBeforeImport(t *testing.T) {
 	}
 }
 
-// TestSyncTaskTimesOutNetworkAndShardRequests uses a virtual clock to exercise
+// TestSyncTaskShardSyncUsesCallerContext allows shard download and validation to
+// exceed one download timeout while still honoring caller cancellation/deadlines.
+func TestSyncTaskShardSyncUsesCallerContext(t *testing.T) {
+	for _, mode := range []string{"complete", "deadline", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				task, chain, peer := newSyncTest(t, 1)
+				setSyncTestBody(task, peer, types.ShardBlockHeaders{syncTestShardHeader(10001, 1)})
+				task.clusterClient = newSyncTestCluster(func(ctx context.Context, _ *big.Int, hashes []common.Hash, _ uint64) error {
+					// Model a 20-second download followed by 15 seconds of validation,
+					// delivery and reporting. Only download batches own a 30s timeout.
+					for _, delay := range []time.Duration{20 * time.Second, 15 * time.Second} {
+						select {
+						case <-time.After(delay):
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}
+					chain.mu.Lock()
+					defer chain.mu.Unlock()
+					for _, hash := range hashes {
+						chain.validated[hash] = true
+					}
+					return nil
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var wantErr error
+				wantElapsed := 35 * time.Second
+				switch mode {
+				case "deadline":
+					var cancelDeadline context.CancelFunc
+					ctx, cancelDeadline = context.WithTimeout(ctx, 25*time.Second)
+					defer cancelDeadline()
+					wantErr, wantElapsed = context.DeadlineExceeded, 25*time.Second
+				case "cancel":
+					timer := time.AfterFunc(25*time.Second, cancel)
+					defer timer.Stop()
+					wantErr, wantElapsed = context.Canceled, 25*time.Second
+				}
+				start := time.Now()
+				err := task.Run(ctx)
+				if !errors.Is(err, wantErr) || time.Since(start) != wantElapsed {
+					t.Fatalf("error = %v, elapsed = %v; want %v after %v", err, time.Since(start), wantErr, wantElapsed)
+				}
+				wantImports := 0
+				if mode == "complete" {
+					wantImports = 1
+				}
+				if len(chain.inserted) != wantImports {
+					t.Fatalf("imports = %d, want %d", len(chain.inserted), wantImports)
+				}
+			})
+		})
+	}
+}
+
+// TestSyncTaskTimesOutNetworkRequests uses a virtual clock to exercise
 // request deadlines without waiting 30 real seconds for each stage.
-func TestSyncTaskTimesOutNetworkAndShardRequests(t *testing.T) {
-	for _, stage := range []string{"headers", "blocks", "shards"} {
+func TestSyncTaskTimesOutNetworkRequests(t *testing.T) {
+	for _, stage := range []string{"headers", "blocks"} {
 		t.Run(stage, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				task, chain, peer := newSyncTest(t, 1)
@@ -858,12 +923,6 @@ func TestSyncTaskTimesOutNetworkAndShardRequests(t *testing.T) {
 						<-ctx.Done()
 						return nil, ctx.Err()
 					}
-				case "shards":
-					setSyncTestBody(task, peer, types.ShardBlockHeaders{syncTestShardHeader(10001, 1)})
-					task.clusterClient = newSyncTestCluster(func(ctx context.Context, _ *big.Int, _ []common.Hash, _ uint64) error {
-						<-ctx.Done()
-						return ctx.Err()
-					})
 				}
 				err := task.Run(t.Context())
 				if !errors.Is(err, context.DeadlineExceeded) {
