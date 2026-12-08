@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Lesser General Public License
 // along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
 
-// Package config loads QuarkChain root and shard TOML settings.
+// Package config loads QuarkChain master and slave node configurations.
 package config
 
 import (
@@ -41,7 +41,7 @@ import (
 	"github.com/naoina/toml"
 )
 
-const rootNodeName = "qkc-master"
+const masterNodeName = "qkc-master"
 
 // TOML uses geth's case-sensitive Go field names and rejects unknown fields.
 var tomlSettings = toml.Config{
@@ -49,32 +49,33 @@ var tomlSettings = toml.Config{
 	FieldToKey:    func(_ reflect.Type, field string) string { return field },
 }
 
-// RootConfig contains the root node settings and the referenced shard inputs.
-// Shards follow the consensus ChainIDs order.
-type RootConfig struct {
+// MasterConfig contains the master node settings and the configuration of each slave.
+// Slaves follow the consensus ChainIDs order.
+type MasterConfig struct {
 	Node      node.Config
 	NetworkID uint64
 	Genesis   *root.RootGenesis
-	Shards    []ShardConfig
+	Slaves    []SlaveConfig
 }
 
-// ShardConfig is one shard's genesis and its private endpoint.
-type ShardConfig struct {
+// SlaveConfig holds the configuration path, shard genesis and private endpoint of a slave.
+type SlaveConfig struct {
+	Path    string
 	Genesis *core.Genesis
-	Slave   qkcnet.SlaveInfo
+	Info    qkcnet.SlaveInfo
 }
 
 // ShardGeneses returns the shard genesis specifications in ChainIDs order.
-func (c *RootConfig) ShardGeneses() []*core.Genesis {
-	genesis := make([]*core.Genesis, len(c.Shards))
-	for i, shard := range c.Shards {
-		genesis[i] = shard.Genesis
+func (c *MasterConfig) ShardGeneses() []*core.Genesis {
+	genesis := make([]*core.Genesis, len(c.Slaves))
+	for i, slave := range c.Slaves {
+		genesis[i] = slave.Genesis
 	}
 	return genesis
 }
 
-// Shared rules come exclusively from the shard TOMLs. Keeping the on-disk
-// consensus table narrow also catches an accidental duplicate definition.
+// Shared rules come from the shard genesis in each slave TOML. Keeping the
+// root consensus table narrow also catches an accidental duplicate definition.
 type rootGenesisTOML struct {
 	Timestamp  *uint64
 	Difficulty *big.Int
@@ -98,10 +99,10 @@ func (g *rootGenesisTOML) resolve(shared *params.QuarkChainConfig) (*root.RootGe
 	return genesis, nil
 }
 
-// LoadRoot loads a root TOML and resolves its shard TOML references relative
-// to the file. It neither opens databases nor connects to shards. An omitted
+// LoadMaster loads the master TOML and resolves slave TOML paths relative to it.
+// It neither opens databases nor connects to slaves. An omitted
 // Root.Genesis is left nil so the caller can reopen an initialized root DB.
-func LoadRoot(file string) (*RootConfig, error) {
+func LoadMaster(file string) (*MasterConfig, error) {
 	var spec struct {
 		Node node.Config
 		Root struct {
@@ -113,8 +114,8 @@ func LoadRoot(file string) (*RootConfig, error) {
 	spec.Node = node.DefaultConfig
 	spec.Node.HTTPModules = append(spec.Node.HTTPModules, "root")
 	spec.Node.WSModules = append(spec.Node.WSModules, "root")
-	spec.Node.Name = rootNodeName
-	spec.Node.IPCPath = rootNodeName + ".ipc"
+	spec.Node.Name = masterNodeName
+	spec.Node.IPCPath = masterNodeName + ".ipc"
 	if spec.Node.DataDir != "" {
 		spec.Node.DataDir = filepath.Join(spec.Node.DataDir, "qkc", "master")
 	}
@@ -125,16 +126,16 @@ func LoadRoot(file string) (*RootConfig, error) {
 		return nil, fmt.Errorf("%s: Root.NetworkID must be positive", file)
 	}
 	if len(spec.Root.ShardConfigs) == 0 {
-		return nil, fmt.Errorf("%s: Root.ShardConfigs must list at least one shard", file)
+		return nil, fmt.Errorf("%s: Root.ShardConfigs must list at least one slave", file)
 	}
-	cfg := &RootConfig{Node: spec.Node, NetworkID: spec.Root.NetworkID}
+	cfg := &MasterConfig{Node: spec.Node, NetworkID: spec.Root.NetworkID}
 	var shared *params.QuarkChainConfig
 	indices := make(map[string]int)
 	endpoints := make(map[string]string)
 	if host, port := spec.Node.PrivateHost, spec.Node.PrivatePort; host != "" || port != 0 {
-		// The root uses this endpoint as a bind address.
+		// The master uses this endpoint as a bind address.
 		if err := checkPrivateEndpoint(host, port, true); err != nil {
-			return nil, fmt.Errorf("%s: root private endpoint: %w", file, err)
+			return nil, fmt.Errorf("%s: master private endpoint: %w", file, err)
 		}
 		endpoints[net.JoinHostPort(canonicalHost(host), strconv.Itoa(port))] = file
 	}
@@ -143,33 +144,33 @@ func LoadRoot(file string) (*RootConfig, error) {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(filepath.Dir(file), path)
 		}
-		shard, err := loadRootShard(path, cfg.NetworkID, shared)
+		slave, err := loadSlave(path, cfg.NetworkID, shared)
 		if err != nil {
-			return nil, fmt.Errorf("%s: shard %q: %w", file, ref, err)
+			return nil, fmt.Errorf("%s: slave %q: %w", file, ref, err)
 		}
-		slave := shard.Slave
-		q := shard.Genesis.Config.QuarkChain
+		info := slave.Info
+		q := slave.Genesis.Config.QuarkChain
 		if shared == nil {
 			shared = q
-			cfg.Shards = make([]ShardConfig, len(q.ChainIDs))
+			cfg.Slaves = make([]SlaveConfig, len(q.ChainIDs))
 			for i, id := range q.ChainIDs {
 				indices[id.String()] = i
 			}
 		}
-		i := indices[slave.ChainID.String()] // ValidateQuarkChain checks local membership.
-		if cfg.Shards[i].Genesis != nil {
-			return nil, fmt.Errorf("%s: duplicate shard chain ID %v", path, slave.ChainID)
+		i := indices[info.ChainID.String()] // ValidateQuarkChain checks local membership.
+		if cfg.Slaves[i].Genesis != nil {
+			return nil, fmt.Errorf("%s: duplicate shard chain ID %v", path, info.ChainID)
 		}
-		addr := net.JoinHostPort(canonicalHost(slave.Host), strconv.Itoa(int(slave.Port)))
+		addr := net.JoinHostPort(canonicalHost(info.Host), strconv.Itoa(int(info.Port)))
 		if owner, ok := endpoints[addr]; ok {
 			return nil, fmt.Errorf("%s: duplicate private endpoint %s also configured in %s", path, addr, owner)
 		}
 		endpoints[addr] = path
-		cfg.Shards[i] = shard
+		cfg.Slaves[i] = slave
 	}
-	for i, shard := range cfg.Shards {
-		if shard.Genesis == nil {
-			return nil, fmt.Errorf("%s: missing shard config for chain ID %v", file, shared.ChainIDs[i])
+	for i, slave := range cfg.Slaves {
+		if slave.Genesis == nil {
+			return nil, fmt.Errorf("%s: missing slave config for chain ID %v", file, shared.ChainIDs[i])
 		}
 	}
 	if spec.Root.Genesis != nil {
@@ -182,8 +183,8 @@ func LoadRoot(file string) (*RootConfig, error) {
 	return cfg, nil
 }
 
-func loadRootShard(path string, networkID uint64, shared *params.QuarkChainConfig) (ShardConfig, error) {
-	// Decode native geth TOML, including unrelated runtime sections so a shard
+func loadSlave(path string, networkID uint64, shared *params.QuarkChainConfig) (SlaveConfig, error) {
+	// Decode native geth TOML, including unrelated runtime sections so a slave
 	// can use the same file for standalone startup.
 	var spec struct {
 		Eth      ethconfig.Config
@@ -192,14 +193,14 @@ func loadRootShard(path string, networkID uint64, shared *params.QuarkChainConfi
 		Ethstats struct{ URL string }
 	}
 	if err := load(path, &spec); err != nil {
-		return ShardConfig{}, err
+		return SlaveConfig{}, err
 	}
 	if spec.Eth.OverrideOsaka != nil || spec.Eth.OverrideAmsterdam != nil || spec.Eth.OverrideBPO1 != nil || spec.Eth.OverrideBPO2 != nil || spec.Eth.OverrideUBT != nil {
-		return ShardConfig{}, errors.New("local fork overrides are not allowed; configure forks in Genesis")
+		return SlaveConfig{}, errors.New("local fork overrides are not allowed; configure forks in Genesis")
 	}
 	g := spec.Eth.Genesis
 	if err := root.ValidateShardGenesis(g, shared); err != nil {
-		return ShardConfig{}, err
+		return SlaveConfig{}, err
 	}
 	// As in eth.New, an unset/zero NetworkId selects the EVM chain ID.
 	id := spec.Eth.NetworkId
@@ -207,13 +208,13 @@ func loadRootShard(path string, networkID uint64, shared *params.QuarkChainConfi
 		id = g.Config.ChainID.Uint64()
 	}
 	if id != networkID {
-		return ShardConfig{}, fmt.Errorf("shard network ID %d differs from root NetworkID %d", id, networkID)
+		return SlaveConfig{}, fmt.Errorf("slave network ID %d differs from Root.NetworkID %d", id, networkID)
 	}
 	if err := checkPrivateEndpoint(spec.Node.PrivateHost, spec.Node.PrivatePort, false); err != nil {
-		return ShardConfig{}, err
+		return SlaveConfig{}, err
 	}
-	slave := qkcnet.SlaveInfo{Host: spec.Node.PrivateHost, Port: uint16(spec.Node.PrivatePort), ChainID: g.Config.ChainID}
-	return ShardConfig{Genesis: g, Slave: slave}, nil
+	info := qkcnet.SlaveInfo{Host: spec.Node.PrivateHost, Port: uint16(spec.Node.PrivatePort), ChainID: g.Config.ChainID}
+	return SlaveConfig{Path: path, Genesis: g, Info: info}, nil
 }
 
 func load(file string, cfg interface{}) error {
