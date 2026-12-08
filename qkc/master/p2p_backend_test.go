@@ -181,7 +181,7 @@ func TestBackendServesRootQueries(t *testing.T) {
 // RPCs and a later canonical head event broadcast between two master nodes.
 func TestBackendSynchronizesOverP2P(t *testing.T) {
 	var backends []*Backend
-	var remoteCfg *config.RootConfig
+	var remoteCfg *config.MasterConfig
 	for range 2 {
 		stack := newTestNode(t, "pebble", func(cfg *node.Config) {
 			cfg.P2P.NoDial = false
