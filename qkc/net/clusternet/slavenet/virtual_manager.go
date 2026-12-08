@@ -94,6 +94,10 @@ func (manager *VirtualConnManager) BroadcastTransactions(transactions types.Tran
 	return manager.broadcast(func(peer *VirtualConn) error { return peer.SendTransactions(transactions) }, excludePeerIDs)
 }
 
+// broadcast starts independent send goroutines on each call, so consecutive
+// broadcasts to the same peer may be delivered out of order. An older tip may
+// arrive after a newer one; receivers must not treat a decreasing tip alone as
+// a protocol violation.
 func (manager *VirtualConnManager) broadcast(send func(*VirtualConn) error, excludePeerIDs []uint64) error {
 	manager.mu.RLock()
 	if manager.closed {

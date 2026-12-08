@@ -26,7 +26,6 @@ import (
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
-	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -62,10 +61,8 @@ func (*mockClusterClient) SendShardBlockHeaderToMaster(_ context.Context, header
 	return nil
 }
 
-func (*mockClusterClient) PeerTips() map[uint64]qkcnet.PeerTip { return nil }
-
-func (*mockClusterClient) SendNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
-	return errMockClusterNoPeers
+func (*mockClusterClient) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+	return nil
 }
 
 func (*mockClusterClient) BroadcastTransactions(types.Transactions, ...uint64) error { return nil }

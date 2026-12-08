@@ -48,6 +48,8 @@ type ClusterClient interface {
 	// BroadcastNewTip announces local tips to active peers, filtering recipients
 	// by their most recent tip announcements inside the network layer.
 	// Delivery is asynchronous; tips must remain immutable after the call.
+	// Consecutive broadcasts to the same peer may arrive out of order. Receivers
+	// must not treat a decreasing tip alone as a protocol violation.
 	// Per-peer encoding and delivery failures are logged, not returned.
 	BroadcastNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
 

@@ -40,7 +40,7 @@ import (
 // wire.MaxP2PPayloadLen. Queries may return fewer items than requested.
 type VirtualRequestHandler interface {
 	HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
-	NewTransactions(peerID uint64, transactions types.Transactions) error
+	HandleNewTransactions(peerID uint64, transactions types.Transactions) error
 	GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error)
 	GetShardBlocks(hashes []common.Hash) ([]*types.Block, error)
 }
@@ -235,7 +235,7 @@ func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMes
 	if err := rlp.DecodeBytes(req.(*wire.NewTransactionsCommand).Transactions, &transactions); err != nil {
 		return nil, fmt.Errorf("decode transactions: %w", err)
 	}
-	return nil, peer.handler.NewTransactions(peer.ClusterPeerID(), transactions)
+	return nil, peer.handler.HandleNewTransactions(peer.ClusterPeerID(), transactions)
 }
 
 func (peer *VirtualConn) handleGetShardHeaders(req wire.SSZMessage) (wire.SSZMessage, error) {

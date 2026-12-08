@@ -312,8 +312,8 @@ func (s *Shard) HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, s
 	return nil
 }
 
-// NewTransactions handles transactions received from a peer.
-func (s *Shard) NewTransactions(peerID uint64, transactions types.Transactions) error {
+// HandleNewTransactions handles transactions received from a peer.
+func (s *Shard) HandleNewTransactions(peerID uint64, transactions types.Transactions) error {
 	// TODO: Submit the transactions to the shard transaction pool.
 	return nil
 }

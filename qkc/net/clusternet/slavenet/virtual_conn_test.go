@@ -49,7 +49,7 @@ func (handler *virtualConnHandler) HandleNewTip(peerID uint64, root *qkctypes.Ro
 	}
 	return nil
 }
-func (handler *virtualConnHandler) NewTransactions(peerID uint64, transactions types.Transactions) error {
+func (handler *virtualConnHandler) HandleNewTransactions(peerID uint64, transactions types.Transactions) error {
 	if handler.newTransactions != nil {
 		return handler.newTransactions(peerID, transactions)
 	}

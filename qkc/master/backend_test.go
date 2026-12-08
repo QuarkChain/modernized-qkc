@@ -72,7 +72,7 @@ func (*testShard) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *coretypes.Hea
 	return nil
 }
 
-func (*testShard) NewTransactions(uint64, coretypes.Transactions) error { return nil }
+func (*testShard) HandleNewTransactions(uint64, coretypes.Transactions) error { return nil }
 
 func (*testShard) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*coretypes.Header, error) {
 	return nil, nil

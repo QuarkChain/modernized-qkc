@@ -62,8 +62,8 @@ func (*serviceBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.He
 	return errors.New("unexpected HandleNewTip")
 }
 
-func (*serviceBackend) NewTransactions(uint64, types.Transactions) error {
-	return errors.New("unexpected NewTransactions")
+func (*serviceBackend) HandleNewTransactions(uint64, types.Transactions) error {
+	return errors.New("unexpected HandleNewTransactions")
 }
 
 func (*serviceBackend) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
