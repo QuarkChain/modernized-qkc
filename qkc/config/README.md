@@ -15,10 +15,6 @@ build/bin/cluster --dev
 shards use `POW_SIMULATE` and disable external P2P listening, dialing and
 discovery. The dev preset sets `DataDir = ""` and keeps chain state in memory.
 
-To start simulated mining on all shards after their root checkpoints are
-initialized, set `StartSimulatedMining = true` before the TOML sections in the
-master configuration. The master and all shards must use `POW_SIMULATE`.
-
 To run the devnet example with Ethash on shard 100001, use
 `build/bin/cluster --config qkc/config/devnet/master.toml`.
 Slave config paths resolve relative to the master TOML. Relative data paths

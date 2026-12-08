@@ -47,7 +47,6 @@ var _ mining.MinerBackend = (*Shard)(nil)
 type Shard struct {
 	chain         *ShardChain
 	clusterClient ClusterClient
-	localMiner    *mining.PoWMiner
 }
 
 // minedBlockDeliveryTimeout bounds RPC delivery for mining submissions.
@@ -68,19 +67,6 @@ func New(chain *ShardChain, client ClusterClient) (*Shard, error) {
 	return &Shard{chain: chain, clusterClient: client}, nil
 }
 
-// NewWithMiner binds a shard and its miner. The caller owns and stops the miner.
-func NewWithMiner(chain *ShardChain, client ClusterClient, cfg mining.PoWMinerConfig) (*Shard, *mining.PoWMiner, error) {
-	s, err := New(chain, client)
-	if err != nil {
-		return nil, nil, err
-	}
-	m := mining.NewPoWMiner(s, cfg)
-	if cfg.Search != nil {
-		s.localMiner = m
-	}
-	return s, m, nil
-}
-
 // Init restores the master's persisted root tip and its last confirmed shard
 // block. If the supplied root is absent locally, restore its stored direct
 // parent, then import the supplied root. Missing required recovery data returns
@@ -91,32 +77,16 @@ func (s *Shard) Init(root *qkctypes.RootBlock) error {
 		// Acknowledge repeated PINGs only when master agrees with the current
 		// root tip, without resetting the shard's checkpoint.
 		log.Warn("Shard already initialized; acknowledging repeated PING")
-	} else if err != nil {
+		return nil
+	}
+	if err != nil {
 		var rootHash common.Hash
 		if root != nil {
 			rootHash = root.Hash()
 		}
 		log.Error("Failed to initialize shard", "chain", s.chain.chain.Config().ChainID, "root", rootHash, "err", err)
-		return err
 	}
-	return nil
-}
-
-// SetMining starts or stops the configured local miner.
-func (s *Shard) SetMining(enabled bool) error {
-	if !enabled {
-		if s.localMiner != nil {
-			s.localMiner.StopLocalMining()
-		}
-		return nil
-	}
-	if s.chain.RootTip() == nil {
-		return ErrRootChainUninitialized
-	}
-	if s.localMiner == nil {
-		return errors.New("local mining is unavailable for this shard")
-	}
-	return s.localMiner.StartLocalMining()
+	return err
 }
 
 // CreateBlockToMine builds an unsealed candidate on the shard head, paying

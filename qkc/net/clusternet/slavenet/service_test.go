@@ -82,6 +82,32 @@ func (b *serviceBackend) AddXshardTxList(hash common.Hash, _ []*types.DepositTx)
 	return nil
 }
 
+type miningBackend struct {
+	ShardBackend
+	mining bool
+}
+
+func (b *miningBackend) SetMining(enabled bool) error {
+	b.mining = enabled
+	return nil
+}
+
+func TestSetMining(t *testing.T) {
+	// Embedding the existing interface hides any optional miner implementation.
+	backend := struct{ ShardBackend }{&serviceBackend{}}
+	s := &Service{backend: backend}
+	if err := s.SetMining(true); err == nil {
+		t.Fatal("expected a rejection when the shard has no local miner")
+	}
+	miner := &miningBackend{ShardBackend: &serviceBackend{}}
+	s.backend = miner
+	for _, enabled := range []bool{true, false} {
+		if err := s.SetMining(enabled); err != nil || miner.mining != enabled {
+			t.Fatalf("set mining to %t: state %t, error %v", enabled, miner.mining, err)
+		}
+	}
+}
+
 func newTestService(t *testing.T, id int64, backend *serviceBackend, shutdown func()) *Service {
 	t.Helper()
 	// The owner schedules shutdown asynchronously; Service deduplicates failures.
