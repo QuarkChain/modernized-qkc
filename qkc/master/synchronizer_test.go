@@ -535,9 +535,9 @@ func TestSynchronizerSkipsObsoleteTasks(t *testing.T) {
 	})
 }
 
-// TestSynchronizerRemovePeer cancels a running block RPC after a tip update,
+// TestSynchronizerCancelPeerSync cancels a running block RPC after a tip update,
 // and also drops another peer's pending task before it can start.
-func TestSynchronizerRemovePeer(t *testing.T) {
+func TestSynchronizerCancelPeerSync(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		task, chain, peer := newSyncTest(t, 1)
 		started := make(chan struct{})
@@ -574,8 +574,8 @@ func TestSynchronizerRemovePeer(t *testing.T) {
 		if err := s.AddTask(2, synchronizerTestHeader(chain, 2, 5)); err != nil {
 			t.Fatal(err)
 		}
-		s.RemovePeer(2)
-		s.RemovePeer(task.peerID)
+		s.CancelPeerSync(2)
+		s.CancelPeerSync(task.peerID)
 		synctest.Wait()
 		if s.IsSyncing() || calls != 1 || queuedRan || len(chain.inserted) != 0 {
 			t.Fatal("removed work ran again or was imported")
@@ -685,7 +685,7 @@ func TestSynchronizerCloseWaitsForImport(t *testing.T) {
 }
 
 // TestSynchronizerConcurrentNotificationsAndClose exercises queue updates, peer
-// removal and repeated shutdown together while the active RPC is canceled.
+// sync cancellation and repeated shutdown together while the active RPC is canceled.
 func TestSynchronizerConcurrentNotificationsAndClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, chain, _ := newSyncTest(t, 1)
@@ -709,7 +709,7 @@ func TestSynchronizerConcurrentNotificationsAndClose(t *testing.T) {
 				if err := s.AddTask(id, header); err != nil && !errors.Is(err, errSynchronizerClosed) && !errors.Is(err, context.Canceled) {
 					t.Errorf("AddTask: %v", err)
 				}
-				s.RemovePeer(id)
+				s.CancelPeerSync(id)
 			})
 		}
 		group.Go(s.Close)
