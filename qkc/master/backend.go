@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Lesser General Public License
 // along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
 
-// Package master owns the root node's business components and lifecycle.
+// Package master owns the master node's business components and lifecycle.
 package master
 
 import (
@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -76,7 +77,7 @@ var (
 // New initializes or verifies genesis and recovers the persisted root head.
 // Configuration and referenced genesis inputs must remain immutable after New.
 // No cluster traffic or business goroutines run until Start.
-func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOptions) (_ *Backend, err error) {
+func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOptions) (_ *Backend, err error) {
 	if stack == nil || cfg == nil {
 		return nil, errors.New("missing node or master configuration")
 	}
@@ -133,10 +134,10 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	}
 	clusterCfg := masternet.ServiceConfig{
 		ConfiguredChainIDs: rules.ChainIDs, Shutdown: b.requestShutdown, Logger: b.logger,
-		SlaveInfos: make([]qkcnet.SlaveInfo, len(cfg.Shards)),
+		SlaveInfos: make([]qkcnet.SlaveInfo, len(cfg.Slaves)),
 	}
-	for i, shard := range cfg.Shards {
-		clusterCfg.SlaveInfos[i] = shard.Slave
+	for i, slave := range cfg.Slaves {
+		clusterCfg.SlaveInfos[i] = slave.Info
 	}
 	b.cluster, err = masternet.NewService(clusterCfg)
 	if err != nil {
@@ -161,6 +162,15 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 	if err := b.p2pService.BindBackend(b); err != nil {
 		return nil, err
 	}
+	b.logger.Info("")
+	b.logger.Info(strings.Repeat("-", 153))
+	b.logger.Info("QuarkChain root configuration (initialization in progress)")
+	b.logger.Info(fmt.Sprintf("Network ID: %d", cfg.NetworkID))
+	b.logger.Info(fmt.Sprintf("Consensus:  QuarkChain (%s)", rules.ConsensusType))
+	b.logger.Info(fmt.Sprintf("Genesis:    %s", genesisHash))
+	b.logger.Info(fmt.Sprintf("Shard IDs:  %v", rules.ChainIDs))
+	b.logger.Info(strings.Repeat("-", 153))
+	b.logger.Info("")
 	b.APIBackend = &APIBackend{backend: b}
 	stack.RegisterAPIs(b.APIs())
 	stack.RegisterProtocols(b.Protocols())
@@ -170,7 +180,7 @@ func New(stack *node.Node, cfg *config.RootConfig, dbOptions node.DatabaseOption
 
 // Start launches initialization without waiting for the cluster. Node.Start
 // holds its startStopLock until this method returns, and Node.Close needs the
-// same lock before it can call Stop. Waiting here for an unavailable shard
+// same lock before it can call Stop. Waiting here for an unavailable slave
 // would prevent shutdown from stopping the service's connection retries.
 // Node serializes lifecycle calls, so task registration finishes before Stop
 // can wait on it; the backend needs no separate lifecycle lock or state machine.

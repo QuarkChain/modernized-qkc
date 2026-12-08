@@ -1,12 +1,13 @@
-# Local root node. Runtime paths resolve from the working directory.
+# Local master node. Runtime paths resolve from the working directory.
 [Node]
-DataDir = "./qkc-data/devnet/master"
+DataDir = "./qkc-data/devnet/root"
 PrivateHost = "127.0.0.1"
 PrivatePort = 18491
 IPCPath = "qkc-master.ipc"
 CoinbaseAddress = "0x1111111111111111111111111111111111111111"
 HTTPHost = "127.0.0.1"
 HTTPPort = 18391
+HTTPModules = ["web3", "root"]
 
 [Node.P2P]
 ListenAddr = ":30303"
@@ -18,10 +19,10 @@ BootstrapNodesV5 = []
 
 [Root]
 NetworkID = 2
-# List one shard TOML per configured chain ID, even when Root.Genesis is omitted.
-# Each file provides the shard genesis and its private RPC endpoint.
+# List one slave TOML per configured chain ID, even when Root.Genesis is omitted.
+# Each file provides the shard genesis and the slave's private RPC endpoint.
 # Paths resolve relative to this file. R0 orders shard headers by increasing chain ID.
-ShardConfigs = ["shard-100001.toml", "shard-100002.toml"]
+ShardConfigs = ["slave-100001.toml", "slave-100002.toml"]
 
 [Root.Genesis]
 Timestamp = 0

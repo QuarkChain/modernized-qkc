@@ -108,7 +108,7 @@ func TestCustomGenesis(t *testing.T) {
 // TestLoadShardGenesisConfig checks validation at the TOML file boundary,
 // before a node or database is opened.
 func TestLoadShardGenesisConfig(t *testing.T) {
-	input, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "devnet", "shard-100001.toml"))
+	input, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "devnet", "slave-100001.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 				}
 				config = strings.Replace(inline, test.from, test.to, 1)
 			}
-			file := filepath.Join(t.TempDir(), "shard.toml")
+			file := filepath.Join(t.TempDir(), "slave.toml")
 			if err := os.WriteFile(file, []byte(config), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +177,7 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 // TestShardGenesisJSONValidation checks the JSON entry points that bypass TOML validation.
 func TestShardGenesisJSONValidation(t *testing.T) {
 	t.Parallel()
-	example := filepath.Join("..", "..", "qkc", "config", "devnet", "shard-100001.toml")
+	example := filepath.Join("..", "..", "qkc", "config", "devnet", "slave-100001.toml")
 	var cfg gethConfig
 	if err := loadConfig(example, &cfg); err != nil {
 		t.Fatal(err)
@@ -233,7 +233,7 @@ func TestShardGenesisJSONValidation(t *testing.T) {
 
 func TestShardGenesisUBTOverride(t *testing.T) {
 	t.Parallel()
-	contents, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "devnet", "shard-100001.toml"))
+	contents, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "devnet", "slave-100001.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestShardGenesisUBTOverride(t *testing.T) {
 		t.Fatal("example is missing the Genesis table")
 	}
 	datadir := t.TempDir()
-	configFile := filepath.Join(t.TempDir(), "shard.toml")
+	configFile := filepath.Join(t.TempDir(), "slave.toml")
 	for _, tc := range []struct {
 		name     string
 		config   string
@@ -286,7 +286,7 @@ func TestShardGenesisUBTOverride(t *testing.T) {
 // TestShardGenesis exercises native TOML initialization and database-only restart.
 func TestShardGenesis(t *testing.T) {
 	t.Parallel()
-	example := filepath.Join("..", "..", "qkc", "config", "devnet", "shard-100001.toml")
+	example := filepath.Join("..", "..", "qkc", "config", "devnet", "slave-100001.toml")
 	var cfg gethConfig
 	if err := loadConfig(example, &cfg); err != nil {
 		t.Fatal(err)
@@ -305,7 +305,7 @@ func TestShardGenesis(t *testing.T) {
 		t.Fatal("example is missing the Genesis table")
 	}
 	datadir := t.TempDir()
-	configFile := filepath.Join(t.TempDir(), "shard.toml")
+	configFile := filepath.Join(t.TempDir(), "slave.toml")
 	query := fmt.Sprintf(`[eth.chainId(), net.version, eth.blockNumber,
 		eth.getBlock(0).hash, eth.getBlock(0).gasLimit,
 		eth.getCode(%q).length, eth.getCode(%q).length,
@@ -349,7 +349,7 @@ func TestShardGenesis(t *testing.T) {
 			if tc.err == "" {
 				logs := geth.StderrText()
 				if strings.Contains(logs, "Starting Geth on Ethereum mainnet") {
-					t.Fatalf("unexpected shard startup logs:\n%s", logs)
+					t.Fatalf("unexpected slave startup logs:\n%s", logs)
 				}
 			}
 		})
