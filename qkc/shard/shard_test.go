@@ -56,6 +56,22 @@ func (c *backendClusterClient) SendShardBlockHeaderToMaster(ctx context.Context,
 	return c.report(ctx, header, amount)
 }
 
+var errTestClusterNoPeers = errors.New("test cluster has no peers")
+
+func (*backendClusterClient) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+	return nil
+}
+
+func (*backendClusterClient) BroadcastTransactions(types.Transactions, ...uint64) error { return nil }
+
+func (*backendClusterClient) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
+	return nil, errTestClusterNoPeers
+}
+
+func (*backendClusterClient) SendGetShardBlocks(context.Context, uint64, []common.Hash) ([]*types.Block, error) {
+	return nil, errTestClusterNoPeers
+}
+
 // TestBackendLifecycle checks binding the supplied chain and client with Ethash
 // or simulated PoSW, and separate root initialization without propagating genesis
 // again. Root-chain stake queries are restricted to the root-coinbase chain, and

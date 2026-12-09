@@ -1277,6 +1277,9 @@ func TestRootShardIncomePersistenceAndErrors(t *testing.T) {
 	if amount, err := f.chain.GetShardBlockCoinbaseAmount(hash); err != nil || amount == nil || !amount.IsZero() {
 		t.Fatal("stored zero income was lost", amount, err)
 	}
+	if known, err := f.chain.HasValidatedShardBlock(hash); err != nil || !known {
+		t.Fatal("zero income was treated as an unvalidated block", known, err)
+	}
 	if err := f.chain.AddShardBlockCoinbaseAmount(hash, uint256.NewInt(42)); err != nil {
 		t.Fatal(err)
 	}
@@ -1298,6 +1301,14 @@ func TestRootShardIncomePersistenceAndErrors(t *testing.T) {
 		if amount, err := f.chain.GetShardBlockCoinbaseAmount(hash); amount != nil || !errors.Is(err, failure) {
 			t.Fatal("failed report read was treated as unreported", stage, amount, err)
 		}
+		known, err := f.chain.HasValidatedShardBlock(hash)
+		if stage == "has" {
+			if known || !errors.Is(err, failure) {
+				t.Fatal("validation lookup lost the storage error", known, err)
+			}
+		} else if !known || err != nil {
+			t.Fatal("validation lookup unnecessarily read the amount", known, err)
+		}
 		f.db.hasErr, f.db.readErr = nil, nil
 	}
 	if amount, err := f.chain.GetShardBlockCoinbaseAmount(hash); err != nil || amount == nil || amount.Uint64() != 42 {
@@ -1305,6 +1316,9 @@ func TestRootShardIncomePersistenceAndErrors(t *testing.T) {
 	}
 	if amount, err := f.chain.GetShardBlockCoinbaseAmount(common.Hash{10}); amount != nil || err != nil {
 		t.Fatal("unreported block returned data or error", amount, err)
+	}
+	if known, err := f.chain.HasValidatedShardBlock(common.Hash{10}); known || err != nil {
+		t.Fatal("unreported block was treated as validated", known, err)
 	}
 }
 

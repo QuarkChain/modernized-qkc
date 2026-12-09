@@ -61,6 +61,139 @@ func newInsertEnv(t *testing.T, configure ...func(*params.PoSWConfig)) (*rootEnv
 	return f, e
 }
 
+// TestRootHeadersDoNotWaitForInsert checks that P2P queries do not acquire the
+// write lock held through root insertion and shard delivery.
+func TestRootHeadersDoNotWaitForInsert(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, _ := newInsertEnv(t)
+		if !f.chain.chainmu.TryLock() {
+			t.Fatal("chain closed")
+		}
+		defer f.chain.chainmu.Unlock()
+		done := make(chan error, 1)
+		go func() {
+			result, err := f.chain.GetRootHeaders(t.Context(), common.Hash{}, big.NewInt(0), 1, 0, false)
+			if err == nil && (len(result.Headers) != 1 || result.Headers[0].Hash() != f.genesis.Hash()) {
+				err = errors.New("incorrect genesis response")
+			}
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("header query waited for chain write lock")
+		}
+	})
+}
+
+// TestRootHeaderReadDoesNotBlockInsert holds a query in a database read and
+// checks that a root block can still finish insertion and shard delivery.
+func TestRootHeaderReadDoesNotBlockInsert(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, _ := newInsertEnv(t)
+		entered, release := make(chan struct{}), make(chan struct{})
+		f.db.nextRead = func() ([]byte, error) {
+			close(entered)
+			<-release
+			return f.genesis.Hash().Bytes(), nil
+		}
+		queryDone := make(chan error, 1)
+		go func() {
+			_, err := f.chain.GetRootHeaders(t.Context(), common.Hash{}, big.NewInt(0), 1, 0, false)
+			queryDone <- err
+		}()
+		defer func() {
+			close(release)
+			if err := <-queryDone; err != nil {
+				t.Error(err)
+			}
+		}()
+		<-entered
+		block := f.block(f.genesis, 1)
+		insertDone := make(chan error, 1)
+		go func() { insertDone <- f.chain.InsertBlock(block) }()
+		synctest.Wait()
+		select {
+		case err := <-insertDone:
+			if err != nil || f.chain.RootTip().Hash() != block.Hash() {
+				t.Fatalf("root insertion failed: %v", err)
+			}
+		default:
+			t.Fatal("header database read blocked root insertion")
+		}
+	})
+}
+
+// TestRootHeadersReadByHeightDuringReorg checks best-effort traversal: a
+// reorg between reads does not stop the query or bind headers to the sampled tip.
+func TestRootHeadersReadByHeightDuringReorg(t *testing.T) {
+	for _, tc := range []struct {
+		reverse bool
+		skip    uint32
+		want    []uint32
+	}{
+		{false, 0, []uint32{1, 2, 3, 4, 5}},
+		{false, 1, []uint32{1, 3, 5}},
+		{true, 0, []uint32{5, 4, 3, 2, 1}},
+		{true, 1, []uint32{5, 3, 1}},
+	} {
+		f, _ := newInsertEnv(t)
+		canonical, fork := f.genesis, f.genesis
+		branches := make(map[uint32]*types.RootBlock)
+		var first *types.RootBlock
+		for i := byte(1); i <= 5; i++ {
+			canonical = f.block(canonical, i)
+			if first == nil {
+				first = canonical
+			}
+			if err := f.chain.InsertBlock(canonical); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := byte(11); i <= 15; i++ {
+			fork = f.block(fork, i)
+			branches[fork.Number()] = fork
+			if err := f.chain.InsertBlock(fork); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fork = f.block(fork, 16)
+		origin := first
+		if tc.reverse {
+			origin = canonical
+		}
+		// Keep the first lookup on the old branch while subsequent heights
+		// come from the new canonical branch, including the sampled tip height.
+		f.db.nextRead = func() ([]byte, error) {
+			if err := f.chain.InsertBlock(fork); err != nil {
+				t.Fatal(err)
+			}
+			return origin.Hash().Bytes(), nil
+		}
+		height := new(big.Int).SetUint64(uint64(origin.Number()))
+		result, err := f.chain.GetRootHeaders(t.Context(), common.Hash{}, height, 5, tc.skip, tc.reverse)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Headers) != len(tc.want) || result.RootTip.Hash() != canonical.Hash() {
+			t.Fatalf("reverse=%t skip=%d: got %d headers, want %d", tc.reverse, tc.skip, len(result.Headers), len(tc.want))
+		}
+		for i, number := range tc.want {
+			want := branches[number].Hash()
+			if i == 0 {
+				want = origin.Hash()
+			}
+			if result.Headers[i].Number != number || result.Headers[i].Hash() != want {
+				t.Fatalf("reverse=%t skip=%d: incorrect header at index %d", tc.reverse, tc.skip, i)
+			}
+		}
+	}
+}
+
 func TestRootInsertForkChoiceAndConfirmations(t *testing.T) {
 	f, engine := newInsertEnv(t)
 	heads := make(chan common.Hash, 5)
@@ -270,6 +403,23 @@ func TestRootInsertStaleHeightLimit(t *testing.T) {
 	}
 }
 
+func TestRootInsertMarksVerificationFailure(t *testing.T) {
+	f := newRootEnv(t)
+	if err := f.chain.Init(); err != nil {
+		t.Fatal(err)
+	}
+	header := f.block(f.genesis, 1).Header()
+	header.Difficulty.Clear()
+	block := types.NewRootBlock(header, nil, nil)
+	err := f.chain.InsertBlock(block)
+	if !errors.Is(err, ErrBlockVerification) {
+		t.Fatalf("verification failure classification lost through insertion: %v", err)
+	}
+	if qkcrawdb.HasRootBlock(f.db, block.Hash()) || len(f.client.broadcasts) != 0 {
+		t.Fatal("invalid block was stored or broadcast")
+	}
+}
+
 func TestRootInsertLocalFailureAndRetry(t *testing.T) {
 	for _, stage := range []string{"verify", "read", "put", "committing marker", "commit"} {
 		t.Run(stage, func(t *testing.T) {
@@ -288,8 +438,12 @@ func TestRootInsertLocalFailureAndRetry(t *testing.T) {
 			case "commit":
 				f.db.batchErr = failure
 			}
-			if err := f.chain.InsertBlock(block); !errors.Is(err, failure) {
+			err := f.chain.InsertBlock(block)
+			if !errors.Is(err, failure) {
 				t.Fatal("import error lost", err)
+			}
+			if errors.Is(err, ErrBlockVerification) != (stage == "verify") {
+				t.Fatalf("wrong verification stage classification: %v", err)
 			}
 			if !f.chain.Ready() {
 				t.Fatal("local failure disabled the chain")

@@ -47,7 +47,7 @@ a payload or encoding buffer. A rejected write returns `ErrInvalidFrame`
 before emitting any bytes. The business layer owns request sizing, message
 splitting, response batching, and handling partial responses.
 
-Future virtual peer connections will multiplex frames by `ClusterPeerID` over
+Virtual peer connections multiplex frames by `ClusterPeerID` over
 the real Master–Slave TCP connection and share its frame codec. A local frame
 validation error when sending a request or response must leave the shared TCP
 connection usable.

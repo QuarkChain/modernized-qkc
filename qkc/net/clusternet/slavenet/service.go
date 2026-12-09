@@ -37,12 +37,17 @@ import (
 // Init errors close the master connection. Other methods may return
 // *wire.RemoteError as a protocol rejection; all other errors close the connection.
 // Initialization must finish before mining and block imports.
+// Peer callbacks may run concurrently, including across successive connections
+// for the same peer. Their errors close only the virtual connection.
+// Retrieval methods must bound their work and
+// encoded responses as required by VirtualRequestHandler.
 type ShardBackend interface {
 	Init(*qkctypes.RootBlock) error
 	AddRootBlock(*qkctypes.RootBlock) (bool, error)
 	GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error)
 	GetUnconfirmedHeaderList() ([]*types.Header, error)
 	AddXshardTxList(common.Hash, []*types.DepositTx) error
+	VirtualRequestHandler
 }
 
 // ServiceConfig supplies validated deployment settings, not wire messages.
@@ -67,11 +72,12 @@ type ServiceConfig struct {
 // Outbound RPC callers supply context deadlines and handle errors. Only connection
 // closure or listener failure requests shutdown; RPC rejection/timeout alone does not.
 type Service struct {
-	cfg           ServiceConfig
-	backend       ShardBackend
-	xshardManager *XshardConnManager
-	master        *MasterConn
-	listener      net.Listener
+	cfg            ServiceConfig
+	backend        ShardBackend
+	xshardManager  *XshardConnManager
+	virtualManager *VirtualConnManager
+	master         *MasterConn
+	listener       net.Listener
 
 	mu           sync.Mutex // protects lifecycle
 	stopOnce     sync.Once
@@ -81,14 +87,14 @@ type Service struct {
 
 var (
 	_ MasterRequestHandler = (*Service)(nil)
+	_ MasterCommHandler    = (*Service)(nil)
 	_ XshardRequestHandler = (*Service)(nil)
-	_ SlaveDialer          = (*Service)(nil)
 )
 
 // -- Communication lifecycle and topology ------------------------------------
 
 // NewService creates an inactive service without opening a listener or invoking
-// the backend. LocalChainID is copied; the manager records configured IDs.
+// the backend. LocalChainID is copied; the xshard manager records configured IDs.
 func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.ListenAddr == "" {
 		return nil, errors.New("missing slave listen address")
@@ -104,6 +110,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.virtualManager = NewVirtualConnManager()
 	s.xshardManager = manager
 	s.cfg.LocalChainID = new(big.Int).Set(cfg.LocalChainID)
 	return s, nil
@@ -152,11 +159,13 @@ func (s *Service) Stop() error {
 			listener.Close()
 		}
 		s.xshardManager.Close()
+		s.virtualManager.Close()
 		if master != nil {
 			master.Close()
 			master.WaitHandlers()
 		}
 		s.xshardManager.WaitHandlers()
+		s.virtualManager.WaitHandlers()
 	})
 	return nil
 }
@@ -197,8 +206,9 @@ func (s *Service) acceptLoop(listener net.Listener) {
 		if s.master == nil {
 			mc, err := NewMasterConn(MasterConnConfig{
 				Conn: nc, LocalChainID: s.cfg.LocalChainID,
-				Handler:     s,
-				SlaveDialer: s, Logger: s.cfg.Logger,
+				Handler: s, CommHandler: s,
+				VirtualConnResolver: s.virtualManager,
+				Logger:              s.cfg.Logger,
 			})
 			if err != nil {
 				s.mu.Unlock()
@@ -226,6 +236,19 @@ func (s *Service) DialToSlave(ctx context.Context, info qkcnet.SlaveInfo) error 
 	return s.xshardManager.DialToSlave(ctx, info)
 }
 
+// CreateVirtualConn delegates Master's create command to the virtual manager.
+func (s *Service) CreateVirtualConn(clusterPeerID uint64) error {
+	return s.virtualManager.Create(VirtualConnConfig{
+		ClusterPeerID: clusterPeerID, MasterConn: s.master,
+		Handler: s.backend, Logger: s.cfg.Logger,
+	})
+}
+
+// DestroyVirtualConn removes and closes the peer route before the RPC responds.
+func (s *Service) DestroyVirtualConn(clusterPeerID uint64) {
+	s.virtualManager.Destroy(clusterPeerID)
+}
+
 // -- Business calls into communication (shard.ClusterClient) ------------------
 
 // BroadcastXShardTxList implements shard.ClusterClient for the current topology
@@ -248,6 +271,38 @@ func (s *Service) SendShardBlockHeaderToMaster(ctx context.Context, header *type
 		return errors.New("master connection is not established")
 	}
 	return master.SendAddShardBlockHeader(ctx, header, amount)
+}
+
+// BroadcastNewTip schedules best-effort delivery to active virtual peers,
+// filtering by each peer's cached tip. Tips must remain immutable after the call.
+// Encoding and delivery failures are logged per peer, not returned to the caller.
+func (s *Service) BroadcastNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
+	return s.virtualManager.BroadcastNewTip(rootTip, shardTip)
+}
+
+// BroadcastTransactions sends accepted transactions to all active virtual peers
+// except those in excludePeerIDs. Omit exclusions for locally submitted
+// transactions, and pass the source peer ID when relaying received transactions.
+// Delivery is best-effort and asynchronous; transactions and the slice must
+// remain immutable after the call. Per-peer failures are logged, not returned.
+func (s *Service) BroadcastTransactions(transactions types.Transactions, excludePeerIDs ...uint64) error {
+	return s.virtualManager.BroadcastTransactions(transactions, excludePeerIDs)
+}
+
+func (s *Service) SendGetShardHeaders(ctx context.Context, clusterPeerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {
+	peer := s.virtualManager.Lookup(clusterPeerID)
+	if peer == nil {
+		return nil, fmt.Errorf("no virtual connection for peer %d", clusterPeerID)
+	}
+	return peer.SendGetShardHeaders(ctx, hash, height, limit, skip, reverse)
+}
+
+func (s *Service) SendGetShardBlocks(ctx context.Context, clusterPeerID uint64, hashes []common.Hash) ([]*types.Block, error) {
+	peer := s.virtualManager.Lookup(clusterPeerID)
+	if peer == nil {
+		return nil, fmt.Errorf("no virtual connection for peer %d", clusterPeerID)
+	}
+	return peer.SendGetShardBlocks(ctx, hashes)
 }
 
 // -- Request handlers calling business methods -------------------------------
