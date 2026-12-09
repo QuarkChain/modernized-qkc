@@ -169,6 +169,43 @@ func (sc *SlaveConn) SendConnectToSlaves(ctx context.Context, slaves []qkcnet.Sl
 	return nil
 }
 
+// SendCreateVirtualConn waits until the slave has registered the peer route.
+// A nonzero ErrorCode is returned as *wire.RemoteError.
+// Transport and context errors are returned unchanged for the owner to handle.
+func (sc *SlaveConn) SendCreateVirtualConn(ctx context.Context, clusterPeerID uint64) error {
+	if clusterPeerID == 0 {
+		return errors.New("cluster peer ID must not be zero")
+	}
+	resp, err := sc.SendRPC(ctx, byte(wire.ClusterOpCreateVirtualConnRequest), &wire.CreateVirtualConnRequest{ClusterPeerID: clusterPeerID})
+	if err != nil {
+		return err
+	}
+	result, ok := resp.(*wire.CreateVirtualConnResponse)
+	if !ok {
+		return fmt.Errorf("unexpected create virtual connection response %T", resp)
+	}
+	if result.ErrorCode != 0 {
+		return &wire.RemoteError{Code: result.ErrorCode}
+	}
+	return nil
+}
+
+// SendDestroyVirtualConn waits until the slave has removed and closed the route.
+// Transport and context errors are returned unchanged for the owner to handle.
+func (sc *SlaveConn) SendDestroyVirtualConn(ctx context.Context, clusterPeerID uint64) error {
+	if clusterPeerID == 0 {
+		return errors.New("cluster peer ID must not be zero")
+	}
+	resp, err := sc.SendRPC(ctx, byte(wire.ClusterOpDestroyVirtualConnRequest), &wire.DestroyVirtualConnRequest{ClusterPeerID: clusterPeerID})
+	if err != nil {
+		return err
+	}
+	if _, ok := resp.(*wire.DestroyVirtualConnResponse); !ok {
+		return fmt.Errorf("unexpected destroy virtual connection response %T", resp)
+	}
+	return nil
+}
+
 // SendAddRootBlock encodes and sends a root block. A nonzero remote
 // ErrorCode is returned as *wire.RemoteError; transport and context errors are
 // returned unchanged.

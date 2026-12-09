@@ -937,7 +937,7 @@ func TestBackendInitClusterReturnsFailure(t *testing.T) {
 			cfg, _ := newTestConfig(t, new(testShard))
 			b := newTestBackend(t, stack, cfg)
 			client := failingInitializationClient{ClusterClient: b.cluster}
-			failure := error(context.DeadlineExceeded)
+			failure := context.DeadlineExceeded
 			if stage == "checkpoint rejection" {
 				failure = errors.New("checkpoint rejected")
 			}
