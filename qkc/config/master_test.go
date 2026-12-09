@@ -21,12 +21,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/eth/ethconfig"
+	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/p2p/enr"
 	"github.com/ethereum/go-ethereum/params"
@@ -90,6 +93,43 @@ func TestLoadMaster(t *testing.T) {
 		if g.Config.ChainID.Cmp(big.NewInt(id)) != 0 || info.ChainID.Cmp(big.NewInt(id)) != 0 ||
 			info.Host != "127.0.0.1" || int(info.Port) != 38000+i || !cfg.Genesis.Config.EqualNetworkRules(g.Config.QuarkChain) {
 			t.Fatalf("shard %d: got genesis for %v, endpoint %+v", id, g.Config.ChainID, info)
+		}
+	}
+}
+
+func TestDevPreset(t *testing.T) {
+	type deployment struct {
+		Node node.Config
+		Eth  ethconfig.Config
+		Root struct {
+			NetworkID    uint64
+			ShardConfigs []string
+			Genesis      *rootGenesisTOML
+		}
+	}
+	read := func(dir, file string) deployment {
+		t.Helper()
+		spec := deployment{Node: node.DefaultConfig}
+		if err := load(filepath.Join(dir, file), &spec); err != nil {
+			t.Fatal(err)
+		}
+		return spec
+	}
+	master := read("devnet", "master.toml")
+	for _, file := range append([]string{"master.toml"}, master.Root.ShardConfigs...) {
+		want, got := read("devnet", file), read("dev", file)
+		want.Node.DataDir = ""
+		want.Node.P2P.ListenAddr = ""
+		want.Node.P2P.MaxPeers = 0
+		want.Node.P2P.NoDial = true
+		want.Node.P2P.NoDiscovery = true
+		if file == "master.toml" {
+			want.Root.Genesis.Config.ConsensusType = params.ConsensusSimulate
+		} else {
+			want.Eth.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("dev/%s differs from the isolated devnet configuration", file)
 		}
 	}
 }

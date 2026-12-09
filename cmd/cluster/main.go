@@ -53,12 +53,19 @@ func newApp() *cli.App {
 	app := flags.NewApp("Start a local QuarkChain master node and its slaves")
 	app.Name = "cluster"
 	app.Flags = []cli.Flag{
+		&cli.BoolFlag{Name: "dev", Usage: "Use qkc/config/dev/master.toml"},
 		&cli.PathFlag{Name: "config", Usage: "Master TOML configuration file"},
 	}
 	app.Action = func(ctx *cli.Context) error {
 		path := ctx.Path("config")
+		if ctx.Bool("dev") {
+			if ctx.IsSet("config") {
+				return errors.New("--dev and --config are mutually exclusive")
+			}
+			path = "qkc/config/dev/master.toml"
+		}
 		if ctx.NArg() != 0 || path == "" {
-			return errors.New("specify --config <master.toml>")
+			return errors.New("specify --dev or --config <master.toml>")
 		}
 		cfg, err := config.LoadMaster(path)
 		if err != nil {
