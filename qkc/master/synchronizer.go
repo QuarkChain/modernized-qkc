@@ -203,14 +203,15 @@ func (s *Synchronizer) loop() {
 		canceled := taskCtx.Err() != nil
 		if err != nil && !canceled {
 			delete(s.tasks, task.peerID)
+			// HandlePeerClosed must finish CancelPeerSync before the service reuses this
+			// ID. Close under mu so an old failure cannot close a reconnect.
+			// ClosePeer must not wait for handlers or call back into Synchronizer.
+			s.p2pClient.ClosePeer(task.peerID)
+			log.Warn("Root synchronization failed", "peer", task.peerID, "target", task.targetHeader.Hash(), "err", err)
 		}
 		s.current, s.currentCancel = nil, nil
 		s.mu.Unlock()
 		cancel()
-		if err != nil && !canceled {
-			log.Warn("Root synchronization failed", "peer", task.peerID, "target", task.targetHeader.Hash(), "err", err)
-			s.p2pClient.ClosePeer(task.peerID)
-		}
 	}
 }
 

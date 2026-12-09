@@ -34,6 +34,7 @@ import (
 // encoding failures or a closed service, never per-peer delivery failures.
 type P2PClient interface {
 	// ClosePeer disconnects one peer without waiting for its handlers to return.
+	// It must not synchronously call back into the master or synchronizer.
 	// An unknown or already closed peer is harmless.
 	ClosePeer(clusterPeerID uint64)
 	// BroadcastNewTip asynchronously announces the root tip to active peers.

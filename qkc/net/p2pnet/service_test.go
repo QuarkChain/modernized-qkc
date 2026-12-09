@@ -45,6 +45,7 @@ type serviceTestBackend struct {
 	checkReady    func() bool
 	tip           atomic.Pointer[qkctypes.RootBlockHeader]
 	newTip        func(uint64, *qkctypes.RootBlockHeader) error
+	peerClosed    func(uint64)
 	getRootBlocks func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
 }
 
@@ -59,8 +60,14 @@ func (backend *serviceTestBackend) RootTip() *qkctypes.RootBlockHeader {
 	return backend.tip.Load()
 }
 
-func (backend *serviceTestBackend) NewTip(source uint64, tip *qkctypes.RootBlockHeader) error {
+func (backend *serviceTestBackend) HandleNewTip(source uint64, tip *qkctypes.RootBlockHeader) error {
 	return backend.newTip(source, tip)
+}
+
+func (backend *serviceTestBackend) HandlePeerClosed(peerID uint64) {
+	if backend.peerClosed != nil {
+		backend.peerClosed(peerID)
+	}
 }
 
 func (backend *serviceTestBackend) GetRootHeaders(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*qkcnet.RootHeadersResult, error) {
@@ -216,6 +223,8 @@ func TestServiceAdvertisesCurrentRootTip(t *testing.T) {
 		height uint32
 	}
 	tips := make(chan announcement, 1)
+	closed := make(chan uint64, 2)
+	backend.peerClosed = func(peerID uint64) { closed <- peerID }
 	backend.newTip = func(source uint64, tip *qkctypes.RootBlockHeader) error {
 		tips <- announcement{source, tip.Number}
 		return nil
@@ -253,6 +262,14 @@ func TestServiceAdvertisesCurrentRootTip(t *testing.T) {
 		}
 		if countServicePeers(service) != 0 {
 			t.Fatal("disconnected peer still registered")
+		}
+		select {
+		case peerID := <-closed:
+			if peerID != clusterPeerID {
+				t.Fatalf("closed peer ID %#x, want %#x", peerID, clusterPeerID)
+			}
+		default:
+			t.Fatal("disconnected peer did not notify backend")
 		}
 		if _, err := service.SendGetRootBlocks(t.Context(), got.source, nil); err == nil {
 			t.Fatal("client accepted a disconnected peer")
@@ -688,6 +705,8 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, backend := newTestService(t)
 		entered := make(chan struct{})
+		notified := make(chan uint64, 1)
+		backend.peerClosed = func(peerID uint64) { notified <- peerID }
 		handlerCtx, release := context.WithCancel(t.Context())
 		defer release()
 		backend.getRootBlocks = func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error) {
@@ -704,6 +723,11 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 		remote.Close()
 		synctest.Wait()
 
+		select {
+		case <-notified:
+			t.Fatal("backend notified before handlers drained")
+		default:
+		}
 		if _, err := service.peerForSend(2); err == nil {
 			t.Fatal("disconnected peer is still available for sends")
 		}
@@ -739,6 +763,14 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 		}
 		if err := await(t, peerDone); !errors.Is(err, io.EOF) {
 			t.Fatalf("disconnected peer returned %v, want EOF", err)
+		}
+		select {
+		case peerID := <-notified:
+			if peerID != 2 {
+				t.Fatalf("closed peer ID %d, want 2", peerID)
+			}
+		default:
+			t.Fatal("drained peer did not notify backend")
 		}
 	})
 }
