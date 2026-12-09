@@ -56,9 +56,9 @@ type MasterBackend interface {
 	// each HELLO exchange.
 	RootTip() *qkctypes.RootBlockHeader
 
-	// PeerClosed runs after admitted handlers drain and before the peer ID is
+	// HandlePeerClosed runs after admitted handlers drain and before the peer ID is
 	// released, so a reconnect cannot inherit old synchronization work.
-	PeerClosed(peerID uint64)
+	HandlePeerClosed(peerID uint64)
 }
 
 type ServiceConfig struct {
@@ -191,7 +191,7 @@ func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 		// admitted handlers can still use it.
 		peer.Close()
 		peer.WaitHandlers()
-		service.backend.PeerClosed(peer.ClusterPeerID())
+		service.backend.HandlePeerClosed(peer.ClusterPeerID())
 		// TODO: Drain this peer's shard forwarding and destroy its virtual
 		// connections on the slaves before releasing the cluster peer ID.
 		service.mu.Lock()

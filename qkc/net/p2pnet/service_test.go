@@ -64,7 +64,7 @@ func (backend *serviceTestBackend) HandleNewTip(source uint64, tip *qkctypes.Roo
 	return backend.newTip(source, tip)
 }
 
-func (backend *serviceTestBackend) PeerClosed(peerID uint64) {
+func (backend *serviceTestBackend) HandlePeerClosed(peerID uint64) {
 	if backend.peerClosed != nil {
 		backend.peerClosed(peerID)
 	}

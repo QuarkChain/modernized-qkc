@@ -34,8 +34,8 @@ func (b *Backend) HandleNewTip(peerID uint64, tip *types.RootBlockHeader) error 
 	return b.synchronizer.AddTask(peerID, tip)
 }
 
-// PeerClosed cancels queued or active sync work after inbound handlers drain.
-func (b *Backend) PeerClosed(peerID uint64) {
+// HandlePeerClosed cancels queued or active sync work after inbound handlers drain.
+func (b *Backend) HandlePeerClosed(peerID uint64) {
 	b.synchronizer.CancelPeerSync(peerID)
 }
 
