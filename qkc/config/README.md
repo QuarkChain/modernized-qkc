@@ -195,7 +195,9 @@ cast receipt "$XSHARD_TX" --rpc-url "$XSHARD_A_RPC" --async
 ```
 
 The expected balance is 1 QKC (`1000000000000000000` base units), and the receipt
-should show a `status` of `1 (success)`.
+should show a `status` of `1 (success)`. To see which root block
+confirmed the transfer, match the receipt's `blockNumber` to the heights for
+shard 100001 in the root head log's `shardHeights` field.
 
 The `m1` regression test covers balances, fees, and repeated deposit and root
 delivery.
