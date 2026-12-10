@@ -23,7 +23,9 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -103,6 +105,128 @@ func testPeerConfig(rw *p2p.MsgPipeRW, id uint64) PeerConnConfig {
 		ClusterPeerID: id,
 		Handler:       &peerTestHandler{},
 	}
+}
+
+func TestPeerConnQueuedFramesPreserveOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer, remote := rawPeer(t)
+		peer.Start()
+		peer.Start()
+		for index := range 8 {
+			frame := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: uint64(index + 1), Payload: []byte{byte(index)}}
+			if err := peer.EnqueueFrame(frame); err != nil {
+				t.Fatal(err)
+			}
+		}
+		transport := &Transport{rw: remote}
+		for index := range 8 {
+			value, err := transport.ReadFrame()
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame := value.(*wire.P2PFrame)
+			if frame.ChainID.Cmp(big.NewInt(3)) != 0 || frame.Opcode != byte(wire.CommandOpGetShardHeadersResponse) || frame.RPCID != uint64(index+1) || !bytes.Equal(frame.Payload, []byte{byte(index)}) {
+				t.Fatalf("altered or reordered frame: %+v", frame)
+			}
+		}
+		synctest.Wait()
+		peer.sendMu.Lock()
+		remaining := peer.sendBytes + peer.sendCount
+		peer.sendMu.Unlock()
+		if remaining != 0 {
+			t.Fatal("sent frames still consume queue capacity")
+		}
+	})
+}
+
+func TestPeerConnCloseBeforeStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer, _ := rawPeer(t)
+		peer.Close()
+		peer.WaitHandlers()
+		peer.Start()
+		peer.Start()
+		peer.WaitHandlers()
+		if !peer.IsClosed() {
+			t.Fatal("closed peer restarted")
+		}
+	})
+}
+
+func TestPeerConnConcurrentStartAndClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer, _ := rawPeer(t)
+		var tasks sync.WaitGroup
+		for range 8 {
+			tasks.Go(peer.Start)
+			tasks.Go(func() {
+				peer.Close()
+				peer.WaitHandlers()
+			})
+		}
+		tasks.Wait()
+		peer.WaitHandlers()
+	})
+}
+
+func TestPeerConnQueueLimitsDisconnectPeer(t *testing.T) {
+	for _, limit := range []string{"frames", "bytes"} {
+		t.Run(limit, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				peer, _ := rawPeer(t)
+				peer.Start()
+				frame := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpNewTransactions)}
+				count := maxQueuedPeerFrames
+				if limit == "bytes" {
+					frame.Payload = make([]byte, min(wire.MaxP2PPayloadLen, maxQueuedPeerBytes/2))
+					count = maxQueuedPeerBytes / (wire.P2PFrameHeaderSize + len(frame.Payload))
+				}
+				for range count {
+					if err := peer.EnqueueFrame(frame); err != nil {
+						t.Fatal(err)
+					}
+				}
+				synctest.Wait()
+				if err := peer.EnqueueFrame(frame); !errors.Is(err, errPeerQueueFull) {
+					t.Fatalf("overflow returned %v", err)
+				}
+				if !peer.IsClosed() {
+					t.Fatal("overflow did not close peer")
+				}
+				peer.WaitHandlers()
+				if peer.sendBytes != 0 || peer.sendCount != 0 || len(peer.sendQueue) != 0 {
+					t.Fatal("closed peer retained queued frames")
+				}
+			})
+		})
+	}
+}
+
+func TestPeerConnQueueRejectsInvalidAndInactiveFrames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer, _ := rawPeer(t)
+		frame := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpNewTransactions)}
+		if err := peer.EnqueueFrame(frame); err == nil {
+			t.Fatal("unstarted peer accepted frame")
+		}
+		peer.Start()
+		for _, invalid := range []*wire.P2PFrame{nil, {}, {ChainID: big.NewInt(-1)}, {ChainID: new(big.Int).Lsh(big.NewInt(1), 256)}, {ChainID: big.NewInt(3), Payload: make([]byte, wire.MaxP2PPayloadLen+1)}} {
+			if err := peer.EnqueueFrame(invalid); !errors.Is(err, wire.ErrInvalidFrame) {
+				t.Fatalf("invalid frame returned %v", err)
+			}
+		}
+		if !peer.IsActive() {
+			t.Fatal("invalid local input closed peer")
+		}
+		if err := peer.EnqueueFrame(&wire.P2PFrame{ChainID: big.NewInt(3), Payload: make([]byte, wire.MaxP2PPayloadLen)}); err != nil {
+			t.Fatalf("maximum-size protocol frame rejected: %v", err)
+		}
+		peer.Close()
+		peer.WaitHandlers()
+		if err := peer.EnqueueFrame(frame); err == nil {
+			t.Fatal("closed peer accepted frame")
+		}
+	})
 }
 
 func newTestPeer(t *testing.T, cfg PeerConnConfig) *PeerConn {

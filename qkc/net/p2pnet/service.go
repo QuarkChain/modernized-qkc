@@ -350,6 +350,8 @@ func (service *Service) SendGetRootBlocks(ctx context.Context, clusterPeerID uin
 
 // -- Forward from cluster to P2P ----------------------------------------------
 
+// ForwardToPeer queues a frame without waiting for delivery. Its referenced data
+// must remain immutable after the call. Queue overflow disconnects the peer.
 func (service *Service) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error {
 	if frame == nil {
 		return errors.New("missing peer frame")
@@ -358,5 +360,5 @@ func (service *Service) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error
 	if err != nil {
 		return err
 	}
-	return peer.WriteFrame(frame)
+	return peer.EnqueueFrame(frame)
 }

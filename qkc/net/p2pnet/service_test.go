@@ -208,6 +208,43 @@ func TestServiceForwardsShardFrames(t *testing.T) {
 	})
 }
 
+func TestServiceSlowPeerDoesNotBlockForwarding(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, _ := newTestService(t)
+		slow, slowDone := startServicePeer(t, service, enode.ID{31: 2})
+		replyServiceHello(t, slow, readServiceHello(t, slow), new(qkctypes.RootBlockHeader))
+		healthy, _ := startServicePeer(t, service, enode.ID{31: 3})
+		replyServiceHello(t, healthy, readServiceHello(t, healthy), new(qkctypes.RootBlockHeader))
+		synctest.Wait()
+		frame := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpNewTransactions)}
+		if err := service.ForwardToPeer(2, frame); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if err := service.ForwardToPeer(3, frame); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&Transport{rw: healthy}).ReadFrame(); err != nil {
+			t.Fatal(err)
+		}
+		for range maxQueuedPeerFrames - 1 {
+			if err := service.ForwardToPeer(2, frame); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := service.ForwardToPeer(2, frame); !errors.Is(err, errPeerQueueFull) {
+			t.Fatalf("overflow returned %v", err)
+		}
+		await(t, slowDone)
+		if err := service.ForwardToPeer(3, frame); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&Transport{rw: healthy}).ReadFrame(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func serviceHelloReply(t *testing.T, hello wire.HelloCommand, tip *qkctypes.RootBlockHeader) *wire.P2PFrame {
 	t.Helper()
 	header, err := tip.MarshalSSZ()
