@@ -68,6 +68,11 @@ var (
 		Usage:    "Log format to use (json|logfmt|terminal)",
 		Category: flags.LoggingCategory,
 	}
+	logLabelFlag = &cli.StringFlag{
+		Name:     "log.label",
+		Usage:    "Print a label after the timestamp in terminal logs",
+		Category: flags.LoggingCategory,
+	}
 	logFileFlag = &cli.StringFlag{
 		Name:     "log.file",
 		Usage:    "Write logs to a file",
@@ -149,6 +154,7 @@ var Flags = []cli.Flag{
 	vmoduleFlag,
 	logjsonFlag,
 	logFormatFlag,
+	logLabelFlag,
 	logFileFlag,
 	logRotateFlag,
 	logMaxSizeMBsFlag,
@@ -248,7 +254,11 @@ func Setup(ctx *cli.Context) error {
 				output = terminalOutput
 			}
 		}
-		handler = log.NewTerminalHandler(output, useColor)
+		terminal := log.NewTerminalHandler(output, useColor)
+		if label := ctx.String(logLabelFlag.Name); label != "" {
+			terminal = terminal.WithLabel(label)
+		}
+		handler = terminal
 	default:
 		// Unknown log format specified
 		return fmt.Errorf("unknown log format: %v", ctx.String(logFormatFlag.Name))
