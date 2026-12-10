@@ -96,6 +96,9 @@ func TestSetMining(t *testing.T) {
 	// Embedding the existing interface hides any optional miner implementation.
 	backend := struct{ ShardBackend }{&serviceBackend{}}
 	s := &Service{backend: backend}
+	if err := s.SetMining(false); err != nil {
+		t.Fatalf("initial disabled setting on a shard without a miner: %v", err)
+	}
 	if err := s.SetMining(true); err == nil {
 		t.Fatal("expected a rejection when the shard has no local miner")
 	}

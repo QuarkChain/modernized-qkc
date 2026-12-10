@@ -89,8 +89,16 @@ func TestQKCMinerRPC(t *testing.T) {
 		if err := client.Call(nil, "qkc_getWork", coinbase); err == nil || !strings.Contains(err.Error(), shard.ErrRootChainUninitialized.Error()) {
 			t.Fatalf("work before R0 initialization: %v", err)
 		}
-		initQKCBackend(t, backend)
-		t.Logf("GetWork rejected before initialization; initialized R0=%s", backend.Shard().RootTip().TerminalString())
+		initQKCCheckpoint(t, backend)
+		if err := client.Call(nil, "qkc_getWork", coinbase); err == nil || !strings.Contains(err.Error(), shard.ErrMasterNotReady.Error()) {
+			t.Fatalf("work before master notification: %v", err)
+		}
+		if err := client.Call(nil, "qkc_submitWork", common.Hash{}, types.BlockNonce{}, common.Hash{}); err == nil || !strings.Contains(err.Error(), shard.ErrMasterNotReady.Error()) {
+			t.Fatalf("submission before master notification: %v", err)
+		}
+		if err := backend.Shard().SetMining(false); err != nil {
+			t.Fatal(err)
+		}
 		var result map[string]string
 		if err := client.Call(&result, "qkc_getWork", coinbase); err != nil {
 			t.Fatal(err)
@@ -127,6 +135,10 @@ func TestQKCMinerRPC(t *testing.T) {
 		var work MiningWork
 		if err := client.Call(&work, "qkc_getWork", coinbase); err != nil || work.SealHash != sealHash {
 			t.Fatalf("invalid submission discarded work: %+v, %v", work, err)
+		}
+		// Stopping local mining also preserves an outstanding remote job.
+		if err := backend.Shard().SetMining(false); err != nil {
+			t.Fatal(err)
 		}
 		t.Logf("Resubmitting preserved work with valid seal: sealHash=%s nonce=%d mixHash=%s", work.SealHash.TerminalString(), nonce.Uint64(), mixHash.TerminalString())
 		var accepted bool

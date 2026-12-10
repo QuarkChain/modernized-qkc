@@ -137,8 +137,8 @@ func TestBackendLifecycle(t *testing.T) {
 			if block, diff, err := s.CreateBlockToMine(ctx, common.Address{}); block != nil || diff != nil || !errors.Is(err, context.Canceled) {
 				t.Fatalf("canceled mining before Init: block %v, difficulty %v, error %v", block, diff, err)
 			}
-			if block, diff, err := s.CreateBlockToMine(t.Context(), common.Address{}); block != nil || diff != nil || err == nil || err.Error() != "block builder not configured" {
-				t.Fatalf("mining without builder: block %v, difficulty %v, error %v", block, diff, err)
+			if block, diff, err := s.CreateBlockToMine(t.Context(), common.Address{}); block != nil || diff != nil || !errors.Is(err, ErrRootChainUninitialized) {
+				t.Fatalf("mining before checkpoint: block %v, difficulty %v, error %v", block, diff, err)
 			}
 			root := qkctypes.NewRootBlock(&qkctypes.RootBlockHeader{
 				Difficulty: *uint256.NewInt(1), TotalDifficulty: *uint256.NewInt(1),
@@ -148,6 +148,12 @@ func TestBackendLifecycle(t *testing.T) {
 			}
 			if err := s.Init(root); err != nil {
 				t.Fatalf("repeated master PING must succeed: %v", err)
+			}
+			if err := s.SetMining(false); err != nil {
+				t.Fatal(err)
+			}
+			if block, diff, err := s.CreateBlockToMine(t.Context(), common.Address{}); block != nil || diff != nil || err == nil || err.Error() != "block builder not configured" {
+				t.Fatalf("mining without builder: block %v, difficulty %v, error %v", block, diff, err)
 			}
 			differentRoot := qkctypes.NewRootBlock(&qkctypes.RootBlockHeader{
 				Time: 1, Difficulty: *uint256.NewInt(1), TotalDifficulty: *uint256.NewInt(1),
@@ -255,7 +261,7 @@ func TestBackendChainRejectsInvalidGenesis(t *testing.T) {
 func TestShardCreateBlockToMine(t *testing.T) {
 	testPoWMiner(t, func(t *testing.T) {
 		env, _, _ := newMiningEnv(t, 10002)
-		s := newMiningShard(env.sc)
+		s := newMiningShard(t, env.sc)
 		coinbase := common.Address{0xaa}
 		block, diff, err := s.CreateBlockToMine(context.Background(), coinbase)
 		if err != nil {

@@ -176,6 +176,12 @@ func initM1Shards(backends []*eth.Ethereum) (*qkctypes.RootBlock, error) {
 			return nil, err
 		}
 	}
+	// The offline master releases work only after every shard has its checkpoint.
+	for _, backend := range backends {
+		if err := backend.Shard().SetMining(false); err != nil {
+			return nil, err
+		}
+	}
 	return root, nil
 }
 

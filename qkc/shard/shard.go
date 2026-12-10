@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync/atomic"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -39,6 +40,9 @@ import (
 
 var _ mining.MinerBackend = (*Shard)(nil)
 
+// ErrMasterNotReady means the shard has its checkpoint and is waiting for master to finish initialization.
+var ErrMasterNotReady = errors.New("master has not confirmed cluster readiness")
+
 // Shard imports blocks, sends cross-shard lists and reports headers to master.
 // ShardChain handles chain rules, root confirmations, and head selection.
 //
@@ -48,6 +52,7 @@ type Shard struct {
 	chain         *ShardChain
 	clusterClient ClusterClient
 	localMiner    *mining.PoWMiner
+	masterReady   atomic.Bool
 }
 
 // minedBlockDeliveryTimeout bounds RPC delivery for mining submissions.
@@ -102,29 +107,48 @@ func (s *Shard) Init(root *qkctypes.RootBlock) error {
 	return nil
 }
 
-// SetMining starts or stops the configured local miner.
+// SetMining applies the local mining setting. Master's first call signals that root initialization has finished.
+// Later calls start or stop local mining while the shard stays ready for external miners.
 func (s *Shard) SetMining(enabled bool) error {
-	if !enabled {
-		if s.localMiner != nil {
-			s.localMiner.StopLocalMining()
-		}
+	if s.chain.RootTip() == nil {
+		return ErrRootChainUninitialized
+	}
+	if enabled && s.localMiner == nil {
+		return errors.New("local mining is unavailable for this shard")
+	}
+	// A newly started local miner can request work before StartLocalMining returns.
+	s.masterReady.Store(true)
+	if enabled {
+		return s.localMiner.StartLocalMining()
+	}
+	if s.localMiner != nil {
+		s.localMiner.StopLocalMining()
+	}
+	return nil
+}
+
+// CheckMiningReady reports which startup step is still pending before the shard can mine.
+func (s *Shard) CheckMiningReady() error {
+	if s.masterReady.Load() {
 		return nil
 	}
 	if s.chain.RootTip() == nil {
 		return ErrRootChainUninitialized
 	}
-	if s.localMiner == nil {
-		return errors.New("local mining is unavailable for this shard")
-	}
-	return s.localMiner.StartLocalMining()
+	return ErrMasterNotReady
 }
 
 // CreateBlockToMine builds an unsealed candidate on the shard head, paying
 // coinbase, and returns the adjusted difficulty its seal must meet.
 // It reuses the chain's bound builder. Like pyquarkchain, the timestamp follows
 // the parent even when its next second is ahead of the clock.
-// TODO(cluster): Also require master-reported readiness once the notification exists.
 func (s *Shard) CreateBlockToMine(ctx context.Context, coinbase common.Address) (*types.Block, *big.Int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err := s.CheckMiningReady(); err != nil {
+		return nil, nil, err
+	}
 	bc := s.chain.chain
 	parent := bc.CurrentBlock()
 	block, err := s.chain.BuildBlock(ctx, miner.QKCBlockArgs{

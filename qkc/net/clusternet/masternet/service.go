@@ -333,7 +333,8 @@ func (s *Service) Ping(ctx context.Context, checkpoint *qkctypes.RootBlock) erro
 	return s.broadcastToSlaves(func(sc *SlaveConn) error { return sc.SendPing(ctx, checkpoint) })
 }
 
-// SetMining starts or stops local mining on all slaves and waits for their responses.
+// SetMining tells all shards that master is ready and sets their local mining state.
+// Master sends the initial setting after root initialization, including when local mining is off.
 func (s *Service) SetMining(ctx context.Context, enabled bool) error {
 	if !s.IsActive() {
 		return errors.New("master service is not ready")

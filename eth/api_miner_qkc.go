@@ -79,6 +79,9 @@ func (api *qkcMiningAPI) SubmitWork(sealHash common.Hash, nonce types.BlockNonce
 		return false, err
 	}
 	defer api.e.miningRPCs.Done()
+	if err := api.e.Shard().CheckMiningReady(); err != nil {
+		return false, err
+	}
 
 	chainID := api.e.BlockChain().Config().ChainID
 	if err := api.e.PoWMiner().SubmitWork(sealHash, nonce, mixHash); err != nil {

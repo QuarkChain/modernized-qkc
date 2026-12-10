@@ -218,13 +218,13 @@ func (b *Backend) initialize() {
 			err = errors.New("master cluster initialization failed")
 		} else {
 			err = b.chain.Init()
-			if err == nil && b.localMiner != nil {
+			if err == nil {
 				ctx, cancel := context.WithTimeout(b.ctx, 20*time.Second)
-				err = b.cluster.SetMining(ctx, true)
+				err = b.cluster.SetMining(ctx, b.localMiner != nil)
 				cancel()
 				if err != nil {
-					err = fmt.Errorf("start simulated mining on shards: %w", err)
-				} else {
+					err = fmt.Errorf("notify shards of mining readiness: %w", err)
+				} else if b.localMiner != nil {
 					err = b.localMiner.StartLocalMining()
 				}
 			}

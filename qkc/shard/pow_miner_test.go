@@ -42,17 +42,22 @@ func testPoWMiner(t *testing.T, test func(*testing.T)) {
 func newPoWMinerEnv(t *testing.T, config mining.PoWMinerConfig) (*testEnv, *mining.PoWMiner) {
 	t.Helper()
 	env, _, _ := newMiningEnv(t, 10002)
-	m := mining.NewPoWMiner(newMiningShard(env.sc), config)
+	m := mining.NewPoWMiner(newMiningShard(t, env.sc), config)
 	t.Cleanup(m.StopLocalMining)
 	return env, m
 }
 
 // newMiningShard acknowledges cluster delivery for the mining tests.
-func newMiningShard(chain *ShardChain) *Shard {
-	return &Shard{chain: chain, clusterClient: &backendClusterClient{
+func newMiningShard(t *testing.T, chain *ShardChain) *Shard {
+	t.Helper()
+	s := &Shard{chain: chain, clusterClient: &backendClusterClient{
 		broadcast: func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error { return nil },
 		report:    func(context.Context, *types.Header, *uint256.Int) error { return nil },
 	}}
+	if err := s.SetMining(false); err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 func getWork(t *testing.T, m *mining.PoWMiner, coinbase common.Address) *mining.MiningWork {
@@ -164,7 +169,7 @@ func TestPoWMinerRootReorgDuringBuild(t *testing.T) {
 		parent := env.sc.RootBlock(env.sc.RootTip().ParentHash).Header()
 		var discarded []common.Hash
 		backend := &shardWithBuildHook{
-			Shard: newMiningShard(env.sc),
+			Shard: newMiningShard(t, env.sc),
 			afterBuild: func(work *mining.Candidate) {
 				// Replace the root with a heavier sibling on both attempts of
 				// the first request and on the first attempt of the next one.

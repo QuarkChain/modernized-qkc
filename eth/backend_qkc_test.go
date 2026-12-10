@@ -125,12 +125,21 @@ func prepareQKCGenesis(t *testing.T, stack *node.Node, config *ethconfig.Config)
 	}
 }
 
-func initQKCBackend(t *testing.T, backend *Ethereum) *qkctypes.RootBlock {
+func initQKCCheckpoint(t *testing.T, backend *Ethereum) *qkctypes.RootBlock {
 	t.Helper()
 	root := qkctypes.NewRootBlock(&qkctypes.RootBlockHeader{
 		Difficulty: *uint256.NewInt(1), TotalDifficulty: *uint256.NewInt(1),
 	}, qkctypes.ShardBlockHeaders{backend.BlockChain().Genesis().Header()}, nil)
 	if err := backend.Shard().Init(root); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func initQKCBackend(t *testing.T, backend *Ethereum) *qkctypes.RootBlock {
+	t.Helper()
+	root := initQKCCheckpoint(t, backend)
+	if err := backend.Shard().SetMining(false); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -230,7 +239,7 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	if err := backend.Shard().SetMining(true); !errors.Is(err, shard.ErrRootChainUninitialized) {
 		t.Fatalf("start mining before checkpoint: %v", err)
 	}
-	root := initQKCBackend(t, backend)
+	root := initQKCCheckpoint(t, backend)
 	const miningTimeout = 2 * time.Minute
 	time.Sleep(miningTimeout)
 	if head := chain.CurrentBlock().Number.Uint64(); head != 0 {
@@ -251,6 +260,9 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	waitForHeight(3)
 	if err := backend.Shard().SetMining(false); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := backend.PoWMiner().GetWork(t.Context(), coinbase); err != nil {
+		t.Fatalf("external mining after stopping local mining: %v", err)
 	}
 	head := chain.CurrentBlock()
 	parent := chain.Genesis()
@@ -368,6 +380,9 @@ func TestQKCBackendRestart(t *testing.T) {
 	}
 	if err := backend.Shard().Init(root); err != nil {
 		t.Fatal(err)
+	}
+	if err := backend.Shard().CheckMiningReady(); !errors.Is(err, shard.ErrMasterNotReady) {
+		t.Fatalf("restart before master notification: %v", err)
 	}
 }
 

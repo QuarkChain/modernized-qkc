@@ -189,31 +189,38 @@ func waitNodeClosed(t *testing.T, stack *node.Node) {
 	}
 }
 
-func TestBackendStartsShardMiningAfterInitialization(t *testing.T) {
-	stack := newTestNode(t, "pebble")
-	shard := new(testShard)
-	started := make(chan bool, 1)
-	shard.mine = func(enabled bool) error {
-		if shard.inits.Load() != 1 {
-			return errors.New("mining requested before shard initialization")
-		}
-		started <- enabled
-		return nil
-	}
-	cfg, _ := newTestConfig(t, shard)
-	cfg.StartSimulatedMining = true
-	b := newTestBackend(t, stack, cfg)
-	if err := stack.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waitBackendReady(t, b)
-	select {
-	case enabled := <-started:
-		if !enabled {
-			t.Fatal("expected mining to start")
-		}
-	default:
-		t.Fatal("master did not start shard mining")
+func TestBackendNotifiesShardsAfterInitialization(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		startLocal bool
+	}{{"remote only", false}, {"local mining", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := newTestNode(t, "pebble")
+			shard := new(testShard)
+			cfg, _ := newTestConfig(t, shard)
+			cfg.StartSimulatedMining = tc.startLocal
+			b := newTestBackend(t, stack, cfg)
+			received := make(chan bool, 1)
+			shard.mine = func(enabled bool) error {
+				if !b.Ready() || shard.inits.Load() != 1 {
+					return errors.New("mining notification before cluster initialization")
+				}
+				received <- enabled
+				return nil
+			}
+			if err := stack.Start(); err != nil {
+				t.Fatal(err)
+			}
+			waitBackendReady(t, b)
+			select {
+			case enabled := <-received:
+				if enabled != tc.startLocal {
+					t.Fatalf("local mining setting %t, want %t", enabled, tc.startLocal)
+				}
+			default:
+				t.Fatal("master did not notify the shard")
+			}
+		})
 	}
 }
 

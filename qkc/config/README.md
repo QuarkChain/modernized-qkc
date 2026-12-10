@@ -121,8 +121,11 @@ with one offline root, and returns the current root tip. With no pending blocks,
 the tip stays unchanged. It accepts the HTTP endpoint of any shard started by the
 same `m1` process. The mock cluster client continues to log calls.
 
-The devnet HTTP configurations enable the `qkc` namespace. An external
-miner requests work for its coinbase address:
+The devnet HTTP configurations enable the `qkc` namespace. The shard mining
+RPCs become available when the master finishes cluster initialization and sends
+the shard its initial mining setting. External miners can then request and
+submit work even with `StartSimulatedMining = false`. To request work for a
+coinbase address, run
 
 ```sh
 curl -s http://127.0.0.1:18545 -H 'Content-Type: application/json' \

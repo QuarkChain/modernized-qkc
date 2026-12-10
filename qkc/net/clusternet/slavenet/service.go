@@ -259,11 +259,13 @@ func (s *Service) CreateShards(root *qkctypes.RootBlock) error {
 }
 
 func (s *Service) SetMining(enabled bool) error {
-	miner, ok := s.backend.(interface{ SetMining(bool) error })
-	if !ok {
+	if miner, ok := s.backend.(interface{ SetMining(bool) error }); ok {
+		return miner.SetMining(enabled)
+	}
+	if enabled {
 		return errors.New("shard mining is unavailable")
 	}
-	return miner.SetMining(enabled)
+	return nil
 }
 
 func (s *Service) AddRootBlock(root *qkctypes.RootBlock) error {
