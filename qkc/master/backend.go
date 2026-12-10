@@ -134,9 +134,6 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("setup root genesis: %w", err)
 	}
-	if cfg.StartLocalMining && rules.ConsensusType != params.ConsensusSimulate {
-		return nil, fmt.Errorf("StartLocalMining requires POW_SIMULATE, root uses %s", rules.ConsensusType)
-	}
 	if rules.ConsensusType == params.ConsensusSimulate {
 		b.engine, err = poswroot.NewSimulate(rules)
 	} else {
@@ -168,9 +165,15 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
 	if cfg.StartLocalMining {
+		var search mining.NonceSearch
+		if rules.ConsensusType == params.ConsensusSimulate {
+			search = mining.NewSimulatedSearch(10 * time.Second)
+		} else {
+			search = mining.NewEthashSearch(b.engine.(*poswroot.PoSW).EthashVerifier)
+		}
 		b.localMiner = mining.NewPoWMiner(b.chain, mining.PoWMinerConfig{
 			Coinbase: cfg.Node.CoinbaseAddress,
-			Search:   mining.NewSimulatedSearch(10 * time.Second),
+			Search:   search,
 		})
 	}
 	b.synchronizer, err = NewSynchronizer(ctx, rules.ChainIDs, b.p2pService, b.cluster, b.chain)

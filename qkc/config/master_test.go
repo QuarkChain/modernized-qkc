@@ -61,7 +61,7 @@ func TestLoadMaster(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
 		s = strings.Replace(s, `"slave-100001.toml", "slave-100002.toml"`, `"slave-100002.toml", "slave-100001.toml"`, 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
-		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
+		return "StartLocalMining = true\n\n" + strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
 	})
 	cfg, err := LoadMaster(path)
 	if err != nil {
@@ -73,7 +73,7 @@ func TestLoadMaster(t *testing.T) {
 	if endpoint := cfg.Node.HTTPEndpoint(); endpoint != "127.0.0.1:18391" {
 		t.Fatalf("unexpected master HTTP endpoint %q", endpoint)
 	}
-	if cfg.NetworkID != 2 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
+	if cfg.NetworkID != 2 || !cfg.StartLocalMining || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
 		t.Fatal("incorrect network or genesis/runtime coinbase")
 	}
 	if cfg.Genesis.Timestamp != 0 || cfg.Genesis.Difficulty.Cmp(big.NewInt(1024)) != 0 ||
@@ -219,7 +219,6 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		name, file, old, new, want string
 	}{
 		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
-		{"simulated mining with Ethash slave", masterFile, "[Node]", "StartLocalMining = true\n\n[Node]", "StartLocalMining requires POW_SIMULATE"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
 		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},
 		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},

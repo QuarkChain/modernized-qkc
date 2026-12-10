@@ -152,9 +152,6 @@ func LoadMaster(file string) (*MasterConfig, error) {
 		}
 		info := slave.Info
 		q := slave.Genesis.Config.QuarkChain
-		if cfg.StartLocalMining && q.ConsensusType != params.ConsensusSimulate {
-			return nil, fmt.Errorf("%s: StartLocalMining requires POW_SIMULATE, shard %s uses %s", file, info.ChainID, q.ConsensusType)
-		}
 		if shared == nil {
 			shared = q
 			cfg.Slaves = make([]SlaveConfig, len(q.ChainIDs))

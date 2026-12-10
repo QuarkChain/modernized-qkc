@@ -62,7 +62,7 @@ var (
 
 	startLocalMiningFlag = &cli.BoolFlag{
 		Name:     "qkc.localmining",
-		Usage:    "Start local simulated mining after the shard accepts its root checkpoint",
+		Usage:    "Start local mining after the shard accepts its root checkpoint",
 		Category: flags.EthCategory,
 	}
 

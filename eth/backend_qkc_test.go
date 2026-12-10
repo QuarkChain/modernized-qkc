@@ -194,19 +194,23 @@ func TestQKCBackendIntegration(t *testing.T) {
 	}
 }
 
-// A single genesis checkpoint starts dev mining. Replaying it after a stop
+// A single genesis checkpoint starts local mining. Replaying it after a stop
 // acknowledges the checkpoint without restarting the miner.
-func TestQKCBackendSimulatedMining(t *testing.T) {
+func TestQKCBackendLocalMining(t *testing.T) {
 	// Initialize the process-wide sender workers outside the test clock.
 	core.SenderCacher()
-	synctest.Test(t, testQKCBackendSimulatedMining)
+	for _, consensusType := range []params.ConsensusType{params.ConsensusSimulate, params.ConsensusEthash} {
+		t.Run(string(consensusType), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { testQKCBackendLocalMining(t, consensusType) })
+		})
+	}
 }
 
-func testQKCBackendSimulatedMining(t *testing.T) {
+func testQKCBackendLocalMining(t *testing.T, consensusType params.ConsensusType) {
 	// Let the discovery database drain its LevelDB pool after the node closes.
 	t.Cleanup(func() { time.Sleep(time.Second) })
 	config := qkcBackendConfig()
-	config.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
+	config.Genesis.Config.QuarkChain.ConsensusType = consensusType
 	coinbase := common.Address{0x42}
 	stack, err := node.New(&node.Config{
 		Name: "qkc-backend-test", StartLocalMining: true, CoinbaseAddress: coinbase,
@@ -218,8 +222,8 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	t.Cleanup(func() { stack.Close() })
 	backend := startQKCBackend(t, stack, &config)
 	pow, ok := backend.Engine().(*posw.PoSW)
-	if !ok || !pow.IsSimulate() {
-		t.Fatalf("consensus engine %T, want simulated PoSW", backend.Engine())
+	if !ok || pow.IsSimulate() != (consensusType == params.ConsensusSimulate) {
+		t.Fatalf("consensus engine %T, want %s PoSW", backend.Engine(), consensusType)
 	}
 	chain := backend.BlockChain()
 	if chain.Engine() != pow {
@@ -271,7 +275,7 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	if chain.CurrentBlock().Hash() != head.Hash() {
 		t.Fatal("repeated checkpoint restarted the stopped miner")
 	}
-	t.Logf("Validated %d consecutive canonical blocks with simulated consensus and committed delivery", head.Number.Uint64())
+	t.Logf("Validated %d consecutive canonical blocks with %s consensus and committed delivery", head.Number.Uint64(), consensusType)
 }
 
 type qkcWaitingSearch struct {

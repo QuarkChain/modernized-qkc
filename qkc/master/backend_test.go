@@ -22,7 +22,6 @@ import (
 	"errors"
 	"math/big"
 	"net"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -859,15 +858,37 @@ func TestBackendRestartWithoutRootGenesis(t *testing.T) {
 	}
 }
 
-func TestStartLocalMiningRejectsStoredEthashRoot(t *testing.T) {
+func TestStartLocalMiningStoredEthashRoot(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	cfg, _ := newTestConfig(t, new(testShard))
 	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
+	cfg.Genesis.Difficulty = big.NewInt(1)
+	cfg.Node.CoinbaseAddress = common.Address{42}
 	seedRoot(t, stack, cfg)
 	cfg.Genesis = nil
 	cfg.StartLocalMining = true
-	if _, err := New(stack, cfg, testDatabaseOptions()); err == nil || !strings.Contains(err.Error(), "StartLocalMining requires POW_SIMULATE") {
-		t.Fatalf("opening an Ethash root with StartLocalMining: %v", err)
+	b := newTestBackend(t, stack, cfg)
+	heads := make(chan common.Hash, 1)
+	sub := b.chain.SubscribeRootHeadEvent(heads)
+	defer sub.Unsubscribe()
+	if err := startTestBackend(t, b); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case hash := <-heads:
+		b.localMiner.StopLocalMining()
+		block, err := b.chain.GetRootBlock(hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if block.Header().Number == 0 || block.Header().Coinbase != cfg.Node.CoinbaseAddress {
+			t.Fatal("local miner did not produce a root block for the configured coinbase")
+		}
+		if err := b.engine.VerifyBlock(t.Context(), b.chain, block); err != nil {
+			t.Fatalf("locally mined root failed Ethash verification: %v", err)
+		}
+	case <-testContext(t).Done():
+		t.Fatal("local Ethash miner did not produce a root block")
 	}
 }
 

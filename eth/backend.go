@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/consensus"
+	"github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/filtermaps"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -217,8 +218,8 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 	if err != nil {
 		return nil, err
 	}
-	if stack.Config().StartLocalMining && (chainConfig.QuarkChain == nil || chainConfig.QuarkChain.ConsensusType != params.ConsensusSimulate) {
-		return nil, errors.New("local simulated mining requires POW_SIMULATE")
+	if stack.Config().StartLocalMining && chainConfig.QuarkChain == nil {
+		return nil, errors.New("local mining requires QuarkChain")
 	}
 	// QKC does not use geth sync: the handler and downloader are never started.
 	// Pin FullSync only to skip snap-specific setup checks (the default is SnapSync).
@@ -444,7 +445,11 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 		shardChain := shard.NewShardChain(chainDb, eth.blockchain, eth.miner)
 		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
 		if stack.Config().StartLocalMining {
-			minerConfig.Search = mining.NewSimulatedSearch(3 * time.Second)
+			if chainConfig.QuarkChain.ConsensusType == params.ConsensusSimulate {
+				minerConfig.Search = mining.NewSimulatedSearch(3 * time.Second)
+			} else {
+				minerConfig.Search = mining.NewEthashSearch(engine.(*poswshard.PoSW).EthashVerifier)
+			}
 		}
 		eth.shard, eth.powMiner, err = shard.NewWithMiner(shardChain, eth.clusterClient, minerConfig)
 		if err != nil {
