@@ -1,5 +1,5 @@
 # Master configuration for cluster --dev.
-StartSimulatedMining = true
+StartLocalMining = true
 
 [Node]
 DataDir = ""

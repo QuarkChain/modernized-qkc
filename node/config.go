@@ -71,11 +71,11 @@ type Config struct {
 
 	// QuarkChain's private RPC endpoint (root JSON-RPC or shard cluster RPC)
 	// and mining settings.
-	PrivateHost          string
-	PrivatePort          int
-	CoinbaseAddress      common.Address
-	StartSimulatedMining bool   `toml:"-"`          // Passed by the cluster launcher to each shard.
-	TargetBlockTime      uint32 `toml:",omitempty"` // Mean simulated block interval in seconds. Zero selects the chain default.
+	PrivateHost      string
+	PrivatePort      int
+	CoinbaseAddress  common.Address
+	StartLocalMining bool   `toml:"-"`          // Passed by the cluster launcher to each shard.
+	TargetBlockTime  uint32 `toml:",omitempty"` // Mean simulated block interval in seconds. Zero selects the chain default.
 
 	// KeyStoreDir is the file system folder that contains private keys. The directory can
 	// be specified as a relative path, in which case it is resolved relative to the
