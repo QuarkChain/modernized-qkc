@@ -5,7 +5,6 @@ PrivateHost = "127.0.0.1"
 PrivatePort = 18491
 IPCPath = "qkc-master.ipc"
 CoinbaseAddress = "0x1111111111111111111111111111111111111111"
-TargetBlockTime = 10
 HTTPHost = "127.0.0.1"
 HTTPPort = 18391
 HTTPModules = ["web3", "root"]

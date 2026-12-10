@@ -18,7 +18,6 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,13 +25,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/urfave/cli/v2"
 )
 
 var customGenesisTests = []struct {
@@ -121,20 +118,13 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 		t.Fatal("example is missing ExtraData")
 	}
 	for _, test := range []struct {
-		name      string
-		from      string
-		to        string
-		want      string
-		dev       bool
-		blockTime time.Duration
+		name string
+		from string
+		to   string
+		want string
 	}{
 		{name: "ethash"},
-		{name: "dev overrides consensus", dev: true, from: "POW_ETHASH", to: "NONE"},
-		{name: "custom shard target", dev: true, from: "TargetBlockTime = 3", to: "TargetBlockTime = 7", blockTime: 7 * time.Second},
-		{name: "default shard target", dev: true, from: "TargetBlockTime = 3", blockTime: 3 * time.Second},
-		{name: "zero selects default shard target", dev: true, from: "TargetBlockTime = 3", to: "TargetBlockTime = 0", blockTime: 3 * time.Second},
 		{name: "simulate", from: "POW_ETHASH", to: "POW_SIMULATE"},
-		{name: "dev mode is CLI-only", from: "[Node]", to: "[Node]\nQKCDev = true", want: "QKCDev"},
 		{name: "omitted balance", from: `Balance = "1000000000000000000000000"`},
 		{name: "consensus", from: "POW_ETHASH", to: "NONE", want: "invalid ConsensusType"},
 		{name: "number", from: "Nonce = 0", to: "Nonce = 0\nNumber = 1", want: "number, parent hash and gas used must be zero"},
@@ -172,19 +162,10 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			var cfg gethConfig
-			err := loadConfig(file, &cfg, test.dev)
+			err := loadConfig(file, &cfg)
 			if test.want == "" {
 				if err != nil {
 					t.Fatal(err)
-				}
-				if cfg.Node.QKCDev != test.dev {
-					t.Fatalf("QKC dev mode = %t, want %t", cfg.Node.QKCDev, test.dev)
-				}
-				if got := cfg.Node.QKCTargetBlockTime(3 * time.Second); test.blockTime != 0 && got != test.blockTime {
-					t.Fatalf("shard target block time = %v, want %v", got, test.blockTime)
-				}
-				if test.dev && cfg.Eth.Genesis.Config.QuarkChain.ConsensusType != params.ConsensusSimulate {
-					t.Fatal("expected simulated shard consensus")
 				}
 			} else if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), file) {
 				t.Fatalf("loadConfig: got %v, want %q with the config filename", err, test.want)
@@ -193,37 +174,12 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 	}
 }
 
-func TestDevShardDisablesDialing(t *testing.T) {
-	input, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "devnet", "slave-100001.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	allowed := strings.NewReplacer("NoDial = true", "NoDial = false", "MaxPeers = 0", "MaxPeers = 8")
-	file := filepath.Join(t.TempDir(), "shard.toml")
-	if err := os.WriteFile(file, []byte(allowed.Replace(string(input))), 0600); err != nil {
-		t.Fatal(err)
-	}
-	set := flag.NewFlagSet(t.Name(), flag.ContinueOnError)
-	set.String("config", file, "")
-	set.Bool("dev", false, "")
-	ctx := cli.NewContext(nil, set, nil)
-	if p2p := loadBaseConfig(ctx).Node.P2P; p2p.NoDial || p2p.MaxPeers != 8 {
-		t.Fatalf("shard config must allow dialing: NoDial=%t MaxPeers=%d", p2p.NoDial, p2p.MaxPeers)
-	}
-	if err := ctx.Set("dev", "true"); err != nil {
-		t.Fatal(err)
-	}
-	if p2p := loadBaseConfig(ctx).Node.P2P; !p2p.NoDial || p2p.MaxPeers != 0 {
-		t.Fatalf("dev shard: NoDial=%t MaxPeers=%d", p2p.NoDial, p2p.MaxPeers)
-	}
-}
-
 // TestShardGenesisJSONValidation checks the JSON entry points that bypass TOML validation.
 func TestShardGenesisJSONValidation(t *testing.T) {
 	t.Parallel()
 	example := filepath.Join("..", "..", "qkc", "config", "devnet", "slave-100001.toml")
 	var cfg gethConfig
-	if err := loadConfig(example, &cfg, false); err != nil {
+	if err := loadConfig(example, &cfg); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Eth.Genesis.ExtraData = []byte{0}
@@ -332,7 +288,7 @@ func TestShardGenesis(t *testing.T) {
 	t.Parallel()
 	example := filepath.Join("..", "..", "qkc", "config", "devnet", "slave-100001.toml")
 	var cfg gethConfig
-	if err := loadConfig(example, &cfg, false); err != nil {
+	if err := loadConfig(example, &cfg); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Eth.Genesis == nil || cfg.Eth.Genesis.Config == nil || cfg.Eth.Genesis.Config.QuarkChain == nil {

@@ -575,6 +575,30 @@ func TestRootPoWMinerTipChange(t *testing.T) {
 	}
 }
 
+func TestRootPoWMinerTipChangeDuringHeaderRequest(t *testing.T) {
+	f, _ := newInsertEnv(t)
+	tip := f.block(f.genesis, 1)
+	requests := 0
+	f.client.onHeaders = func(context.Context) error {
+		requests++
+		return f.chain.InsertBlock(tip)
+	}
+	m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{})
+	work, err := m.GetWork(t.Context(), common.Address{42})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests != 1 {
+		t.Fatalf("GetWork made %d shard header requests, want 1", requests)
+	}
+	if err := m.SubmitWork(work.SealHash, coretypes.BlockNonce{}, common.Hash{}); err != nil {
+		t.Fatalf("submit work on new root tip: %v", err)
+	}
+	if got := f.chain.RootTip().ParentHash; got != tip.Hash() {
+		t.Fatalf("served work extends %s, want %s", got, tip.Hash())
+	}
+}
+
 func TestRootPoWMinerTipChangeDuringStakeQuery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f, _ := newInsertEnv(t, func(cfg *params.PoSWConfig) {
@@ -629,6 +653,56 @@ func TestRootPoWMinerTipChangeDuringStakeQuery(t *testing.T) {
 			t.Fatalf("local work before retry timer: got %+v, want height %d", search.work, tip.NumberU64()+1)
 		}
 	})
+}
+
+// delayedRootSearch seals a candidate after a fixed amount of local search time.
+type delayedRootSearch time.Duration
+
+func (delay delayedRootSearch) Search(ctx context.Context, _ *mining.MiningWork) (coretypes.BlockNonce, common.Hash, bool) {
+	select {
+	case <-time.After(time.Duration(delay)):
+		return coretypes.EncodeNonce(1), common.Hash{}, true
+	case <-ctx.Done():
+		return coretypes.BlockNonce{}, common.Hash{}, false
+	}
+}
+
+func TestRootPoWMinerLocalSlowStakeQuery(t *testing.T) {
+	const sealTime = 2 * time.Second
+	for _, delay := range []time.Duration{mining.DefaultWorkRefresh - time.Second, mining.DefaultWorkRefresh + time.Second} {
+		t.Run(delay.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newRootEnvWithConsensus(t, params.ConsensusSimulate, func(cfg *params.PoSWConfig) {
+					cfg.StakingEnabled = true
+					cfg.WindowSize, cfg.DiffDivider = 1, 2
+					cfg.StakePerBlock = big.NewInt(1)
+				})
+				if err := f.chain.Init(); err != nil {
+					t.Fatal(err)
+				}
+				f.client.onStakes = func(ctx context.Context, _ *big.Int, _ common.Address, _ common.Hash) (*qkcnet.RootChainStakesResult, error) {
+					select {
+					case <-time.After(delay):
+						return &qkcnet.RootChainStakesResult{Stakes: new(uint256.Int)}, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				m := mining.NewPoWMiner(f.chain, mining.PoWMinerConfig{Search: delayedRootSearch(sealTime)})
+				if err := m.StartLocalMining(); err != nil {
+					t.Fatal(err)
+				}
+				defer m.StopLocalMining()
+
+				// Both building the candidate and verifying its seal query stakes.
+				time.Sleep(delay + sealTime + delay)
+				synctest.Wait()
+				if got := f.chain.RootTip().Number; got != 1 {
+					t.Fatalf("root height after sealing with a %v stake query: got %d, want 1", delay, got)
+				}
+			})
+		})
+	}
 }
 
 // waitingRootSearch holds the local work until the search is canceled.
@@ -1203,6 +1277,9 @@ func TestRootShardIncomePersistenceAndErrors(t *testing.T) {
 	if amount, err := f.chain.GetShardBlockCoinbaseAmount(hash); err != nil || amount == nil || !amount.IsZero() {
 		t.Fatal("stored zero income was lost", amount, err)
 	}
+	if known, err := f.chain.HasValidatedShardBlock(hash); err != nil || !known {
+		t.Fatal("zero income was treated as an unvalidated block", known, err)
+	}
 	if err := f.chain.AddShardBlockCoinbaseAmount(hash, uint256.NewInt(42)); err != nil {
 		t.Fatal(err)
 	}
@@ -1224,6 +1301,14 @@ func TestRootShardIncomePersistenceAndErrors(t *testing.T) {
 		if amount, err := f.chain.GetShardBlockCoinbaseAmount(hash); amount != nil || !errors.Is(err, failure) {
 			t.Fatal("failed report read was treated as unreported", stage, amount, err)
 		}
+		known, err := f.chain.HasValidatedShardBlock(hash)
+		if stage == "has" {
+			if known || !errors.Is(err, failure) {
+				t.Fatal("validation lookup lost the storage error", known, err)
+			}
+		} else if !known || err != nil {
+			t.Fatal("validation lookup unnecessarily read the amount", known, err)
+		}
 		f.db.hasErr, f.db.readErr = nil, nil
 	}
 	if amount, err := f.chain.GetShardBlockCoinbaseAmount(hash); err != nil || amount == nil || amount.Uint64() != 42 {
@@ -1231,6 +1316,9 @@ func TestRootShardIncomePersistenceAndErrors(t *testing.T) {
 	}
 	if amount, err := f.chain.GetShardBlockCoinbaseAmount(common.Hash{10}); amount != nil || err != nil {
 		t.Fatal("unreported block returned data or error", amount, err)
+	}
+	if known, err := f.chain.HasValidatedShardBlock(common.Hash{10}); known || err != nil {
+		t.Fatal("unreported block was treated as validated", known, err)
 	}
 }
 

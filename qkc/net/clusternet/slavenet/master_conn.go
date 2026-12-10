@@ -36,9 +36,9 @@ import (
 	"github.com/holiman/uint256"
 )
 
-// MasterRequestHandler serves requests received from the master. Calls may run
-// concurrently. Return *wire.RemoteError for business rejections; other errors
-// indicate handler failures and close the connection.
+// MasterRequestHandler serves business requests received from the master.
+// Calls may run concurrently. Return *wire.RemoteError for business rejections;
+// other errors indicate handler failures and close the connection.
 type MasterRequestHandler interface {
 	CreateShards(rootTip *qkctypes.RootBlock) error
 	AddRootBlock(root *qkctypes.RootBlock) error
@@ -46,18 +46,30 @@ type MasterRequestHandler interface {
 	GetUnconfirmedHeaders() ([]*types.Header, error)
 }
 
-// SlaveDialer establishes outbound connections to advertised slaves.
-type SlaveDialer interface {
+// MasterCommHandler serves connection management requests received from Master.
+// Calls may run concurrently. Creating and destroying virtual connections must
+// return without waiting for peer handlers or performing network I/O.
+type MasterCommHandler interface {
 	DialToSlave(ctx context.Context, info qkcnet.SlaveInfo) error
+	CreateVirtualConn(clusterPeerID uint64) error
+	DestroyVirtualConn(clusterPeerID uint64)
+}
+
+// VirtualConnResolver looks up virtual peers on the local chain. Lookup runs on
+// the MasterConn reader and must not wait for network I/O or business operations.
+// The owner registers peers before forwarding traffic and removes closed peers.
+type VirtualConnResolver interface {
+	Lookup(clusterPeerID uint64) *VirtualConn
 }
 
 // MasterConnConfig configures the slave's connection to its master.
 type MasterConnConfig struct {
-	Conn         net.Conn
-	LocalChainID *big.Int
-	Handler      MasterRequestHandler
-	SlaveDialer  SlaveDialer
-	Logger       log.Logger
+	Conn                net.Conn
+	LocalChainID        *big.Int
+	Handler             MasterRequestHandler
+	CommHandler         MasterCommHandler
+	VirtualConnResolver VirtualConnResolver
+	Logger              log.Logger
 }
 
 // MasterConn handles master requests and sends shard block notifications.
@@ -68,7 +80,8 @@ type MasterConn struct {
 	localChainID *big.Int
 
 	handler     MasterRequestHandler
-	slaveDialer SlaveDialer
+	commHandler MasterCommHandler
+	resolver    VirtualConnResolver
 }
 
 // NewMasterConn wraps an accepted master connection; the caller starts it with Start.
@@ -79,8 +92,11 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 	if cfg.Handler == nil {
 		return nil, errors.New("master handler must not be nil")
 	}
-	if cfg.SlaveDialer == nil {
-		return nil, errors.New("slave dialer must not be nil")
+	if cfg.CommHandler == nil {
+		return nil, errors.New("master communication handler must not be nil")
+	}
+	if cfg.VirtualConnResolver == nil {
+		return nil, errors.New("virtual connection resolver must not be nil")
 	}
 	if err := conn.ValidateSlaveChainID(cfg.LocalChainID); err != nil {
 		return nil, err
@@ -92,7 +108,8 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 
 	mc := &MasterConn{
 		handler:      cfg.Handler,
-		slaveDialer:  cfg.SlaveDialer,
+		commHandler:  cfg.CommHandler,
+		resolver:     cfg.VirtualConnResolver,
 		localChainID: new(big.Int).Set(cfg.LocalChainID),
 	}
 
@@ -106,8 +123,10 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 		Handlers: map[byte]conn.TypedHandler{
 			// Handlers process received requests only.
 			// Communication layer.
-			byte(wire.ClusterOpPing):                   mc.handlePing,
-			byte(wire.ClusterOpConnectToSlavesRequest): mc.handleConnectToSlaves,
+			byte(wire.ClusterOpPing):                      mc.handlePing,
+			byte(wire.ClusterOpConnectToSlavesRequest):    mc.handleConnectToSlaves,
+			byte(wire.ClusterOpCreateVirtualConnRequest):  mc.handleCreateVirtualConn,
+			byte(wire.ClusterOpDestroyVirtualConnRequest): mc.handleDestroyVirtualConn,
 
 			// Business layer.
 			byte(wire.ClusterOpAddRootBlockRequest):          mc.handleAddRootBlock,
@@ -148,15 +167,22 @@ func (mc *MasterConn) SendAddShardBlockHeader(ctx context.Context, header *types
 
 // ── Frame routing ───────────────────────────────────────────────────────
 
-// routeFrame leaves master-local frames for normal dispatch and consumes peer
-// frames without dispatching them until virtual peer connections are supported.
+// routeFrame leaves master-local frames for normal dispatch and queues peer
+// frames on their virtual connections.
 func (mc *MasterConn) routeFrame(frame wire.Frame) bool {
-	if frame.(*wire.ClusterFrame).ClusterPeerID == 0 {
+	f := frame.(*wire.ClusterFrame)
+	if f.ClusterPeerID == 0 {
 		return false
 	}
 
-	// TODO: Route peer frames to virtual connections when peerconn is implemented.
-	// Consume them until then so they cannot reach master RPC dispatch.
+	peer := mc.resolver.Lookup(f.ClusterPeerID)
+	if peer == nil {
+		mc.Logger().Warn("dropping frame for unknown virtual connection", "cluster_peer_id", f.ClusterPeerID)
+		return true
+	}
+	if err := peer.HandleFrame(f); err != nil {
+		mc.Logger().Warn("dropping frame for closed virtual connection", "cluster_peer_id", f.ClusterPeerID, "err", err)
+	}
 	return true
 }
 
@@ -187,13 +213,26 @@ func (mc *MasterConn) handleConnectToSlaves(req wire.SSZMessage) (wire.SSZMessag
 		go func(i int, info wire.SlaveInfo) {
 			defer wg.Done()
 			dialInfo := qkcnet.SlaveInfo{Host: string(info.Host), Port: info.Port, ChainID: info.ChainID.ToBig()}
-			if err := mc.slaveDialer.DialToSlave(context.Background(), dialInfo); err != nil {
+			if err := mc.commHandler.DialToSlave(context.Background(), dialInfo); err != nil {
 				result.ResultList[i] = []byte(err.Error())
 			}
 		}(i, *info)
 	}
 	wg.Wait()
 	return result, nil
+}
+
+func (mc *MasterConn) handleCreateVirtualConn(req wire.SSZMessage) (wire.SSZMessage, error) {
+	code, err := wire.ErrorCode(mc.commHandler.CreateVirtualConn(req.(*wire.CreateVirtualConnRequest).ClusterPeerID))
+	if err != nil {
+		return nil, err
+	}
+	return &wire.CreateVirtualConnResponse{ErrorCode: code}, nil
+}
+
+func (mc *MasterConn) handleDestroyVirtualConn(req wire.SSZMessage) (wire.SSZMessage, error) {
+	mc.commHandler.DestroyVirtualConn(req.(*wire.DestroyVirtualConnRequest).ClusterPeerID)
+	return &wire.DestroyVirtualConnResponse{}, nil
 }
 
 // ── business RPC handlers ──────────────────────────────────────────────────

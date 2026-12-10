@@ -9,32 +9,16 @@ make cluster
 build/bin/cluster --dev
 ```
 
-The launcher reads `qkc/config/devnet/master.toml` and starts a geth process for
-each slave listed in `Root.ShardConfigs`. In dev mode the root and both shards
-automatically mine with `POW_SIMULATE`, including when the transaction pools are
-empty. Set `TargetBlockTime` under `[Node]` in the master TOML or in an individual
-slave TOML to change its mean simulated block interval in seconds. An omitted or
-zero value selects 10 seconds for the root and 3 seconds for a shard. Individual
-intervals vary. You can change this setting when restarting with the same data directory.
+`cluster --dev` selects [dev/master.toml](dev/master.toml), just like
+`cluster --config qkc/config/dev/master.toml`. The launcher starts
+`geth --config` for each shard listed in `Root.ShardConfigs`. The root and both
+shards use `POW_SIMULATE` and disable external P2P listening, dialing and
+discovery. The dev preset sets `DataDir = ""` and keeps chain state in memory.
 
-Dev mode disables external P2P listening, dialing and discovery. Chain state
-is held in memory by default. To resume across restarts, run
-`build/bin/cluster --dev --datadir ./qkc-data/local` each time. The directory
-contains `root/` and a `shard-<chainID>/` directory for each shard.
-
-To run the deployment with the consensus, networking and data directories
-specified in TOML, use `build/bin/cluster --config qkc/config/devnet/master.toml`.
+To run the devnet example with Ethash on shard 100001, use
+`build/bin/cluster --config qkc/config/devnet/master.toml`.
 Slave config paths resolve relative to the master TOML. Relative data paths
 resolve from the working directory.
-
-For production PoW, set `AdjustmentCutoff` (seconds) and `AdjustmentFactor` in
-the genesis configuration, under `[Root.Genesis.Config.PoSW]` for the root and
-`[Eth.Genesis.Config.QuarkChain.PoSW]` for each shard. The cutoff sets the time
-scale for difficulty adjustment, and the factor sets the size of each adjustment.
-All validators on a chain must agree on these values. For example, pyquarkchain
-pairs a 60-second root target with a cutoff of 40 and a factor of 1024, and a
-10-second shard target with a cutoff of 7 and a factor of 512 in its
-[mainnet configuration](https://github.com/QuarkChain/pyquarkchain/blob/master/mainnet/singularity/cluster_config_template.json#L66-L135).
 
 The master connects to the slaves over their private RPC endpoints. The launcher
 logs `Cluster ready` once the master has initialized all shard checkpoints.

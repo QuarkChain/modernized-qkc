@@ -38,7 +38,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/internal/reexec"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
@@ -125,20 +124,6 @@ func startTestCluster(t *testing.T, cmd *exec.Cmd) func() {
 	return stop
 }
 
-func TestClusterRejectsEmptyDataDir(t *testing.T) {
-	t.Chdir(t.TempDir())
-	t.Setenv("QKC_TEST_DATADIR", "")
-	for _, args := range [][]string{{"--datadir", ""}, {"--datadir="}, {"--datadir", "${QKC_TEST_DATADIR}"}} {
-		err := newApp().Run(append([]string{"cluster", "--dev"}, args...))
-		if err == nil || !strings.Contains(err.Error(), "--datadir must not be empty") {
-			t.Fatalf("cluster --dev %q: got %v", args, err)
-		}
-	}
-	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
-		t.Fatalf("empty --datadir left %v in the working directory: %v", entries, err)
-	}
-}
-
 func TestClusterDevnetRestart(t *testing.T) {
 	t.Setenv("GETH_NETWORKID", "99")
 	binDir := t.TempDir()
@@ -149,24 +134,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 	}
 	executable := filepath.Join(binDir, "cluster")
 	dir := t.TempDir()
-	devDir := filepath.Join(t.TempDir(), "saved-$QKC_TEST_LABEL")
 	configDir := filepath.Join("qkc", "config", "devnet")
-	dest := filepath.Join(dir, configDir)
-	devDest := filepath.Join(devDir, configDir)
-	for _, path := range []string{dest, devDest} {
-		if err := os.MkdirAll(path, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	devSettings := strings.NewReplacer(
-		"POW_ETHASH", "NONE",
-		"ListenAddr = \"\"", "ListenAddr = \"127.0.0.1:0\"",
-		"NoDial = true", "NoDial = false",
-		"MaxPeers = 0", "MaxPeers = 8",
-		"NoDiscovery = true", "NoDiscovery = false",
-	)
-	// Mine with short intervals, then reopen the same data using the devnet defaults.
-	shortIntervals := strings.NewReplacer("TargetBlockTime = 10", "TargetBlockTime = 2", "TargetBlockTime = 3", "TargetBlockTime = 1")
 	type nodeConfig struct {
 		file, ipc            string
 		privatePort, rpcPort int
@@ -178,40 +146,40 @@ func TestClusterDevnetRestart(t *testing.T) {
 	}
 	ports := reserveClusterPorts(t, 2*len(configs)+1)
 	endpoints := make([]string, len(configs))
-	for i, cfg := range configs {
-		original, err := os.ReadFile(filepath.Join("..", "..", configDir, cfg.file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		replacer := strings.NewReplacer(
-			fmt.Sprintf("PrivatePort = %d", cfg.privatePort), fmt.Sprintf("PrivatePort = %d", ports[2*i]),
-			fmt.Sprintf("HTTPPort = %d", cfg.rpcPort), fmt.Sprintf("HTTPPort = %d", ports[2*i+1]),
-			"HTTPModules = [", "HTTPModules = [\"admin\", ",
-			"ListenAddr = \":30303\"", "ListenAddr = \"\"\nNoDial = true",
-			fmt.Sprintf("IPCPath = %q", cfg.ipc), "IPCPath = \"\"",
-		)
-		contents := replacer.Replace(string(original))
-		if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(shortIntervals.Replace(contents)), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(devDest, cfg.file), []byte(devSettings.Replace(contents)), 0600); err != nil {
-			t.Fatal(err)
-		}
+	for i := range configs {
 		endpoints[i] = fmt.Sprintf("http://127.0.0.1:%d", ports[2*i+1])
 	}
-	masterPath := filepath.Join(dest, "master.toml")
+	for _, preset := range []string{"devnet", "dev"} {
+		path := filepath.Join("qkc", "config", preset)
+		dest := filepath.Join(dir, path)
+		if err := os.MkdirAll(dest, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for i, cfg := range configs {
+			original, err := os.ReadFile(filepath.Join("..", "..", path, cfg.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			replacer := strings.NewReplacer(
+				fmt.Sprintf("PrivatePort = %d", cfg.privatePort), fmt.Sprintf("PrivatePort = %d", ports[2*i]),
+				fmt.Sprintf("HTTPPort = %d", cfg.rpcPort), fmt.Sprintf("HTTPPort = %d", ports[2*i+1]),
+				fmt.Sprintf("IPCPath = %q", cfg.ipc), "IPCPath = \"\"",
+			)
+			contents := replacer.Replace(string(original))
+			if preset == "devnet" {
+				contents = strings.Replace(contents, "ListenAddr = \":30303\"", "ListenAddr = \"\"\nNoDial = true", 1)
+			} else {
+				contents = strings.Replace(contents, "HTTPModules = [", "HTTPModules = [\"admin\", ", 1)
+			}
+			if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	masterPath := filepath.Join(dir, configDir, "master.toml")
 	t.Run("dev", func(t *testing.T) {
 		stop := func(p *os.Process, _ []int) error { return p.Signal(syscall.SIGTERM) }
-		checkCluster(t, executable, devDir, endpoints, 0, stop, "--dev")
-		t.Setenv("QKC_TEST_LABEL", "expanded")
-		t.Setenv("QKC_TEST_DATADIR", devDir)
-		// Start outside the data directory, then reopen it from within using ".".
-		checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
-			waitForDevConfirmations(t, endpoints[0])
-			return p.Signal(syscall.SIGTERM)
-		}, "--dev", "--datadir", "${QKC_TEST_DATADIR}")
-		omitRootGenesis(t, filepath.Join(devDest, "master.toml"))
-		checkCluster(t, executable, devDir, endpoints, 0, stop, "--dev", "--datadir", ".")
+		checkCluster(t, executable, dir, endpoints, 0, stop, "--dev")
 	})
 	shardHashes := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 		group, err := syscall.Getpgid(p.Pid)
@@ -587,13 +555,10 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 			if info.ListenAddr != "" || info.Ports.Listener != 0 || info.Ports.Discovery != 0 {
 				t.Fatalf("dev node %s has an external P2P endpoint: listen %q, ports %+v", endpoint, info.ListenAddr, info.Ports)
 			}
-			var got, want string
-			if slices.Contains(flags, "--datadir") {
-				want = filepath.Join(os.Getenv("QKC_TEST_DATADIR"), name)
-			}
+			var got string
 			call(endpoint, "admin_datadir", &got)
-			if got != want {
-				t.Fatalf("%s data directory = %q, want %q", name, got, want)
+			if got != "" {
+				t.Fatalf("%s data directory = %q, want in-memory storage", name, got)
 			}
 		}
 	}
@@ -648,45 +613,6 @@ func omitRootGenesis(t *testing.T, masterPath string) {
 	}
 	if err := os.WriteFile(masterPath, []byte(withoutGenesis), 0600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// Walk canonical roots until they confirm a mined block from each devnet shard.
-func waitForDevConfirmations(t *testing.T, endpoint string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-	client, err := rpc.DialContext(ctx, endpoint)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
-	confirmed := make(map[string]bool)
-	for height := uint64(1); !confirmed["100001"] || !confirmed["100002"]; {
-		var block *struct{ ShardBlockHeaders []*types.Header }
-		if err := client.CallContext(ctx, &block, "root_getBlockByNumber", hexutil.EncodeUint64(height)); err != nil {
-			t.Fatal(err)
-		}
-		if block == nil {
-			select {
-			case <-ctx.Done():
-				t.Fatalf("waiting for root #%d, confirmed shards %v: %v", height, confirmed, ctx.Err())
-			case <-tick.C:
-			}
-			continue
-		}
-		for _, h := range block.ShardBlockHeaders {
-			extra, err := h.QKCExtra()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if h.Number.Sign() > 0 {
-				confirmed[extra.ChainID.String()] = true
-			}
-		}
-		height++
 	}
 }
 

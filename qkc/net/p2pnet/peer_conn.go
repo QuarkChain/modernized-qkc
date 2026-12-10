@@ -40,7 +40,7 @@ import (
 // for the complete wire message, including SSZ offsets and the root tip.
 // PeerConn serializes handler results without automatic pagination or trimming.
 type PeerRequestHandler interface {
-	NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error
+	HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error
 	GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error)
 	GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error)
 }
@@ -232,7 +232,7 @@ func (peer *PeerConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, error)
 	if err := rootTip.UnmarshalSSZ(command.RootTip); err != nil {
 		return nil, fmt.Errorf("decode root tip: %w", err)
 	}
-	return nil, peer.handler.NewTip(peer.clusterPeerID, rootTip)
+	return nil, peer.handler.HandleNewTip(peer.clusterPeerID, rootTip)
 }
 
 func (peer *PeerConn) handleGetRootHeaders(req wire.SSZMessage) (wire.SSZMessage, error) {

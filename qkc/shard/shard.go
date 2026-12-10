@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -46,9 +45,8 @@ var _ mining.MinerBackend = (*Shard)(nil)
 // Ethereum owns the chain and cluster client. It must stop incoming requests
 // and wait for in-flight calls before closing those shared resources.
 type Shard struct {
-	chain          *ShardChain
-	clusterClient  ClusterClient
-	startDevMining func() error
+	chain         *ShardChain
+	clusterClient ClusterClient
 }
 
 // minedBlockDeliveryTimeout bounds RPC delivery for mining submissions.
@@ -69,20 +67,6 @@ func New(chain *ShardChain, client ClusterClient) (*Shard, error) {
 	return &Shard{chain: chain, clusterClient: client}, nil
 }
 
-// NewWithMiner binds a shard and its miner. The first accepted checkpoint starts
-// a configured local seal search. The caller owns and stops the miner.
-func NewWithMiner(chain *ShardChain, client ClusterClient, cfg mining.PoWMinerConfig) (*Shard, *mining.PoWMiner, error) {
-	s, err := New(chain, client)
-	if err != nil {
-		return nil, nil, err
-	}
-	m := mining.NewPoWMiner(s, cfg)
-	if cfg.Search != nil {
-		s.startDevMining = sync.OnceValue(m.StartLocalMining)
-	}
-	return s, m, nil
-}
-
 // Init restores the master's persisted root tip and its last confirmed shard
 // block. If the supplied root is absent locally, restore its stored direct
 // parent, then import the supplied root. Missing required recovery data returns
@@ -93,18 +77,16 @@ func (s *Shard) Init(root *qkctypes.RootBlock) error {
 		// Acknowledge repeated PINGs only when master agrees with the current
 		// root tip, without resetting the shard's checkpoint.
 		log.Warn("Shard already initialized; acknowledging repeated PING")
-	} else if err != nil {
+		return nil
+	}
+	if err != nil {
 		var rootHash common.Hash
 		if root != nil {
 			rootHash = root.Hash()
 		}
 		log.Error("Failed to initialize shard", "chain", s.chain.chain.Config().ChainID, "root", rootHash, "err", err)
-		return err
 	}
-	if s.startDevMining != nil {
-		return s.startDevMining()
-	}
-	return nil
+	return err
 }
 
 // CreateBlockToMine builds an unsealed candidate on the shard head, paying
@@ -322,4 +304,36 @@ func (s *Shard) AddXshardTxList(shardBlockHash common.Hash, deposits []*types.De
 // selected by ShardChain, independently of propagation status.
 func (s *Shard) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 	return s.chain.GetUnconfirmedHeaderList()
+}
+
+// TODO: Move these temporary VirtualRequestHandler implementations to the
+// top-level Backend and wire the slave service to it. Backend owns the
+// synchronizer and transaction pool: forward tips with peer IDs to the
+// synchronizer and delegate header/block queries to Shard. Validate and accept
+// both locally submitted and peer-received transactions in the pool before
+// broadcasting, excluding the source peer when relaying received transactions
+// and avoiding duplicate broadcasts.
+
+// HandleNewTip handles a peer's root and shard tip announcement.
+func (s *Shard) HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
+	// TODO: Submit the announced tips to shard synchronization.
+	return nil
+}
+
+// HandleNewTransactions handles transactions received from a peer.
+func (s *Shard) HandleNewTransactions(peerID uint64, transactions types.Transactions) error {
+	// TODO: Submit the transactions to the shard transaction pool.
+	return nil
+}
+
+// GetShardHeaders handles a peer's shard-header query.
+func (s *Shard) GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {
+	// TODO: Serve shard headers for the requested origin and range.
+	return nil, nil
+}
+
+// GetShardBlocks handles a peer's shard-block query.
+func (s *Shard) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) {
+	// TODO: Serve shard blocks matching the requested hashes.
+	return nil, nil
 }

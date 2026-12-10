@@ -33,6 +33,11 @@ import (
 // data must remain immutable after the call. Errors report invalid input, local
 // encoding failures or a closed service, never per-peer delivery failures.
 type P2PClient interface {
+	// ClosePeer disconnects one peer without waiting for its handlers to return.
+	// It must not synchronously call back into the master or synchronizer.
+	// An unknown or already closed peer is harmless.
+	ClosePeer(clusterPeerID uint64)
+	// BroadcastNewTip asynchronously announces the root tip to active peers.
 	BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error
 	// SendGetRootHeaders starts at hash when height is nil. To query by height,
 	// pass a zero hash. Reverse walks toward genesis. Results may be partial.

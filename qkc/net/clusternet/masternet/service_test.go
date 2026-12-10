@@ -120,6 +120,22 @@ func (b *serviceShard) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 }
 func (b *serviceShard) AddXshardTxList(common.Hash, []*types.DepositTx) error { return nil }
 
+func (*serviceShard) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
+	return errors.New("unexpected HandleNewTip")
+}
+
+func (*serviceShard) HandleNewTransactions(uint64, types.Transactions) error {
+	return errors.New("unexpected HandleNewTransactions")
+}
+
+func (*serviceShard) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
+	return nil, errors.New("unexpected GetShardHeaders")
+}
+
+func (*serviceShard) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
+	return nil, errors.New("unexpected GetShardBlocks")
+}
+
 func serviceCluster(t *testing.T, n int) ([]*slavenet.Service, []*serviceShard, ServiceConfig) {
 	t.Helper()
 	ids := make([]*big.Int, n)

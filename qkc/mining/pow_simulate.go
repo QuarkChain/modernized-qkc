@@ -18,7 +18,6 @@ package mining
 
 import (
 	"context"
-	"math"
 	"math/rand"
 	"time"
 
@@ -30,6 +29,8 @@ import (
 // consensus. It waits for an exponentially distributed delay after the
 // candidate's timestamp, as PoW block intervals are, and returns a random
 // nonce. Chains mined this way must not verify seals.
+//
+// TODO: Select this search for ConsensusSimulate when wiring local mining in Shard.New.
 type simulatedSearch struct {
 	blockTime time.Duration
 }
@@ -41,10 +42,8 @@ func NewSimulatedSearch(blockTime time.Duration) NonceSearch {
 }
 
 func (s simulatedSearch) Search(ctx context.Context, work *MiningWork) (types.BlockNonce, common.Hash, bool) {
-	// The sampled delay can exceed time.Duration even when the mean fits.
-	seconds, fraction := math.Modf(rand.ExpFloat64() * s.blockTime.Seconds())
-	deadline := time.Unix(int64(work.Time)+int64(seconds), int64(fraction*float64(time.Second)))
-	timer := time.NewTimer(time.Until(deadline))
+	delay := time.Duration(rand.ExpFloat64() * float64(s.blockTime))
+	timer := time.NewTimer(time.Until(time.Unix(int64(work.Time), 0).Add(delay)))
 	defer timer.Stop()
 	select {
 	case <-timer.C:

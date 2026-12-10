@@ -345,6 +345,12 @@ func (s *Service) BroadcastRootBlock(ctx context.Context, block *qkctypes.RootBl
 	return s.broadcastToSlaves(func(sc *SlaveConn) error { return sc.SendAddRootBlock(ctx, block) })
 }
 
+// SyncShardBlocks is reserved for root synchronization.
+// TODO: Implement shard synchronization RPC and virtual peer routing.
+func (s *Service) SyncShardBlocks(ctx context.Context, chainID *big.Int, hashes []common.Hash, clusterPeerID uint64) error {
+	return errors.New("shard block synchronization is not implemented")
+}
+
 // GetUnconfirmedHeaderList collects all chains, failing rather than omitting a
 // missing slave. Filtering headers not yet reported to master is backend work.
 func (s *Service) GetUnconfirmedHeaderList(ctx context.Context) (map[string][]*types.Header, error) {

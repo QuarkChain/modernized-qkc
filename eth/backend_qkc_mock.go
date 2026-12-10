@@ -18,6 +18,7 @@ package eth
 
 import (
 	"context"
+	"errors"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -27,6 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/shard"
+	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
 
@@ -39,6 +41,8 @@ type mockClusterClient struct {
 }
 
 var _ clusterClient = (*mockClusterClient)(nil)
+
+var errMockClusterNoPeers = errors.New("mock cluster has no peers")
 
 func (c *mockClusterClient) Start(backend slavenet.ShardBackend) error {
 	c.Shard, _ = backend.(*shard.Shard)
@@ -55,6 +59,20 @@ func (*mockClusterClient) BroadcastXShardTxList(_ context.Context, chainID *big.
 func (*mockClusterClient) SendShardBlockHeaderToMaster(_ context.Context, header *types.Header, amount *uint256.Int) error {
 	log.Info("Mock shard header report", "block", header.Hash(), "coinbaseAmount", amount)
 	return nil
+}
+
+func (*mockClusterClient) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+	return nil
+}
+
+func (*mockClusterClient) BroadcastTransactions(types.Transactions, ...uint64) error { return nil }
+
+func (*mockClusterClient) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
+	return nil, errMockClusterNoPeers
+}
+
+func (*mockClusterClient) SendGetShardBlocks(context.Context, uint64, []common.Hash) ([]*types.Block, error) {
+	return nil, errMockClusterNoPeers
 }
 
 // NewQKCBackendWithMockClient creates a backend for standalone tools and tests,
