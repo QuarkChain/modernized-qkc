@@ -174,11 +174,15 @@ func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
 	if err != nil {
 		return fmt.Errorf("create master backend: %w", err)
 	}
-	if err := stack.Start(); err != nil {
-		return fmt.Errorf("start master: %w", err)
-	}
-	if err := backend.WaitReady(ctx); err != nil {
-		if err == context.Canceled && ctx.Err() != nil {
+	started := false
+	defer func() {
+		// Node.Close stops registered lifecycles only after a successful Start.
+		if !started {
+			err = errors.Join(err, backend.Stop())
+		}
+	}()
+	if err := backend.InitCluster(ctx); err != nil {
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			return nil
 		}
 		return fmt.Errorf("initialize master: %w", err)
@@ -186,15 +190,14 @@ func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
 	if ctx.Err() != nil {
 		return nil
 	}
+	if err := stack.Start(); err != nil {
+		return fmt.Errorf("start master: %w", err)
+	}
+	started = true
 	log.Info("Cluster ready")
-	stopped := make(chan struct{})
-	go func() {
-		stack.Wait()
-		close(stopped)
-	}()
 	select {
 	case <-ctx.Done():
-	case <-stopped:
+	case <-backend.Done():
 	}
 	if ctx.Err() == nil {
 		return errors.New("master node stopped unexpectedly")

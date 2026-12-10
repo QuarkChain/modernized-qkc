@@ -189,13 +189,6 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 // finish this call before Start or Stop. Canceling ctx aborts initialization;
 // after success, ctx no longer controls the backend lifetime.
 //
-// TODO: Wire the master command: config.LoadRoot -> node.New -> master.New,
-// then InitCluster(signalCtx) before stack.Start. Use a signal-aware context.
-// On initialization/startup failure, call Stop before stack.Close. Once running,
-// wait for signalCtx.Done or Done, then stack.Close followed by Stop. Propagate
-// startup and cleanup errors, ignoring node.ErrNodeStopped. The command must
-// serialize these lifecycle calls.
-//
 // Known issue: if node.Start fails before Backend.Start, Node closes the DB
 // without stopping this cluster. In-flight shard reports may then fail.
 // The creator must still call Stop to release the pre-start cluster.
@@ -280,9 +273,9 @@ func (b *Backend) Ready() bool { return b.chain.Ready() }
 // Done tells the creator to stop the node, either on internal failure or Stop.
 func (b *Backend) Done() <-chan struct{} { return b.ctx.Done() }
 
-// Stop releases backend resources, including before node startup. The creator
-// calls it after InitCluster returns and after closing a running node. Node owns
-// the database. Repeated or concurrent Stop calls share one cleanup result.
+// Stop releases backend resources. If startup fails, the creator must call Stop
+// after InitCluster returns. Closing a running node invokes Stop. Node owns the
+// database. Repeated or concurrent Stop calls share one cleanup result.
 func (b *Backend) Stop() error {
 	b.stopOnce.Do(func() {
 		b.cancel()
