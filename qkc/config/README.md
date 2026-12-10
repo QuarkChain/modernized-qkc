@@ -206,6 +206,25 @@ delivery.
 go test ./cmd/qkc -run '^TestM1XShardTransfer$' -count=1 -v
 ```
 
+### Root coinbase reward test
+
+The dev [master configuration](dev/master.toml) sets `Node.CoinbaseAddress` to
+`0x1111111111111111111111111111111111111111` and the root block's base
+`CoinbaseAmount` to 123 base units. Root rewards are credited on shard 100001,
+the first chain in `ChainIDs`. On a fresh `cluster --dev`, check the configured
+recipient's balance:
+
+```sh
+ROOT_MINER=0x1111111111111111111111111111111111111111
+cast balance "$ROOT_MINER" --rpc-url http://127.0.0.1:18545
+```
+
+After a root block is mined and a subsequent shard block applies its reward,
+the balance should be at least 123 base units and continue to grow as more
+rewards arrive. If it is still zero, wait and query again. The balance is a
+cumulative total, and each root reward can also include a share of confirmed
+shard rewards and fees, so it need not equal the configured base amount.
+
 ### Test accounts
 
 Both shards preallocate 1,000,000 QKC (`1000000000000000000000000` base units) to
