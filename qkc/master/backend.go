@@ -170,7 +170,7 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if cfg.StartSimulatedMining {
 		b.localMiner = mining.NewPoWMiner(b.chain, mining.PoWMinerConfig{
 			Coinbase: cfg.Node.CoinbaseAddress,
-			Search:   mining.NewSimulatedSearch(10 * time.Second),
+			Search:   mining.NewSimulatedSearch(cfg.Node.QKCTargetBlockTime(10 * time.Second)),
 		})
 	}
 	b.synchronizer, err = NewSynchronizer(ctx, rules.ChainIDs, b.p2pService, b.cluster, b.chain)

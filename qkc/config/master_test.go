@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -60,6 +61,7 @@ func writeMasterDeployment(t *testing.T, filename string, edit func(string) stri
 func TestLoadMaster(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
 		s = strings.Replace(s, `"slave-100001.toml", "slave-100002.toml"`, `"slave-100002.toml", "slave-100001.toml"`, 1)
+		s = strings.Replace(s, "[Node]", "[Node]\nTargetBlockTime = 17", 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
 		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
 	})
@@ -75,6 +77,9 @@ func TestLoadMaster(t *testing.T) {
 	}
 	if cfg.NetworkID != 2 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
 		t.Fatal("incorrect network or genesis/runtime coinbase")
+	}
+	if got := cfg.Node.QKCTargetBlockTime(10 * time.Second); got != 17*time.Second {
+		t.Fatalf("root target block time = %v, want 17s", got)
 	}
 	if cfg.Genesis.Timestamp != 0 || cfg.Genesis.Difficulty.Cmp(big.NewInt(1024)) != 0 ||
 		cfg.Genesis.Config.ConsensusType != params.ConsensusSimulate || cfg.Genesis.Config.PoSW == nil {
@@ -126,8 +131,10 @@ func TestDevPreset(t *testing.T) {
 		want.Node.P2P.NoDiscovery = true
 		if file == "master.toml" {
 			want.StartSimulatedMining = true
+			want.Node.TargetBlockTime = 10
 			want.Root.Genesis.Config.ConsensusType = params.ConsensusSimulate
 		} else {
+			want.Node.TargetBlockTime = 3
 			want.Eth.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
 		}
 		if !reflect.DeepEqual(got, want) {
@@ -220,6 +227,8 @@ func TestInvalidMasterDeployment(t *testing.T) {
 	}{
 		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
 		{"simulated mining with Ethash slave", masterFile, "[Node]", "StartSimulatedMining = true\n\n[Node]", "StartSimulatedMining requires POW_SIMULATE"},
+		{"negative root target", masterFile, "[Node]", "[Node]\nTargetBlockTime = -1", "TargetBlockTime"},
+		{"oversized shard target", slaveFile, "[Node]", "[Node]\nTargetBlockTime = 4294967296", "TargetBlockTime"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
 		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},
 		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},
