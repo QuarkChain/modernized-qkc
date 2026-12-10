@@ -391,7 +391,6 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 	c.blockCache.Add(hash, block)
 	if updateTip {
 		c.tip.Store(header)
-		logRootHead(c.backendCtx, block)
 		c.headFeed.Send(hash)
 	}
 	// Keep serialization through delivery so another insertion cannot overtake
@@ -409,22 +408,6 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 		log.Warn("Failed to clear committing root", "root", hash, "err", err)
 	}
 	return nil
-}
-
-func logRootHead(ctx context.Context, block *types.RootBlock) {
-	logger := log.Root()
-	if !logger.Enabled(ctx, log.LevelInfo) {
-		return
-	}
-	shardHeights := make(map[string][]uint64)
-	for _, header := range block.ShardBlockHeaders() {
-		chainID := "unknown"
-		if extra, err := header.QKCExtra(); err == nil {
-			chainID = extra.ChainID.String()
-		}
-		shardHeights[chainID] = append(shardHeights[chainID], header.Number.Uint64())
-	}
-	logger.Info("Root chain head was updated", "number", block.Number(), "hash", block.Hash(), "shardHeights", shardHeights)
 }
 
 // SetHead is reserved for rewinding the canonical root head to the given height.

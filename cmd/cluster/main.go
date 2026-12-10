@@ -42,8 +42,7 @@ import (
 )
 
 func main() {
-	handler := log.NewTerminalHandlerWithLevel(os.Stderr, log.LevelInfo, false)
-	log.SetDefault(log.NewLogger(handler.WithLabel("ROOT")))
+	log.SetDefault(log.NewLogger(log.NewTerminalHandlerWithLevel(os.Stderr, log.LevelInfo, false)))
 	if err := newApp().Run(os.Args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -135,7 +134,7 @@ func startSlaves(ctx context.Context, cfg *config.MasterConfig) ([]*exec.Cmd, er
 			break
 		}
 		id := slave.Info.ChainID.String()
-		args := []string{"--config", slave.Path, "--log.label", id}
+		args := []string{"--config", slave.Path}
 		if cfg.StartSimulatedMining {
 			args = append(args, "--qkc.simulatedmining")
 		}

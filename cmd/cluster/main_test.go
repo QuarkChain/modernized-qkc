@@ -578,15 +578,8 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 	}
 
 	if slices.Contains(flags, "--dev") {
-		lines := strings.Split(logOutput(), "\n")
-		for i, name := range []string{"ROOT", "100001", "100002"} {
+		for i, name := range []string{"root", "shard-100001", "shard-100002"} {
 			endpoint := endpoints[i]
-			if !slices.ContainsFunc(lines, func(line string) bool {
-				return strings.Contains(line, "] ["+name+"] HTTP server started") &&
-					strings.Contains(line, "endpoint="+strings.TrimPrefix(endpoint, "http://")+" ")
-			}) {
-				t.Errorf("missing HTTP startup log labeled [%s] for %s", name, endpoint)
-			}
 			var info p2p.NodeInfo
 			call(endpoint, "admin_nodeInfo", &info)
 			if info.ListenAddr != "" || info.Ports.Listener != 0 || info.Ports.Discovery != 0 {
