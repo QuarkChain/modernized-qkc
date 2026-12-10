@@ -152,6 +152,9 @@ func LoadMaster(file string) (*MasterConfig, error) {
 		}
 		info := slave.Info
 		q := slave.Genesis.Config.QuarkChain
+		// The launcher currently enables simulated searches on every shard; these
+		// cannot produce valid seals for other PoW consensus types.
+		// TODO(mining): Allow other PoW types once their local nonce searches are wired in.
 		if cfg.StartLocalMining && q.ConsensusType != params.ConsensusSimulate {
 			return nil, fmt.Errorf("%s: StartLocalMining requires POW_SIMULATE, shard %s uses %s", file, info.ChainID, q.ConsensusType)
 		}

@@ -134,6 +134,9 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("setup root genesis: %w", err)
 	}
+	// Local mining currently uses simulated search: its random nonce and zero
+	// mix hash cannot satisfy Ethash. Check the rules recovered from the root DB.
+	// TODO(mining): Select nonce searches for other PoW consensus types.
 	if cfg.StartLocalMining && rules.ConsensusType != params.ConsensusSimulate {
 		return nil, fmt.Errorf("StartLocalMining requires POW_SIMULATE, root uses %s", rules.ConsensusType)
 	}

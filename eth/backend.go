@@ -217,6 +217,9 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 	if err != nil {
 		return nil, err
 	}
+	// The local search currently generates simulated seals rather than real PoW.
+	// Reject non-simulated chains before enabling that search.
+	// TODO(mining): Select nonce searches for other PoW consensus types.
 	if stack.Config().StartLocalMining && (chainConfig.QuarkChain == nil || chainConfig.QuarkChain.ConsensusType != params.ConsensusSimulate) {
 		return nil, errors.New("local simulated mining requires POW_SIMULATE")
 	}
