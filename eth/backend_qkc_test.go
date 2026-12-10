@@ -209,7 +209,7 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	config.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
 	coinbase := common.Address{0x42}
 	stack, err := node.New(&node.Config{
-		Name: "qkc-backend-test", StartSimulatedMining: true, CoinbaseAddress: coinbase,
+		Name: "qkc-backend-test", StartLocalMining: true, CoinbaseAddress: coinbase,
 		P2P: p2p.Config{NoDiscovery: true, NoDial: true},
 	})
 	if err != nil {

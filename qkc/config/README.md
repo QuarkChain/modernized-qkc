@@ -15,7 +15,7 @@ build/bin/cluster --dev
 shards use `POW_SIMULATE` and disable external P2P listening, dialing and
 discovery. The dev preset sets `DataDir = ""` and keeps chain state in memory.
 
-The dev preset sets `StartSimulatedMining = true` at the top level of the
+The dev preset sets `StartLocalMining = true` at the top level of the
 master TOML. Each shard starts mining as soon as it accepts its own root
 checkpoint. The master starts the root miner after all shards acknowledge
 the checkpoint and any pending root block has been replayed. Both root and

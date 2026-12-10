@@ -60,8 +60,8 @@ var (
 		Description: `Export configuration values in TOML format (to stdout by default).`,
 	}
 
-	startSimulatedMiningFlag = &cli.BoolFlag{
-		Name:     "qkc.simulatedmining",
+	startLocalMiningFlag = &cli.BoolFlag{
+		Name:     "qkc.localmining",
 		Usage:    "Start local simulated mining after the shard accepts its root checkpoint",
 		Category: flags.EthCategory,
 	}
@@ -171,7 +171,7 @@ func loadBaseConfig(ctx *cli.Context) gethConfig {
 
 	// Apply flags.
 	utils.SetNodeConfig(ctx, &cfg.Node)
-	cfg.Node.StartSimulatedMining = ctx.Bool(startSimulatedMiningFlag.Name)
+	cfg.Node.StartLocalMining = ctx.Bool(startLocalMiningFlag.Name)
 	return cfg
 }
 

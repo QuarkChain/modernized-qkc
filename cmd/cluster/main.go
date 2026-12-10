@@ -136,8 +136,8 @@ func startSlaves(ctx context.Context, cfg *config.MasterConfig) ([]*exec.Cmd, er
 		}
 		id := slave.Info.ChainID.String()
 		args := []string{"--config", slave.Path, "--log.label", id}
-		if cfg.StartSimulatedMining {
-			args = append(args, "--qkc.simulatedmining")
+		if cfg.StartLocalMining {
+			args = append(args, "--qkc.localmining")
 		}
 		child := exec.Command(geth, args...)
 		child.Env, child.Stdout, child.Stderr = env, os.Stdout, os.Stderr
