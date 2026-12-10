@@ -15,6 +15,20 @@ build/bin/cluster --dev
 shards use `POW_SIMULATE` and disable external P2P listening, dialing and
 discovery. The dev preset sets `DataDir = ""` and keeps chain state in memory.
 
+The dev preset sets `StartSimulatedMining = true` at the top level of the
+master TOML. Each shard starts mining as soon as it accepts its own root
+checkpoint. The master starts the root miner after all shards acknowledge
+the checkpoint and any pending root block has been replayed. Both root and
+shard miners can produce blocks with empty transaction pools.
+`TargetBlockTime` under `[Node]` sets each node's mean simulated
+block interval in seconds. An omitted or zero value defaults to 10 seconds
+for the root and 3 seconds for a shard. You can change the interval when
+restarting with the same data directory.
+
+To resume across restarts, set `DataDir` under `[Node]` in the master and slave
+TOMLs. Give each node its own directory, for example `./qkc-data/local/root`,
+`./qkc-data/local/shard-100001`, and `./qkc-data/local/shard-100002`.
+
 To run the devnet example with Ethash on shard 100001, use
 `build/bin/cluster --config qkc/config/devnet/master.toml`.
 Slave config paths resolve relative to the master TOML. Relative data paths
@@ -30,6 +44,23 @@ After `Cluster ready`, these RPC methods are available on loopback.
 | Master (root chain) | `127.0.0.1:18391` (`web3_clientVersion`) |
 | Slave (shard 100001) | `127.0.0.1:18545` (`eth_chainId`) |
 | Slave (shard 100002) | `127.0.0.1:18546` (`eth_chainId`) |
+
+Use Foundry's `cast` and `jq` to query the latest root and shard heights in decimal.
+
+```sh
+# Root
+cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
+  | jq -er '.number' | cast to-dec
+
+# Shard 100001
+cast block-number --rpc-url http://127.0.0.1:18545
+
+# Shard 100002
+cast block-number --rpc-url http://127.0.0.1:18546
+```
+
+To see the root height in hexadecimal alongside its hash, replace the first
+command's pipeline with `| jq '{number, hash}'`.
 
 Ctrl-C reaches the launcher and its slaves. Sending SIGTERM to the launcher
 also stops the cluster. The launcher closes the master, signals any remaining
@@ -111,24 +142,16 @@ qkc_submitWork(["<sealHash>", "<0x-prefixed nonce>", "<0x-prefixed mix hash>"])
 
 ### Cross-shard transaction test
 
-Run the self-contained two-shard test:
+Start a fresh in-memory dev cluster from the repository root.
 
 ```sh
-go test ./cmd/qkc -run '^TestM1XShardTransfer$' -count=1 -v
+make cluster
+build/bin/cluster --dev
 ```
 
-It checks a transfer from shard 100001 to 100002, root confirmation, balances and
-fees, and that repeated deposit or root delivery does not credit the recipient twice.
-
-For manual testing, start both shards:
-
-```sh
-build/bin/qkc m1 --config qkc/config/devnet/slave-100001.toml \
-  --config qkc/config/devnet/slave-100002.toml
-```
-
-In another terminal, send 1 QKC from shard A (100001) to an address on shard B
-(100002), using the funded developer test account:
+After `Cluster ready`, use Foundry's `cast` in a second terminal to send 1 QKC
+from shard 100001 to shard 100002 using the funded developer test account. The
+recipient starts with a balance of zero on a fresh cluster.
 
 ```sh
 XSHARD_A_RPC=http://127.0.0.1:18545
@@ -137,76 +160,51 @@ XSHARD_TO=0x00000000000000000000000000000000000000be
 XSHARD_TEST_KEY=0xb71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291
 
 cast balance "$XSHARD_TO" --rpc-url "$XSHARD_B_RPC"
-XSHARD_FROM=$(cast wallet address --private-key "$XSHARD_TEST_KEY")
-XSHARD_NONCE=$(cast nonce "$XSHARD_FROM" --block pending --rpc-url "$XSHARD_A_RPC")
 ```
 
-Choose one of the following transaction examples; each sends 1 QKC with the same
-effective gas price and gas costs.
-
-Legacy:
+The `send` method on QuarkChain's cross-shard outbox precompile emits a
+`SentMessage` event on the source shard for relay to the destination. The first
+three arguments specify the destination shard (`100002`), the recipient address
+(`$XSHARD_TO`), and the amount (`1000000000000000000` base units, or 1 QKC). The
+outbox currently supports balance transfers only and requires the last three
+arguments to be a destination gas limit of `9000`, `isMove` set to `true`, and
+an empty payload (`0x`).
 
 ```sh
 XSHARD_TX=$(cast send 0x000000000000000000000000000000514b430100 \
   'send(uint256,address,uint256,uint64,bool,bytes)' \
   100002 "$XSHARD_TO" 1000000000000000000 9000 true 0x \
   --rpc-url "$XSHARD_A_RPC" --chain 100001 \
-  --private-key "$XSHARD_TEST_KEY" --nonce "$XSHARD_NONCE" \
-  --legacy --gas-price 2000000000 --gas-limit 120000 \
-  --value 1000018000000000000 --async)
-```
-
-The `send` value is 1 QKC (`10^18` base units). The call's `--value` also prepays
-destination gas: `10^18 + 9000 * 2000000000 = 1000018000000000000`. Source transaction
-gas is charged separately. `--legacy` fixes the effective gas price at 2 gwei;
-`--async` returns the transaction hash before it is mined.
-
-EIP-1559 (use instead of the legacy example, with the same variables):
-
-```sh
-XSHARD_TX=$(cast send 0x000000000000000000000000000000514b430100 \
-  'send(uint256,address,uint256,uint64,bool,bytes)' \
-  100002 "$XSHARD_TO" 1000000000000000000 9000 true 0x \
-  --rpc-url "$XSHARD_A_RPC" --chain 100001 \
-  --private-key "$XSHARD_TEST_KEY" --nonce "$XSHARD_NONCE" \
+  --private-key "$XSHARD_TEST_KEY" \
   --gas-price 2000000000 --priority-gas-price 2000000000 --gas-limit 120000 \
   --value 1000018000000000000 --async)
+echo "$XSHARD_TX"
 ```
 
-Here `--gas-price` sets `maxFeePerGas` and `--priority-gas-price` sets
-`maxPriorityFeePerGas`. Both are 2 gwei, so the effective price is
-`min(2 gwei, baseFee + 2 gwei) = 2 gwei` whenever the transaction can be included,
-matching the legacy example. The transfer value, prepaid destination gas, and
-source gas charge are therefore unchanged.
+The call's `--value` covers the 1 QKC transfer and 9,000 units of destination gas
+at 2 gwei. Source gas is charged separately. The EIP-1559 fee cap and priority fee
+cap are both 2 gwei.
 
-After sending either transaction, wait for the sender's pending nonce to advance
-on shard A. Then mine the source block and check the receipt.
-
-```sh
-(
-  for attempt in $(seq 15); do
-    pending_nonce=$(cast nonce "$XSHARD_FROM" --block pending --rpc-url "$XSHARD_A_RPC") || exit 1
-    if [ "$pending_nonce" -gt "$XSHARD_NONCE" ]; then
-      build/bin/qkc mine --rpc "$XSHARD_A_RPC" &&
-        cast receipt "$XSHARD_TX" --rpc-url "$XSHARD_A_RPC"
-      exit $?
-    fi
-    sleep 1
-  done
-  echo "Timed out waiting for the sender's pending nonce to advance" >&2
-  exit 1
-)
-```
-
-Explicitly confirm A1 in R1 (on a fresh run), then mine on B and check the recipient:
+Leave the cluster running. The root miner confirms the source block, and the
+destination miner credits the deposit in a subsequent shard block. After that,
+check the recipient balance on shard 100002 and read the source receipt.
 
 ```sh
-build/bin/qkc m1 root --rpc "$XSHARD_A_RPC"
-build/bin/qkc mine --rpc "$XSHARD_B_RPC"
 cast balance "$XSHARD_TO" --rpc-url "$XSHARD_B_RPC"
+cast receipt "$XSHARD_TX" --rpc-url "$XSHARD_A_RPC" --async
 ```
 
-The balance increases by `1000000000000000000` base units.
+The expected balance is 1 QKC (`1000000000000000000` base units), and the receipt
+should show a `status` of `1 (success)`. To see which root block
+confirmed the transfer, match the receipt's `blockNumber` to the heights for
+shard 100001 in the root head log's `shardHeights` field.
+
+The `m1` regression test covers balances, fees, and repeated deposit and root
+delivery.
+
+```sh
+go test ./cmd/qkc -run '^TestM1XShardTransfer$' -count=1 -v
+```
 
 ### Test accounts
 

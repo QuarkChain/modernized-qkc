@@ -217,6 +217,9 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 	if err != nil {
 		return nil, err
 	}
+	if stack.Config().StartSimulatedMining && (chainConfig.QuarkChain == nil || chainConfig.QuarkChain.ConsensusType != params.ConsensusSimulate) {
+		return nil, errors.New("local simulated mining requires POW_SIMULATE")
+	}
 	// QKC does not use geth sync: the handler and downloader are never started.
 	// Pin FullSync only to skip snap-specific setup checks (the default is SnapSync).
 	if chainConfig.QuarkChain != nil {
@@ -439,11 +442,14 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 			return nil, fmt.Errorf("create slave service: %w", err)
 		}
 		shardChain := shard.NewShardChain(chainDb, eth.blockchain, eth.miner)
-		eth.shard, err = shard.New(shardChain, eth.clusterClient)
+		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
+		if stack.Config().StartSimulatedMining {
+			minerConfig.Search = mining.NewSimulatedSearch(stack.Config().QKCTargetBlockTime(3 * time.Second))
+		}
+		eth.shard, eth.powMiner, err = shard.NewWithMiner(shardChain, eth.clusterClient, minerConfig)
 		if err != nil {
 			return nil, err
 		}
-		eth.powMiner = mining.NewPoWMiner(eth.shard, mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress})
 	}
 
 	eth.APIBackend = &EthAPIBackend{stack.Config().ExtRPCEnabled(), stack.Config().AllowUnprotectedTxs, eth, nil}

@@ -24,6 +24,7 @@ import (
 	"math/big"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/poswroot"
@@ -34,6 +35,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/masternet"
 	"github.com/ethereum/go-ethereum/qkc/net/p2pnet"
@@ -59,6 +61,7 @@ type Backend struct {
 	p2pService   *p2pnet.Service
 	p2pDiscovery *p2pnet.Discovery
 	chain        *root.RootChain
+	localMiner   *mining.PoWMiner
 	engine       poswroot.RootEngine
 	db           ethdb.Database
 	logger       log.Logger
@@ -131,6 +134,9 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("setup root genesis: %w", err)
 	}
+	if cfg.StartSimulatedMining && rules.ConsensusType != params.ConsensusSimulate {
+		return nil, fmt.Errorf("StartSimulatedMining requires POW_SIMULATE, root uses %s", rules.ConsensusType)
+	}
 	if rules.ConsensusType == params.ConsensusSimulate {
 		b.engine, err = poswroot.NewSimulate(rules)
 	} else {
@@ -160,6 +166,12 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	b.chain, err = root.New(ctx, rules, b.cluster, b.db, b.engine)
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
+	}
+	if cfg.StartSimulatedMining {
+		b.localMiner = mining.NewPoWMiner(b.chain, mining.PoWMinerConfig{
+			Coinbase: cfg.Node.CoinbaseAddress,
+			Search:   mining.NewSimulatedSearch(cfg.Node.QKCTargetBlockTime(10 * time.Second)),
+		})
 	}
 	b.synchronizer, err = NewSynchronizer(ctx, rules.ChainIDs, b.p2pService, b.cluster, b.chain)
 	if err != nil {
@@ -263,6 +275,9 @@ func (b *Backend) Start() (err error) {
 	b.tasks.Add(1)
 	go b.rootHeadLoop(heads, sub)
 	b.p2pDiscovery.SetupDiscovery(b.stack.Server())
+	if b.localMiner != nil {
+		return b.localMiner.StartLocalMining()
+	}
 	return nil
 }
 
@@ -284,6 +299,9 @@ func (b *Backend) Stop() error {
 		peerErr := b.p2pService.Close()
 		b.synchronizer.Close()
 		b.tasks.Wait()
+		if b.localMiner != nil {
+			b.localMiner.StopLocalMining()
+		}
 		b.chain.Close()
 		b.stopErr = errors.Join(clusterErr, peerErr, b.engine.Close())
 	})

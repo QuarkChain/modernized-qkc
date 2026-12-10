@@ -22,6 +22,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -855,6 +856,18 @@ func TestBackendRestartWithoutRootGenesis(t *testing.T) {
 			}
 			waitBackendReady(t, b)
 		})
+	}
+}
+
+func TestStartSimulatedMiningRejectsStoredEthashRoot(t *testing.T) {
+	stack := newTestNode(t, "pebble")
+	cfg, _ := newTestConfig(t, new(testShard))
+	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
+	seedRoot(t, stack, cfg)
+	cfg.Genesis = nil
+	cfg.StartSimulatedMining = true
+	if _, err := New(stack, cfg, testDatabaseOptions()); err == nil || !strings.Contains(err.Error(), "StartSimulatedMining requires POW_SIMULATE") {
+		t.Fatalf("opening an Ethash root with StartSimulatedMining: %v", err)
 	}
 }
 
