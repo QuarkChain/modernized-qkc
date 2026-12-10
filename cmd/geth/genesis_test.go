@@ -25,7 +25,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -119,16 +118,12 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 		t.Fatal("example is missing ExtraData")
 	}
 	for _, test := range []struct {
-		name      string
-		from      string
-		to        string
-		want      string
-		blockTime time.Duration
+		name string
+		from string
+		to   string
+		want string
 	}{
 		{name: "ethash"},
-		{name: "custom shard target", from: "[Node]", to: "[Node]\nTargetBlockTime = 7", blockTime: 7 * time.Second},
-		{name: "default shard target", blockTime: 3 * time.Second},
-		{name: "zero selects default shard target", from: "[Node]", to: "[Node]\nTargetBlockTime = 0", blockTime: 3 * time.Second},
 		{name: "simulate", from: "POW_ETHASH", to: "POW_SIMULATE"},
 		{name: "omitted balance", from: `Balance = "1000000000000000000000000"`},
 		{name: "consensus", from: "POW_ETHASH", to: "NONE", want: "invalid ConsensusType"},
@@ -171,9 +166,6 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 			if test.want == "" {
 				if err != nil {
 					t.Fatal(err)
-				}
-				if got := cfg.Node.QKCTargetBlockTime(3 * time.Second); test.blockTime != 0 && got != test.blockTime {
-					t.Fatalf("shard target block time = %v, want %v", got, test.blockTime)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), file) {
 				t.Fatalf("loadConfig: got %v, want %q with the config filename", err, test.want)

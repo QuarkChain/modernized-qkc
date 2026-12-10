@@ -150,7 +150,6 @@ func TestClusterDevnetRestart(t *testing.T) {
 	for i := range configs {
 		endpoints[i] = fmt.Sprintf("http://127.0.0.1:%d", ports[2*i+1])
 	}
-	shortIntervals := strings.NewReplacer("TargetBlockTime = 10", "TargetBlockTime = 2", "TargetBlockTime = 3", "TargetBlockTime = 1")
 	for _, preset := range []string{"devnet", "dev"} {
 		path := filepath.Join("qkc", "config", preset)
 		dest := filepath.Join(dir, path)
@@ -172,7 +171,6 @@ func TestClusterDevnetRestart(t *testing.T) {
 				contents = strings.Replace(contents, "ListenAddr = \":30303\"", "ListenAddr = \"\"\nNoDial = true", 1)
 			} else {
 				contents = strings.Replace(contents, "HTTPModules = [", "HTTPModules = [\"admin\", ", 1)
-				contents = shortIntervals.Replace(contents)
 			}
 			if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(contents), 0600); err != nil {
 				t.Fatal(err)
