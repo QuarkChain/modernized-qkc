@@ -3042,3 +3042,57 @@ func TestBaseConnWaitHandlers(t *testing.T) {
 		})
 	}
 }
+
+func TestBaseConnWaitForwarder(t *testing.T) {
+	for _, outcome := range []string{"consumed", "fallthrough", "panic"} {
+		t.Run(outcome, func(t *testing.T) {
+			tr := newFakeFrameTransport()
+			entered, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			defer unblock()
+			var calls atomic.Int32
+			var connection *BaseConn
+			connection = NewBaseConn(Config{
+				Transport:   tr,
+				Serializers: pingSerializers,
+				Handlers:    map[byte]TypedHandler{byte(wire.ClusterOpPing): pongHandler()},
+				Forwarder: func(wire.Frame) bool {
+					calls.Add(1)
+					connection.Close()
+					close(entered)
+					<-release
+					if outcome == "panic" {
+						panic("forwarder failure")
+					}
+					return outcome == "consumed"
+				},
+			})
+			connection.Start()
+			defer connection.Close()
+			tr.frames <- &wire.ClusterFrame{Opcode: byte(wire.ClusterOpPing), RPCID: 1, Payload: validPingPayload(t)}
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				t.Fatal("forwarder could not close its connection")
+			}
+			waited := make(chan struct{})
+			go func() { connection.WaitHandlers(); close(waited) }()
+			connection.handleFrame(&wire.ClusterFrame{Opcode: byte(wire.ClusterOpPing), RPCID: 2})
+			select {
+			case <-waited:
+				t.Fatal("wait returned before forwarder finished")
+			case <-time.After(20 * time.Millisecond):
+			}
+			unblock()
+			select {
+			case <-waited:
+			case <-time.After(time.Second):
+				t.Fatal("forwarder wait did not finish")
+			}
+			if calls.Load() != 1 {
+				t.Fatal("closed connection admitted another forwarder")
+			}
+		})
+	}
+}

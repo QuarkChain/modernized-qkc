@@ -45,9 +45,9 @@ import (
 var _ root.ClusterClient = (*Service)(nil)
 
 // startAndWait starts a fresh service once and waits for initialization.
-func startAndWait(t *testing.T, s *Service, backend MasterBackend) error {
+func startAndWait(t *testing.T, s *Service) error {
 	t.Helper()
-	if err := s.Start(backend); err != nil {
+	if err := s.Start(); err != nil {
 		return err
 	}
 	return waitForService(t, s)
@@ -70,7 +70,15 @@ func waitForService(t *testing.T, s *Service) error {
 func noopShutdown() {}
 
 type serviceBackend struct {
-	report func(*big.Int, *types.Header, *uint256.Int) error
+	report  func(*big.Int, *types.Header, *uint256.Int) error
+	forward func(uint64, *wire.P2PFrame) error
+}
+
+func (b *serviceBackend) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error {
+	if b.forward != nil {
+		return b.forward(peerID, frame)
+	}
+	return nil
 }
 
 func (b *serviceBackend) AddShardBlockHeader(id *big.Int, h *types.Header, amount *uint256.Int) error {
@@ -167,9 +175,9 @@ func serviceClusterWithIDs(t *testing.T, ids []*big.Int) ([]*slavenet.Service, [
 	}
 	return slaves, backends, cfg
 }
-func newServiceForTest(t *testing.T, cfg ServiceConfig) *Service {
+func newServiceForTest(t *testing.T, cfg ServiceConfig, backend MasterBackend) *Service {
 	t.Helper()
-	s, err := NewService(cfg)
+	s, err := NewService(cfg, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,19 +204,13 @@ func TestServiceConfig(t *testing.T) {
 	} {
 		cfg := base()
 		change(&cfg)
-		if _, err := NewService(cfg); err == nil {
+		if _, err := NewService(cfg, &serviceBackend{}); err == nil {
 			t.Fatal("invalid configuration accepted")
 		}
 	}
-	cfg := base()
-	s, err := NewService(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := startAndWait(t, s, nil); err == nil {
+	if _, err := NewService(base(), nil); err == nil {
 		t.Fatal("nil backend accepted")
 	}
-	s.Stop()
 }
 
 func TestServiceChainMapping(t *testing.T) {
@@ -232,7 +234,7 @@ func TestServiceChainMapping(t *testing.T) {
 			for _, id := range test.slaves {
 				cfg.SlaveInfos = append(cfg.SlaveInfos, qkcnet.SlaveInfo{Host: "localhost", Port: 1234, ChainID: big.NewInt(id)})
 			}
-			_, err := NewService(cfg)
+			_, err := NewService(cfg, &serviceBackend{})
 			if (err == nil) != test.valid {
 				t.Fatalf("valid=%t, error=%v", test.valid, err)
 			}
@@ -251,8 +253,8 @@ func TestServiceStartupFailure(t *testing.T) {
 		close(requested)
 	}
 	cfg.SlaveInfos[0].ChainID, cfg.SlaveInfos[1].ChainID = cfg.SlaveInfos[1].ChainID, cfg.SlaveInfos[0].ChainID
-	s = newServiceForTest(t, cfg)
-	if err := startAndWait(t, s, &serviceBackend{}); err == nil {
+	s = newServiceForTest(t, cfg, &serviceBackend{})
+	if err := startAndWait(t, s); err == nil {
 		t.Fatal("startup unexpectedly succeeded")
 	}
 	select {
@@ -275,8 +277,8 @@ func TestServiceStartupFailure(t *testing.T) {
 func TestServicePingFailure(t *testing.T) {
 	_, shards, cfg := serviceCluster(t, 2)
 	shards[0].initErr = errors.New("invalid checkpoint")
-	s := newServiceForTest(t, cfg)
-	if err := startAndWait(t, s, &serviceBackend{}); err != nil {
+	s := newServiceForTest(t, cfg, &serviceBackend{})
+	if err := startAndWait(t, s); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Ping(slaveTestContext(t), testRoot(1)); err == nil {
@@ -291,11 +293,11 @@ func TestServiceBusinessRejection(t *testing.T) {
 	slaves, shards, cfg := serviceCluster(t, 2)
 	var calls atomic.Int32
 	cfg.Shutdown = func() { calls.Add(1) }
-	s := newServiceForTest(t, cfg)
 	backend := &serviceBackend{report: func(*big.Int, *types.Header, *uint256.Int) error {
 		return &wire.RemoteError{Code: 7}
 	}}
-	if err := startAndWait(t, s, backend); err != nil {
+	s := newServiceForTest(t, cfg, backend)
+	if err := startAndWait(t, s); err != nil {
 		t.Fatal(err)
 	}
 	ctx := slaveTestContext(t)
@@ -333,8 +335,8 @@ func TestServiceUnexpectedDisconnect(t *testing.T) {
 	done := make(chan struct{})
 	var s *Service
 	cfg.Shutdown = func() { calls.Add(1); go func() { s.Stop(); close(done) }() }
-	s = newServiceForTest(t, cfg)
-	if err := startAndWait(t, s, &serviceBackend{}); err != nil {
+	s = newServiceForTest(t, cfg, &serviceBackend{})
+	if err := startAndWait(t, s); err != nil {
 		t.Fatal(err)
 	}
 	var stopped sync.WaitGroup
@@ -367,12 +369,12 @@ func TestServiceStopDrainsReports(t *testing.T) {
 				close(requested)
 				go func() { s.Stop(); close(stopped) }()
 			}
-			s = newServiceForTest(t, cfg)
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			defer unblock()
-			if err := startAndWait(t, s, &serviceBackend{report: func(*big.Int, *types.Header, *uint256.Int) error { close(entered); <-release; return nil }}); err != nil {
+			s = newServiceForTest(t, cfg, &serviceBackend{report: func(*big.Int, *types.Header, *uint256.Int) error { close(entered); <-release; return nil }})
+			if err := startAndWait(t, s); err != nil {
 				t.Fatal(err)
 			}
 			ctx := slaveTestContext(t)
@@ -460,7 +462,7 @@ func TestServiceStartupRPCContext(t *testing.T) {
 					service := newServiceForTest(t, ServiceConfig{
 						SlaveInfos:         []qkcnet.SlaveInfo{{Host: "127.0.0.1", Port: 1, ChainID: big.NewInt(1)}},
 						ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown,
-					})
+					}, &serviceBackend{})
 					service.conns["1"] = sc
 					start := time.Now()
 					var ctx context.Context
@@ -516,8 +518,8 @@ func TestServiceInterconnectionFailure(t *testing.T) {
 	var calls atomic.Int32
 	requested := make(chan struct{})
 	cfg.Shutdown = func() { calls.Add(1); close(requested) }
-	s := newServiceForTest(t, cfg)
-	if err := startAndWait(t, s, &serviceBackend{}); err == nil {
+	s := newServiceForTest(t, cfg, &serviceBackend{})
+	if err := startAndWait(t, s); err == nil {
 		t.Fatalf("interconnection failure: %v", err)
 	}
 	if shards[0].initialized.Load() != 0 || backend.initialized.Load() != 0 {
@@ -544,11 +546,10 @@ func TestServiceUint256Values(t *testing.T) {
 	maxID := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
 	ids := []*big.Int{new(big.Int).Lsh(big.NewInt(1), 128), maxID}
 	slaves, _, cfg := serviceClusterWithIDs(t, ids)
-	s := newServiceForTest(t, cfg)
 	amount := new(uint256.Int).SetAllOne()
 	header := testHeader()
 	reports := make(chan *big.Int, len(ids))
-	if err := startAndWait(t, s, &serviceBackend{report: func(id *big.Int, h *types.Header, got *uint256.Int) error {
+	s := newServiceForTest(t, cfg, &serviceBackend{report: func(id *big.Int, h *types.Header, got *uint256.Int) error {
 		if !got.Eq(amount) {
 			return errors.New("truncated coinbase amount")
 		}
@@ -557,7 +558,8 @@ func TestServiceUint256Values(t *testing.T) {
 		}
 		reports <- id
 		return nil
-	}}); err != nil {
+	}})
+	if err := startAndWait(t, s); err != nil {
 		t.Fatal(err)
 	}
 	ctx := slaveTestContext(t)
@@ -632,7 +634,7 @@ func TestServiceAsyncStartAndStopCancelsInitialization(t *testing.T) {
 		SlaveInfos:         []qkcnet.SlaveInfo{{Host: "127.0.0.1", Port: uint16(listener.Addr().(*net.TCPAddr).Port), ChainID: big.NewInt(1)}},
 		ConfiguredChainIDs: []*big.Int{big.NewInt(1)},
 		Shutdown:           func() { calls.Add(1) },
-	})
+	}, &serviceBackend{})
 	select {
 	case <-s.WaitForInitialization():
 		t.Fatal("unstarted service reported ready")
@@ -640,7 +642,7 @@ func TestServiceAsyncStartAndStopCancelsInitialization(t *testing.T) {
 	}
 	// The peer never answers identity PING; Start must return anyway.
 	returned := make(chan error, 1)
-	go func() { returned <- s.Start(&serviceBackend{}) }()
+	go func() { returned <- s.Start() }()
 	ctx := slaveTestContext(t)
 	select {
 	case err := <-returned:
@@ -730,11 +732,12 @@ func TestServiceStopInterruptsStartupWrite(t *testing.T) {
 				}))),
 				Shutdown: func() { shutdownRequested.Store(true) },
 			},
+			backend:  &serviceBackend{},
 			conns:    map[string]*SlaveConn{"1": connection},
 			initDone: make(chan struct{}),
 		}
 		connection.Start()
-		if err := service.Start(&serviceBackend{}); err != nil {
+		if err := service.Start(); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -772,9 +775,9 @@ func TestServicePingWaitsForAllInitializationPongs(t *testing.T) {
 		shard.initEntered = make(chan struct{})
 		shard.initRelease = release
 	}
-	s := newServiceForTest(t, cfg)
+	s := newServiceForTest(t, cfg, &serviceBackend{})
 	checkpoint := testRoot(1)
-	if err := startAndWait(t, s, &serviceBackend{}); err != nil {
+	if err := startAndWait(t, s); err != nil {
 		t.Fatal(err)
 	}
 	for _, shard := range shards {
@@ -862,8 +865,8 @@ func TestServiceDialRetry(t *testing.T) {
 					return len(p), nil
 				}))),
 			}
-			s := newServiceForTest(t, cfg)
-			if err := s.Start(&serviceBackend{}); err != nil {
+			s := newServiceForTest(t, cfg, &serviceBackend{})
+			if err := s.Start(); err != nil {
 				t.Fatal(err)
 			}
 			ctx := slaveTestContext(t)
@@ -924,7 +927,7 @@ func TestServiceCanceledDial(t *testing.T) {
 		SlaveInfos:         []qkcnet.SlaveInfo{{Host: "127.0.0.1", Port: 1, ChainID: big.NewInt(1)}},
 		ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown,
 	}
-	service := newServiceForTest(t, cfg)
+	service := newServiceForTest(t, cfg, &serviceBackend{})
 	ctx, cancel := context.WithCancel(slaveTestContext(t))
 	cancel()
 	if err := service.connectSlave(ctx, cfg.SlaveInfos[0]); !errors.Is(err, context.Canceled) {
@@ -947,7 +950,7 @@ func TestServiceRejectsConnectionAfterStop(t *testing.T) {
 		}},
 		ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown,
 	}
-	service := newServiceForTest(t, cfg)
+	service := newServiceForTest(t, cfg, &serviceBackend{})
 	service.Stop()
 	connectErr := service.connectSlave(slaveTestContext(t), cfg.SlaveInfos[0])
 	if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(time.Second)); err != nil {
@@ -992,8 +995,8 @@ func TestServiceIdentityPingWaitsForAllConnections(t *testing.T) {
 		},
 		ConfiguredChainIDs: []*big.Int{big.NewInt(1), big.NewInt(2)},
 		Shutdown:           noopShutdown,
-	})
-	if err := s.Start(&serviceBackend{}); err != nil {
+	}, &serviceBackend{})
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	if err := first.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -1024,12 +1027,12 @@ func TestServiceIdentityPingWaitsForAllConnections(t *testing.T) {
 
 func TestServicePingUnavailable(t *testing.T) {
 	_, shards, cfg := serviceCluster(t, 1)
-	s := newServiceForTest(t, cfg)
+	s := newServiceForTest(t, cfg, &serviceBackend{})
 	ctx := slaveTestContext(t)
 	if err := s.Ping(ctx, testRoot(1)); err == nil {
 		t.Fatal("unstarted service accepted Ping")
 	}
-	if err := startAndWait(t, s, &serviceBackend{}); err != nil {
+	if err := startAndWait(t, s); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Ping(ctx, nil); err == nil {
@@ -1066,8 +1069,8 @@ func TestServiceDisconnectDuringInitializationRequestsOwnerStop(t *testing.T) {
 		close(requested)
 		go func() { s.Stop(); close(stopped) }()
 	}
-	s = newServiceForTest(t, cfg)
-	if err := startAndWait(t, s, &serviceBackend{}); err != nil {
+	s = newServiceForTest(t, cfg, &serviceBackend{})
+	if err := startAndWait(t, s); err != nil {
 		t.Fatal(err)
 	}
 	ctx := slaveTestContext(t)
@@ -1110,5 +1113,72 @@ func TestServiceDisconnectDuringInitializationRequestsOwnerStop(t *testing.T) {
 	s.shutdown()
 	if calls.Load() != 1 {
 		t.Fatalf("shutdown calls: got %d, want 1", calls.Load())
+	}
+}
+
+func TestServiceForwardsFramesThroughSelectedSlave(t *testing.T) {
+	forwarded := make(chan *wire.P2PFrame, 1)
+	service := &Service{
+		state: serviceStateActive,
+		conns: make(map[string]*SlaveConn),
+		backend: &serviceBackend{forward: func(peerID uint64, frame *wire.P2PFrame) error {
+			if peerID != 42 || frame.ChainID.Cmp(big.NewInt(3)) != 0 {
+				t.Errorf("incorrect routing: peer %v, chain %v", peerID, frame.ChainID)
+			}
+			forwarded <- frame
+			return nil
+		}},
+	}
+	local, remote := net.Pipe()
+	t.Cleanup(func() { local.Close(); remote.Close() })
+	slave, err := NewSlaveConn(SlaveConnConfig{Conn: local, RemoteChainID: big.NewInt(3), Handler: service.backend})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.conns["3"] = slave
+	slave.Start()
+	t.Cleanup(func() { slave.Close(); slave.WaitHandlers() })
+	transport, err := conn.NewMasterSlaveTransport(remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := &wire.ClusterFrame{ClusterPeerID: 42, Opcode: byte(wire.CommandOpGetShardBlocksResponse), RPCID: 123, Payload: []byte{1, 2, 3}}
+	result := make(chan error, 1)
+	go func() { result <- service.ForwardToSlave(big.NewInt(3), frame) }()
+	value, err := transport.ReadFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	got := value.(*wire.ClusterFrame)
+	if got.ClusterPeerID != frame.ClusterPeerID || got.Opcode != frame.Opcode || got.RPCID != frame.RPCID || string(got.Payload) != string(frame.Payload) {
+		t.Fatalf("altered slave frame: %+v", got)
+	}
+	if err := transport.WriteFrame(got); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case reply := <-forwarded:
+		if reply.Opcode != frame.Opcode || reply.RPCID != frame.RPCID || string(reply.Payload) != string(frame.Payload) {
+			t.Fatalf("altered peer frame: %+v", reply)
+		}
+	case <-slaveTestContext(t).Done():
+		t.Fatal("slave reply did not reach backend")
+	}
+	for _, chainID := range []*big.Int{nil, big.NewInt(0), big.NewInt(4)} {
+		if err := service.ForwardToSlave(chainID, frame); err == nil {
+			t.Fatalf("accepted unavailable chain %v", chainID)
+		}
+	}
+	for _, invalid := range []*wire.ClusterFrame{nil, {}} {
+		if err := service.ForwardToSlave(big.NewInt(3), invalid); err == nil {
+			t.Fatal("accepted missing peer frame")
+		}
+	}
+	slave.Close()
+	if err := service.ForwardToSlave(big.NewInt(3), frame); err == nil {
+		t.Fatal("forwarded to closed slave")
 	}
 }

@@ -17,6 +17,7 @@
 package p2pnet
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -50,6 +51,7 @@ type serviceTestBackend struct {
 	peerClosed         func(uint64)
 	createVirtualConn  func(uint64) error
 	destroyVirtualConn func(uint64) error
+	forwardToSlave     func(*big.Int, *wire.ClusterFrame) error
 	getRootBlocks      func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
 }
 
@@ -88,6 +90,13 @@ func (backend *serviceTestBackend) DestroyVirtualConn(peerID uint64) error {
 	return nil
 }
 
+func (backend *serviceTestBackend) ForwardToSlave(chainID *big.Int, frame *wire.ClusterFrame) error {
+	if backend.forwardToSlave != nil {
+		return backend.forwardToSlave(chainID, frame)
+	}
+	return errors.New("unexpected shard frame")
+}
+
 func (backend *serviceTestBackend) GetRootHeaders(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*qkcnet.RootHeadersResult, error) {
 	return nil, errors.New("unexpected root header request")
 }
@@ -108,7 +117,7 @@ func newTestService(t *testing.T) (*Service, *serviceTestBackend) {
 	backend.newTip = func(uint64, *qkctypes.RootBlockHeader) error { return nil }
 	service, err := NewService(ServiceConfig{
 		NetworkID: 42, GenesisHash: common.Hash{1},
-	})
+	}, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,9 +125,6 @@ func newTestService(t *testing.T) (*Service, *serviceTestBackend) {
 		backend.cancel()
 		service.Close()
 	})
-	if err := service.BindBackend(backend); err != nil {
-		t.Fatal(err)
-	}
 	return service, backend
 }
 
@@ -155,6 +161,53 @@ func replyServiceHello(t *testing.T, remote *p2p.MsgPipeRW, hello wire.HelloComm
 	}
 }
 
+func TestServiceForwardsShardFrames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, backend := newTestService(t)
+		forwarded := make(chan *wire.ClusterFrame, 1)
+		backend.forwardToSlave = func(chainID *big.Int, frame *wire.ClusterFrame) error {
+			if chainID.Cmp(big.NewInt(3)) != 0 {
+				t.Errorf("incorrect destination chain: %v", chainID)
+			}
+			forwarded <- frame
+			return nil
+		}
+		remote, _ := startServicePeer(t, service, enode.ID{31: 2})
+		replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
+		synctest.Wait()
+		transport := &Transport{rw: remote}
+		for _, opcode := range []wire.CommandOp{wire.CommandOpNewTransactions, wire.CommandOpGetShardHeadersRequest, wire.CommandOpGetShardHeadersResponse} {
+			original := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(opcode), RPCID: 123, Payload: []byte{1, 2, 3}}
+			if err := transport.WriteFrame(original); err != nil {
+				t.Fatal(err)
+			}
+			got := <-forwarded
+			if got.ClusterPeerID != 2 || got.Opcode != original.Opcode || got.RPCID != original.RPCID || !bytes.Equal(got.Payload, original.Payload) {
+				t.Fatalf("altered shard frame: %+v", got)
+			}
+			result := make(chan error, 1)
+			go func() { result <- service.ForwardToPeer(2, original) }()
+			value, err := transport.ReadFrame()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-result; err != nil {
+				t.Fatal(err)
+			}
+			reply := value.(*wire.P2PFrame)
+			if reply.ChainID.Cmp(original.ChainID) != 0 || reply.Opcode != original.Opcode || reply.RPCID != original.RPCID || !bytes.Equal(reply.Payload, original.Payload) {
+				t.Fatalf("altered peer frame: %+v", reply)
+			}
+		}
+		if err := service.ForwardToPeer(99, &wire.P2PFrame{ChainID: big.NewInt(3)}); err == nil {
+			t.Fatal("accepted unknown peer")
+		}
+		if err := service.ForwardToPeer(2, nil); err == nil {
+			t.Fatal("accepted nil frame")
+		}
+	})
+}
+
 func serviceHelloReply(t *testing.T, hello wire.HelloCommand, tip *qkctypes.RootBlockHeader) *wire.P2PFrame {
 	t.Helper()
 	header, err := tip.MarshalSSZ()
@@ -175,39 +228,13 @@ func countServicePeers(service *Service) int {
 	return len(service.peers)
 }
 
-func TestServiceBindBackend(t *testing.T) {
-	service, err := NewService(ServiceConfig{})
-	if err != nil {
-		t.Fatal(err)
+func TestServiceRequiresBackend(t *testing.T) {
+	if _, err := NewService(ServiceConfig{}, nil); err == nil {
+		t.Fatal("accepted nil backend")
 	}
-	t.Cleanup(func() { service.Close() })
-	if err := service.BindBackend(nil); err == nil {
-		t.Fatal("service accepted a nil backend")
-	}
-	backend := new(serviceTestBackend)
-	if err := service.BindBackend(backend); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.BindBackend(new(serviceTestBackend)); err == nil {
-		t.Fatal("service accepted a second backend")
-	}
+	service, backend := newTestService(t)
 	if service.backend != backend {
-		t.Fatal("second binding replaced the first backend")
-	}
-}
-
-func TestServiceRejectsPeerWithoutBackend(t *testing.T) {
-	service, err := NewService(ServiceConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { service.Close() })
-	_, done := startServicePeer(t, service, enode.ID{31: 2})
-	if err := await(t, done); err == nil {
-		t.Fatal("protocol accepted a peer without a backend")
-	}
-	if count := countServicePeers(service); count != 0 {
-		t.Fatalf("service without a backend registered %d peers", count)
+		t.Fatal("constructor did not retain backend")
 	}
 }
 
@@ -668,7 +695,7 @@ func TestServiceBroadcastRejectsInvalidInputAndClosedService(t *testing.T) {
 	}
 }
 
-func TestServiceDisconnectsPeerWhenShardRoutingUnavailable(t *testing.T) {
+func TestServiceDisconnectsPeerWhenShardForwardingFails(t *testing.T) {
 	service, _ := newTestService(t)
 	id := enode.ID{31: 2}
 	remote, done := startServicePeer(t, service, id)
@@ -1085,14 +1112,11 @@ func TestServiceDiscoveryOverGeth(t *testing.T) {
 				}
 				backend.ready.Store(true)
 				backend.tip.Store(headers[index])
-				service, err := NewService(ServiceConfig{NetworkID: 42, GenesisHash: common.Hash{1}})
+				service, err := NewService(ServiceConfig{NetworkID: 42, GenesisHash: common.Hash{1}}, backend)
 				if err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { service.Close() })
-				if err := service.BindBackend(backend); err != nil {
-					t.Fatal(err)
-				}
 				stack.RegisterProtocols(service.Protocols())
 				if err := stack.Start(); err != nil {
 					t.Fatal(err)
@@ -1206,14 +1230,11 @@ func TestServiceRootRPCOverGeth(t *testing.T) {
 		service, err := NewService(ServiceConfig{
 			NetworkID:   42,
 			GenesisHash: common.Hash{1},
-		})
+		}, backend)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { service.Close() })
-		if err := service.BindBackend(backend); err != nil {
-			t.Fatal(err)
-		}
 		stack.RegisterProtocols(service.Protocols())
 		if err := stack.Start(); err != nil {
 			t.Fatal(err)

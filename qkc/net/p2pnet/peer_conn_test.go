@@ -50,9 +50,17 @@ func (r *receivedFrame) check(t *testing.T, peerID uint64, frame *wire.P2PFrame)
 }
 
 type peerTestHandler struct {
+	forwardToSlave func(*big.Int, *wire.ClusterFrame) error
 	newTip         func(uint64, *qkctypes.RootBlockHeader) error
 	getRootHeaders func(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*qkcnet.RootHeadersResult, error)
 	getRootBlocks  func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
+}
+
+func (handler *peerTestHandler) ForwardToSlave(chainID *big.Int, frame *wire.ClusterFrame) error {
+	if handler.forwardToSlave == nil {
+		return errors.New("unexpected shard frame")
+	}
+	return handler.forwardToSlave(chainID, frame)
 }
 
 func (handler *peerTestHandler) HandleNewTip(peerID uint64, tip *qkctypes.RootBlockHeader) error {
@@ -94,7 +102,6 @@ func testPeerConfig(rw *p2p.MsgPipeRW, id uint64) PeerConnConfig {
 		ReadWriter:    rw,
 		ClusterPeerID: id,
 		Handler:       &peerTestHandler{},
-		Forwarder:     func(*big.Int, *wire.ClusterFrame) error { return errors.New("unexpected shard frame") },
 	}
 }
 
@@ -116,7 +123,7 @@ func rawPeer(t *testing.T) (*PeerConn, *p2p.MsgPipeRW) {
 	local, remote := p2p.MsgPipe()
 	t.Cleanup(func() { remote.Close() })
 	cfg := testPeerConfig(local, 3)
-	cfg.Forwarder = func(_ *big.Int, frame *wire.ClusterFrame) error {
+	cfg.Handler.(*peerTestHandler).forwardToSlave = func(_ *big.Int, frame *wire.ClusterFrame) error {
 		return fmt.Errorf("forwarded unexpected opcode 0x%x", frame.Opcode)
 	}
 	return newTestPeer(t, cfg), remote
@@ -160,7 +167,6 @@ func TestPeerConnConstructionAndIdentity(t *testing.T) {
 		{"remote", func(cfg *PeerConnConfig) { cfg.Remote = nil }},
 		{"writer", func(cfg *PeerConnConfig) { cfg.ReadWriter = nil }},
 		{"reserved ID", func(cfg *PeerConnConfig) { cfg.ClusterPeerID = 0 }},
-		{"forwarder", func(cfg *PeerConnConfig) { cfg.Forwarder = nil }},
 		{"handler", func(cfg *PeerConnConfig) { cfg.Handler = nil }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -184,7 +190,7 @@ func TestPeerConnForwardsRawFrames(t *testing.T) {
 	first := newTestPeer(t, testPeerConfig(firstRW, 1))
 	secondCfg := testPeerConfig(secondRW, 2)
 	frames := make(chan receivedFrame, 2)
-	secondCfg.Forwarder = func(chainID *big.Int, frame *wire.ClusterFrame) error {
+	secondCfg.Handler.(*peerTestHandler).forwardToSlave = func(chainID *big.Int, frame *wire.ClusterFrame) error {
 		frames <- receivedFrame{chainID, frame}
 		return nil
 	}
@@ -223,7 +229,7 @@ func TestPeerConnRejectsUnregisteredForwardedOpcode(t *testing.T) {
 			defer remote.Close()
 			cfg := testPeerConfig(local, 42)
 			forwarded := make(chan *wire.ClusterFrame, 1)
-			cfg.Forwarder = func(_ *big.Int, frame *wire.ClusterFrame) error {
+			cfg.Handler.(*peerTestHandler).forwardToSlave = func(_ *big.Int, frame *wire.ClusterFrame) error {
 				forwarded <- frame
 				return errors.New("unexpected forwarding")
 			}
@@ -250,7 +256,7 @@ func TestPeerConnForwarderErrorClosesConnection(t *testing.T) {
 	first := newTestPeer(t, testPeerConfig(firstRW, 1))
 	secondCfg := testPeerConfig(secondRW, 2)
 	called := make(chan struct{}, 1)
-	secondCfg.Forwarder = func(*big.Int, *wire.ClusterFrame) error {
+	secondCfg.Handler.(*peerTestHandler).forwardToSlave = func(*big.Int, *wire.ClusterFrame) error {
 		called <- struct{}{}
 		return errors.New("forwarding failed")
 	}
@@ -271,7 +277,7 @@ func TestPeerConnRejectsOversizedFrame(t *testing.T) {
 	defer remote.Close()
 	cfg := testPeerConfig(local, 42)
 	frames := make(chan *wire.ClusterFrame, 1)
-	cfg.Forwarder = func(_ *big.Int, frame *wire.ClusterFrame) error {
+	cfg.Handler.(*peerTestHandler).forwardToSlave = func(_ *big.Int, frame *wire.ClusterFrame) error {
 		frames <- frame
 		return nil
 	}
@@ -376,7 +382,7 @@ func TestPeerShardResponseDoesNotConsumeRootRPC(t *testing.T) {
 	defer remote.Close()
 	cfg := testPeerConfig(local, 42)
 	frames := make(chan receivedFrame, 1)
-	cfg.Forwarder = func(chainID *big.Int, frame *wire.ClusterFrame) error {
+	cfg.Handler.(*peerTestHandler).forwardToSlave = func(chainID *big.Int, frame *wire.ClusterFrame) error {
 		frames <- receivedFrame{chainID, frame}
 		return nil
 	}
@@ -480,7 +486,7 @@ func TestPeerRootRejectsInvalidTraffic(t *testing.T) {
 				},
 			}
 			forwarded := make(chan struct{}, 1)
-			cfg.Forwarder = func(*big.Int, *wire.ClusterFrame) error {
+			cfg.Handler.(*peerTestHandler).forwardToSlave = func(*big.Int, *wire.ClusterFrame) error {
 				forwarded <- struct{}{}
 				return errors.New("unexpected root forwarding")
 			}
@@ -601,11 +607,10 @@ func TestGetHTransportRoundTrip(t *testing.T) {
 				Remote:        remote,
 				ReadWriter:    rw,
 				ClusterPeerID: uint64(index + 1),
-				Handler:       &peerTestHandler{},
-				Forwarder: func(chainID *big.Int, frame *wire.ClusterFrame) error {
+				Handler: &peerTestHandler{forwardToSlave: func(chainID *big.Int, frame *wire.ClusterFrame) error {
 					frames <- receivedFrame{chainID, frame}
 					return nil
-				},
+				}},
 			})
 			if err != nil {
 				return err

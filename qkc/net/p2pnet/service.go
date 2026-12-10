@@ -46,7 +46,7 @@ var errServiceClosed = errors.New("QKC peer service closed")
 // synchronization work and ignore stale or duplicate tips.
 // Backend calls must return when the owner cancels backend work at shutdown.
 type MasterBackend interface {
-	PeerRequestHandler
+	PeerHandler
 
 	// Ready reports whether cluster initialization has completed and the
 	// backend can serve peers. It must return promptly.
@@ -72,7 +72,7 @@ type ServiceConfig struct {
 }
 
 // Service owns the QKC subprotocol, peer admission and peer connections.
-// The master calls NewService and BindBackend, then registers Protocols before
+// The master calls NewService with its backend, then registers Protocols before
 // starting the node. node.Node.Start opens the network before calling the
 // master's lifecycle Start, so Run rejects peers until the backend is ready.
 type Service struct {
@@ -88,27 +88,19 @@ type Service struct {
 
 // -- Service lifecycle and protocol registration ------------------------------
 
-func NewService(cfg ServiceConfig) (*Service, error) {
+// NewService stores the backend without invoking it or starting communication.
+func NewService(cfg ServiceConfig, backend MasterBackend) (*Service, error) {
+	if backend == nil {
+		return nil, errors.New("QKC peer service has no backend")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
-		cfg:    cfg,
-		ctx:    ctx,
-		cancel: cancel,
-		peers:  make(map[uint64]*PeerConn),
+		cfg:     cfg,
+		backend: backend,
+		ctx:     ctx,
+		cancel:  cancel,
+		peers:   make(map[uint64]*PeerConn),
 	}, nil
-}
-
-// BindBackend installs the backend once, before concurrent use.
-// When the owner registers Protocols with geth, bind before starting the node.
-func (service *Service) BindBackend(backend MasterBackend) error {
-	if backend == nil {
-		return errors.New("QKC peer service has no backend")
-	}
-	if service.backend != nil {
-		return errors.New("QKC peer service already has a backend")
-	}
-	service.backend = backend
-	return nil
 }
 
 // Protocols returns the QKC subprotocol for registration before geth starts.
@@ -156,10 +148,6 @@ func (service *Service) ClosePeer(clusterPeerID uint64) {
 // -- Handshake and peer admission ---------------------------------------------
 
 func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
-	if service.backend == nil {
-		return errors.New("QKC peer service has no backend")
-	}
-
 	service.mu.Lock()
 	if service.ctx.Err() != nil {
 		service.mu.Unlock()
@@ -210,12 +198,6 @@ func (service *Service) startPeer(remote *p2p.Peer, rw p2p.MsgReadWriter, remote
 		ClusterPeerID: clusterPeerID,
 		Handler:       service.backend,
 		Logger:        service.cfg.Logger,
-		Forwarder: func(*big.Int, *wire.ClusterFrame) error {
-			// TODO: Enqueue the frame for the slave selected by ChainID.
-			// The cluster write must run outside the peer reader loop.
-			// Until then, receiving shard traffic closes the peer connection.
-			return errors.New("shard routing unavailable")
-		},
 	})
 	if err != nil {
 		return nil, err
@@ -333,7 +315,7 @@ func (service *Service) broadcast(send func(*PeerConn) error) error {
 	return nil
 }
 
-// -- Outbound business API ---------------------------------------------------
+// -- Send to external peers (P2P) ---------------------------------------------
 
 // BroadcastNewTip rejects a nil root tip, then schedules best-effort delivery to
 // active peers with a lower advertised height, without waiting for encoding or
@@ -364,4 +346,17 @@ func (service *Service) SendGetRootBlocks(ctx context.Context, clusterPeerID uin
 		return nil, err
 	}
 	return peer.SendGetRootBlocks(ctx, hashes)
+}
+
+// -- Forward from cluster to P2P ----------------------------------------------
+
+func (service *Service) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error {
+	if frame == nil {
+		return errors.New("missing peer frame")
+	}
+	peer, err := service.peerForSend(peerID)
+	if err != nil {
+		return err
+	}
+	return peer.WriteFrame(frame)
 }

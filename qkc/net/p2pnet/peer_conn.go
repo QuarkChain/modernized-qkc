@@ -33,35 +33,35 @@ import (
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
-// PeerRequestHandler handles decoded root-chain traffic from peers. Calls may
+// PeerHandler handles root-chain traffic and forwards shard frames from peers. Calls may
 // run concurrently. A returned error closes the peer connection. peerID is the
 // locally assigned cluster peer ID.
 // Retrieval handlers may return fewer items than requested. Business services
 // must bound lookup work and response bytes while gathering items, accounting
 // for the complete wire message, including SSZ offsets and the root tip.
 // PeerConn serializes handler results without automatic pagination or trimming.
-type PeerRequestHandler interface {
+type PeerHandler interface {
 	HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error
 	GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error)
 	GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error)
+
+	// ForwardToSlave receives shard traffic as internal frames. chainID selects the
+	// destination slave; the frame carries this connection's cluster peer ID and
+	// the original opcode, RPC ID, and payload without decoding it.
+	// Only registered post-handshake P2P opcodes reach this callback.
+	// It forwards frames before the reader processes the next frame. Return an
+	// error only for failures that should close the peer connection.
+	// The destination handler encodes business rejections in the RPC response
+	// when the response type defines an error code.
+	ForwardToSlave(chainID *big.Int, frame *wire.ClusterFrame) error
 }
 
 type PeerConnConfig struct {
 	Remote        *p2p.Peer
 	ReadWriter    p2p.MsgReadWriter
 	ClusterPeerID uint64
-	Handler       PeerRequestHandler
+	Handler       PeerHandler
 	Logger        log.Logger
-
-	// Forwarder receives shard traffic as internal frames. chainID selects the
-	// destination slave; the frame carries this connection's cluster peer ID and
-	// the original opcode, RPC ID, and payload without decoding it.
-	// Only registered post-handshake P2P opcodes reach this callback.
-	// It must hand off frames without blocking the reader goroutine. Return an
-	// error only for failures that should close the peer connection.
-	// The destination handler encodes business rejections in the RPC response
-	// when the response type defines an error code.
-	Forwarder func(chainID *big.Int, frame *wire.ClusterFrame) error
 }
 
 // PeerConn sends and receives frames over one established geth peer.
@@ -70,7 +70,7 @@ type PeerConn struct {
 
 	remoteID      enode.ID
 	clusterPeerID uint64
-	handler       PeerRequestHandler
+	handler       PeerHandler
 
 	tipMu   sync.RWMutex
 	lastTip *qkctypes.RootBlockHeader
@@ -82,9 +82,6 @@ type PeerConn struct {
 func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 	if cfg.ClusterPeerID == 0 {
 		return nil, errors.New("cluster peer ID must not be zero")
-	}
-	if cfg.Forwarder == nil {
-		return nil, errors.New("peer forwarder must not be nil")
 	}
 	if cfg.Handler == nil {
 		return nil, errors.New("peer handler must not be nil")
@@ -135,7 +132,7 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 				RPCID:         frame.RPCID,
 				Payload:       frame.Payload,
 			}
-			if err := cfg.Forwarder(frame.ChainID, forwarded); err != nil {
+			if err := peer.handler.ForwardToSlave(frame.ChainID, forwarded); err != nil {
 				peer.Logger().Warn("peer frame forwarding failed", "peer", peer.remoteID, "err", err)
 				peer.Close()
 			}
@@ -158,6 +155,8 @@ func (peer *PeerConn) updateRootTip(rootTip *qkctypes.RootBlockHeader) {
 		peer.lastTip = qkctypes.CopyRootBlockHeader(rootTip)
 	}
 }
+
+// -- Send to external peer (P2P) ----------------------------------------------
 
 // SendNewTip announces the master's root tip with ChainID zero and no shard tip.
 // Tips at or below the peer's advertised height are skipped.
@@ -241,6 +240,8 @@ func (peer *PeerConn) SendGetRootBlocks(ctx context.Context, hashes []common.Has
 	}
 	return blocks, nil
 }
+
+// -- Receive from external peer: root-chain handlers --------------------------
 
 func (peer *PeerConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, error) {
 	command := req.(*wire.NewTipCommand)

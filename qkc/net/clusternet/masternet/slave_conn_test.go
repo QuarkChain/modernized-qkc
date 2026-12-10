@@ -38,6 +38,14 @@ import (
 
 type slaveHandlerFunc struct {
 	addShardBlockHeader func(*big.Int, *types.Header, *uint256.Int) error
+	forwardToPeer       func(uint64, *wire.P2PFrame) error
+}
+
+func (handler slaveHandlerFunc) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error {
+	if handler.forwardToPeer != nil {
+		return handler.forwardToPeer(peerID, frame)
+	}
+	return nil
 }
 
 func (handler slaveHandlerFunc) AddShardBlockHeader(source *big.Int, header *types.Header, amount *uint256.Int) error {
@@ -64,7 +72,7 @@ func headerRequest(t *testing.T) *wire.AddShardBlockHeaderRequest {
 	return &wire.AddShardBlockHeaderRequest{ShardBlockHeader: encoded, CoinbaseAmount: uint256.Int{9}}
 }
 
-func newSlaveTestPair(t *testing.T, chainID *big.Int, handler SlaveRequestHandler, peerHandlers map[byte]conn.TypedHandler) (*SlaveConn, *conn.BaseConn) {
+func newSlaveTestPair(t *testing.T, chainID *big.Int, handler SlaveHandler, peerHandlers map[byte]conn.TypedHandler) (*SlaveConn, *conn.BaseConn) {
 	t.Helper()
 	local, remote := net.Pipe()
 	if handler == nil {
@@ -403,10 +411,20 @@ func TestSlaveConnContextErrorsKeepConnection(t *testing.T) {
 
 func TestSlaveConnPeerFramesDoNotReachLocalDispatch(t *testing.T) {
 	received := make(chan *types.Header, 2)
-	sc, peer := newSlaveTestPair(t, big.NewInt(1), slaveHandlerFunc{addShardBlockHeader: func(_ *big.Int, header *types.Header, _ *uint256.Int) error {
-		received <- header
-		return nil
-	}}, nil)
+	routed := make(chan *wire.P2PFrame, 3)
+	sc, peer := newSlaveTestPair(t, big.NewInt(1), slaveHandlerFunc{
+		addShardBlockHeader: func(_ *big.Int, header *types.Header, _ *uint256.Int) error {
+			received <- header
+			return nil
+		},
+		forwardToPeer: func(peerID uint64, frame *wire.P2PFrame) error {
+			if peerID != 42 || frame.ChainID.Cmp(big.NewInt(1)) != 0 {
+				t.Errorf("incorrect routing: peer %v, chain %v", peerID, frame.ChainID)
+			}
+			routed <- frame
+			return errors.New("peer disconnected")
+		},
+	}, nil)
 	forwarded := &wire.AddShardBlockHeaderRequest{ShardBlockHeader: wire.Data{1}}
 	payload, err := forwarded.MarshalSSZ()
 	if err != nil {
@@ -419,6 +437,14 @@ func TestSlaveConnPeerFramesDoNotReachLocalDispatch(t *testing.T) {
 	} {
 		if err := peer.WriteFrame(frame); err != nil {
 			t.Fatal(err)
+		}
+		select {
+		case got := <-routed:
+			if got.Opcode != frame.Opcode || got.RPCID != frame.RPCID || string(got.Payload) != string(frame.Payload) {
+				t.Fatalf("altered forwarded frame: %+v", got)
+			}
+		case <-slaveTestContext(t).Done():
+			t.Fatal("peer frame was not forwarded")
 		}
 	}
 	local := headerRequest(t)

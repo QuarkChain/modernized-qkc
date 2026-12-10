@@ -35,21 +35,24 @@ import (
 	"github.com/holiman/uint256"
 )
 
-// SlaveRequestHandler serves requests received from slaves. Calls may run
-// concurrently. Return *wire.RemoteError for business rejections; other errors
-// close the connection. sourceChainID is an independent copy of the configured
+// SlaveHandler handles business requests and forwards peer frames from slaves.
+// Calls may run concurrently. Business methods return *wire.RemoteError for
+// rejections; other business errors close the connection. sourceChainID is an independent copy of the configured
 // remote chain ID. The owner completes PING identity verification, slave
 // interconnection, and cluster initialization before starting business activity;
 // this connection does not maintain a separate handshake gate for handlers.
-type SlaveRequestHandler interface {
+type SlaveHandler interface {
 	AddShardBlockHeader(sourceChainID *big.Int, header *types.Header, coinbaseAmount *uint256.Int) error
+
+	// ForwardToPeer sends a frame using the source slave chain ID.
+	ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error
 }
 
 // SlaveConnConfig configures the master's connection to a slave.
 type SlaveConnConfig struct {
 	Conn          net.Conn
 	RemoteChainID *big.Int
-	Handler       SlaveRequestHandler
+	Handler       SlaveHandler
 	Logger        log.Logger
 }
 
@@ -60,7 +63,7 @@ type SlaveConn struct {
 	*conn.BaseConn
 
 	remoteChainID *big.Int
-	handler       SlaveRequestHandler
+	handler       SlaveHandler
 }
 
 // NewSlaveConn wraps a TCP connection without starting it. On error the caller
@@ -101,6 +104,8 @@ func NewSlaveConn(cfg SlaveConnConfig) (*SlaveConn, error) {
 func (sc *SlaveConn) RemoteChainID() *big.Int {
 	return new(big.Int).Set(sc.remoteChainID)
 }
+
+// -- Send to slave (cluster) --------------------------------------------------
 
 // SendPing verifies that the slave's PONG matches its configured chain ID.
 // The first PING checks identity without a root tip. After all slaves connect
@@ -274,17 +279,28 @@ func (sc *SlaveConn) SendGetUnconfirmedHeaders(ctx context.Context) ([]*types.He
 	return headers, nil
 }
 
+// -- Receive from slave: forward to external peers (P2P) -----------------------
+
 // routeFrame consumes peer traffic so it cannot enter local RPC dispatch.
 func (sc *SlaveConn) routeFrame(frame wire.Frame) bool {
-	if frame.(*wire.ClusterFrame).ClusterPeerID == 0 {
+	peerFrame := frame.(*wire.ClusterFrame)
+	if peerFrame.ClusterPeerID == 0 {
 		return false
 	}
 
-	// TODO: Forward nonzero ClusterPeerID frames when peer routing is implemented.
+	forwarded := &wire.P2PFrame{
+		ChainID: sc.RemoteChainID(),
+		Opcode:  peerFrame.Opcode,
+		RPCID:   peerFrame.RPCID,
+		Payload: peerFrame.Payload,
+	}
+	if err := sc.handler.ForwardToPeer(peerFrame.ClusterPeerID, forwarded); err != nil {
+		sc.Logger().Debug("dropping peer frame", "chain", sc.remoteChainID, "peer", peerFrame.ClusterPeerID, "err", err)
+	}
 	return true
 }
 
-// ── topology & shard activation handlers ───────────────────────────────────
+// -- Receive from slave: business handlers ------------------------------------
 
 func (sc *SlaveConn) handleAddShardBlockHeader(req wire.SSZMessage) (wire.SSZMessage, error) {
 	request := req.(*wire.AddShardBlockHeaderRequest)
