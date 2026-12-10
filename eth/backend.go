@@ -217,7 +217,7 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 	if err != nil {
 		return nil, err
 	}
-	if stack.Config().StartSimulatedMining && (chainConfig.QuarkChain == nil || chainConfig.QuarkChain.ConsensusType != params.ConsensusSimulate) {
+	if stack.Config().StartLocalMining && (chainConfig.QuarkChain == nil || chainConfig.QuarkChain.ConsensusType != params.ConsensusSimulate) {
 		return nil, errors.New("local simulated mining requires POW_SIMULATE")
 	}
 	// QKC does not use geth sync: the handler and downloader are never started.
@@ -443,7 +443,7 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 		}
 		shardChain := shard.NewShardChain(chainDb, eth.blockchain, eth.miner)
 		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
-		if stack.Config().StartSimulatedMining {
+		if stack.Config().StartLocalMining {
 			minerConfig.Search = mining.NewSimulatedSearch(3 * time.Second)
 		}
 		eth.shard, eth.powMiner, err = shard.NewWithMiner(shardChain, eth.clusterClient, minerConfig)
