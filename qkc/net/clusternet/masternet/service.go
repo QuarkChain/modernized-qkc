@@ -53,9 +53,9 @@ const (
 // Service owns master-to-slave connections, not root-chain or mining resources.
 // Assembly is NewService -> root.New(client=Service) -> Start(rootChain),
 // coordinated by master.Backend.
-// Start launches cluster initialization. WaitForInitialization waits for identity
-// checks and slave interconnection. Reports can arrive after interconnection
-// while the owner's RootChain.Init is waiting for shard checkpoints.
+// Start launches cluster initialization; WaitForInitialization waits for identity
+// checks and slave interconnection. The owner then calls RootChain.Init, which
+// initializes shards through Ping, before starting normal business activity.
 // Startup is attempted once; failures request node shutdown; the owner calls Stop
 // to drain connections.
 // Initial TCP dials retry until connected or stopped. Established connections
@@ -389,10 +389,7 @@ func (s *Service) GetRootChainStakes(ctx context.Context, chainID *big.Int, addr
 
 // -- Request handlers calling business methods -------------------------------
 
-// AddShardBlockHeader forwards reports after cluster identity checks and interconnection.
+// AddShardBlockHeader forwards the slave report to the backend.
 func (s *Service) AddShardBlockHeader(chainID *big.Int, header *types.Header, amount *uint256.Int) error {
-	if !s.IsActive() {
-		return errors.New("master service is not ready")
-	}
 	return s.backend.AddShardBlockHeader(chainID, header, amount)
 }

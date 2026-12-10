@@ -481,7 +481,7 @@ func TestBackendBecomesReadyAfterCheckpointInitialization(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	cfg, slave := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
+	cfg, _ := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
 		close(entered)
 		<-release
 		return nil
@@ -496,16 +496,6 @@ func TestBackendBecomesReadyAfterCheckpointInitialization(t *testing.T) {
 	case <-entered:
 	case <-testContext(t).Done():
 		t.Fatal("initialization did not begin")
-	}
-	// The report must reach the database while the checkpoint PONG is pending.
-	header := cfg.Slaves[0].Genesis.ToBlock().Header()
-	header.Number = big.NewInt(1)
-	wantAmount := uint256.NewInt(42)
-	if err := slave.SendShardBlockHeaderToMaster(testContext(t), header, wantAmount); err != nil {
-		t.Fatalf("report before PONG: %v", err)
-	}
-	if amount, err := b.RootChain().GetShardBlockCoinbaseAmount(header.Hash()); err != nil || amount == nil || amount.Cmp(wantAmount) != 0 {
-		t.Fatalf("report was not persisted before PONG: %v, %v", amount, err)
 	}
 	if b.Ready() {
 		t.Fatal("ready before shard acknowledgment")
