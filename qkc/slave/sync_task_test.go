@@ -145,6 +145,20 @@ func (c *taskClient) SendShardBlockHeaderToMaster(ctx context.Context, header *t
 	return nil
 }
 
+func (*taskClient) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+	return nil
+}
+
+func (*taskClient) BroadcastTransactions(types.Transactions, ...uint64) error { return nil }
+
+func (*taskClient) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
+	return nil, errors.New("unexpected cluster shard header request")
+}
+
+func (*taskClient) SendGetShardBlocks(context.Context, uint64, []common.Hash) ([]*types.Block, error) {
+	return nil, errors.New("unexpected cluster shard block request")
+}
+
 // taskPeer records requests and allows each test to replace remote responses or timing.
 type taskPeer struct {
 	blocks        map[common.Hash]*types.Block
