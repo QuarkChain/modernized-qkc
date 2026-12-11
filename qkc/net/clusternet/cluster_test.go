@@ -326,13 +326,13 @@ func (cluster *mockCluster) start(t *testing.T, ctx context.Context) {
 			LocalChainID:       chainIDs[index],
 			ConfiguredChainIDs: chainIDs,
 			Shutdown:           slave.Shutdown,
-		})
+		}, slave)
 		if err != nil {
 			t.Fatal(err)
 		}
 		slave.service = service
 		t.Cleanup(func() { service.Stop() })
-		if err := service.Start(slave); err != nil {
+		if err := service.Start(); err != nil {
 			t.Fatal(err)
 		}
 		addr := service.Addr().(*net.TCPAddr)

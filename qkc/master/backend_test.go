@@ -106,11 +106,11 @@ func newTestConfig(t *testing.T, shard *testShard) (*config.MasterConfig, *slave
 	s, err := slavenet.NewService(slavenet.ServiceConfig{
 		ListenAddr: "127.0.0.1:0", LocalChainID: chain.ChainIDs[0],
 		ConfiguredChainIDs: chain.ChainIDs, Shutdown: func() {},
-	})
+	}, shard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(shard); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Stop() })

@@ -97,6 +97,11 @@ func startQKCBackend(t *testing.T, stack *node.Node, config *ethconfig.Config) *
 	if err := stack.Start(); err != nil {
 		t.Fatal(err)
 	}
+	if backend.isQKC() {
+		if client, ok := backend.clusterClient.(*mockClusterClient); !ok || client.Backend != backend {
+			t.Fatal("cluster client is not bound to the Ethereum backend")
+		}
+	}
 	return backend
 }
 

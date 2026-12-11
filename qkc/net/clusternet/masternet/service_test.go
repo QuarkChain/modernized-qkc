@@ -153,11 +153,11 @@ func serviceClusterWithIDs(t *testing.T, ids []*big.Int) ([]*slavenet.Service, [
 	cfg := ServiceConfig{ConfiguredChainIDs: ids, Shutdown: noopShutdown}
 	for i := range slaves {
 		b := &serviceShard{id: int64(i + 1)}
-		s, err := slavenet.NewService(slavenet.ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: ids[i], ConfiguredChainIDs: ids, Shutdown: noopShutdown})
+		s, err := slavenet.NewService(slavenet.ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: ids[i], ConfiguredChainIDs: ids, Shutdown: noopShutdown}, b)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Start(b); err != nil {
+		if err := s.Start(); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { s.Stop() })
@@ -500,14 +500,14 @@ func TestServiceInterconnectionFailure(t *testing.T) {
 	// Slave 1 accepts its master but does not allow the advertised remote chain.
 	_, shards, cfg := serviceCluster(t, 1)
 	ids := []*big.Int{big.NewInt(1), big.NewInt(2)}
+	backend := &serviceShard{id: 2}
 	second, err := slavenet.NewService(slavenet.ServiceConfig{
 		ListenAddr: "127.0.0.1:0", LocalChainID: ids[1], ConfiguredChainIDs: ids, Shutdown: noopShutdown,
-	})
+	}, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := &serviceShard{id: 2}
-	if err := second.Start(backend); err != nil {
+	if err := second.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { second.Stop() })
@@ -902,11 +902,11 @@ func TestServiceDialRetry(t *testing.T) {
 				slave, err := slavenet.NewService(slavenet.ServiceConfig{
 					ListenAddr: addr.String(), LocalChainID: big.NewInt(1),
 					ConfiguredChainIDs: cfg.ConfiguredChainIDs, Shutdown: noopShutdown,
-				})
+				}, &serviceShard{id: 1})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := slave.Start(&serviceShard{id: 1}); err != nil {
+				if err := slave.Start(); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { slave.Stop() })
