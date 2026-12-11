@@ -227,8 +227,9 @@ func (p *PoSW) verifyBody(chain RootChainReader, block *qkctypes.RootBlock, pare
 			}
 			previousHash = hash
 		}
-		// Shards have already validated block heights. Each group must extend the
-		// parent root's confirmation, with later headers linked to their predecessors.
+		// Shards have already validated block heights. The first header's ParentHash
+		// must match the shard block last confirmed by the parent root. Each later
+		// header's ParentHash must match the preceding header's hash in this group.
 		if header.ParentHash != previousHash {
 			return errors.New("shard headers do not continue the previous header by hash")
 		}
