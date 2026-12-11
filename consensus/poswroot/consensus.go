@@ -27,7 +27,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
 	posw "github.com/ethereum/go-ethereum/consensus/poswshard"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
@@ -178,10 +177,7 @@ func (p *PoSW) verifyBody(chain RootChainReader, block *qkctypes.RootBlock, pare
 	if qkctypes.CalcShardHeaderHash(headers) != block.ShardHeaderHash() {
 		return errors.New("invalid root shard header hash")
 	}
-	// Computing the reward also requires a reported coinbase amount for every shard
-	// block, confirming that each has passed shard validation. Reject unknown shard
-	// blocks here before the checks below use their fields or follow PrevRootBlock
-	// references through root ancestors.
+	// Computing the reward requires a reported coinbase amount for every shard block.
 	amount, err := p.coinbaseAmount(chain, block)
 	if err != nil {
 		return err
@@ -190,22 +186,31 @@ func (p *PoSW) verifyBody(chain RootChainReader, block *qkctypes.RootBlock, pare
 		return errors.New("invalid root coinbase amount")
 	}
 	isAncestor := NewRootAncestorCheck(context.Background(), chain, parent)
-	var previous *types.Header
 	var previousHash common.Hash
 	var chainID *big.Int
 	var count uint64
 	for i, header := range headers {
 		hash := header.Hash()
-		extra, err := header.QKCExtra()
+		// Here, check that the shard block has been validated, inserted and reported by the shard.
+		// The checks below enforce root-level constraints that shard validation cannot
+		// cover, including header continuity, per-shard counts and root ancestry.
+		validated, err := isValidatedByShard(chain, hash)
 		if err != nil {
 			return fmt.Errorf("shard header %d: %w", i, err)
+		}
+		if !validated {
+			return fmt.Errorf("unknown shard block: %s", hash)
 		}
 		// A root cannot confirm a shard block created after that root.
 		if header.Time > block.Time() {
 			return errors.New("shard timestamp is later than root timestamp")
 		}
-		// Group shard headers by increasing chain ID, with consecutive block numbers
-		// within each group. Reject chain IDs not configured for this network.
+		extra, err := header.QKCExtra()
+		if err != nil {
+			return fmt.Errorf("shard header %d: %w", i, err)
+		}
+		// Group shard headers by increasing chain ID. Reject chain IDs not configured
+		// for this network.
 		if chainID != nil && extra.ChainID.Cmp(chainID) < 0 {
 			return errors.New("shard headers must be grouped by increasing chain ID")
 		}
@@ -220,15 +225,12 @@ func (p *PoSW) verifyBody(chain RootChainReader, block *qkctypes.RootBlock, pare
 			if !ok || hash == (common.Hash{}) {
 				return errors.New("missing parent root shard confirmation")
 			}
-			previousHash, previous = hash, nil
+			previousHash = hash
 		}
-		// The first header's ParentHash must match the shard block last confirmed
-		// by the parent root. Shard validation has already checked its block number.
-		// Each later header must point to the preceding header in this group and
-		// have a block number exactly one higher.
-		if header.Number == nil || header.ParentHash != previousHash ||
-			(previous != nil && header.Number.Cmp(new(big.Int).Add(previous.Number, common.Big1)) != 0) {
-			return errors.New("shard headers do not continue the previous header by height and hash")
+		// Shards have already validated block heights. Each group must extend the
+		// parent root's confirmation, with later headers linked to their predecessors.
+		if header.ParentHash != previousHash {
+			return errors.New("shard headers do not continue the previous header by hash")
 		}
 		count++
 		// A root block must include at most MaxBlocksPerRootBlock shard headers
@@ -245,9 +247,20 @@ func (p *PoSW) verifyBody(chain RootChainReader, block *qkctypes.RootBlock, pare
 		if !sameChain {
 			return errors.New("shard previous root is not an ancestor of the parent root")
 		}
-		previousHash, previous = hash, header
+		previousHash = hash
 	}
 	return nil
+}
+
+// isValidatedByShard checks for a reported coinbase amount, which means the
+// shard has validated and successfully inserted the block. A non-nil zero
+// amount is valid; nil means no shard validation report is available.
+func isValidatedByShard(chain RootChainReader, hash common.Hash) (bool, error) {
+	amount, err := chain.GetShardBlockCoinbaseAmount(hash)
+	if err != nil {
+		return false, err
+	}
+	return amount != nil, nil
 }
 
 // NewRootAncestorCheck returns a function that checks whether a root hash is the

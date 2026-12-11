@@ -376,8 +376,35 @@ func TestShardHeaderRules(t *testing.T) {
 	}
 }
 
+func TestIsValidatedByShard(t *testing.T) {
+	failure := errors.New("read failed")
+	for _, test := range []struct {
+		name      string
+		amount    *uint256.Int
+		err       error
+		validated bool
+	}{
+		{name: "unreported"},
+		{name: "zero reward", amount: uint256.NewInt(0), validated: true},
+		{name: "nonzero reward", amount: uint256.NewInt(1), validated: true},
+		{name: "read error", amount: uint256.NewInt(1), err: failure},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hash := common.Hash{1}
+			chain := &testChain{
+				shardAmounts:   map[common.Hash]*uint256.Int{hash: test.amount},
+				shardAmountErr: test.err,
+			}
+			validated, err := isValidatedByShard(chain, hash)
+			if validated != test.validated || !errors.Is(err, test.err) {
+				t.Fatalf("got (%v, %v), want (%v, %v)", validated, err, test.validated, test.err)
+			}
+		})
+	}
+}
+
 // After the first header joins the parent's confirmation, every later header
-// in the same group must continue both the height and parent hash.
+// in the same group must continue the parent hash; shards validate heights.
 func TestShardHeadersWithinGroup(t *testing.T) {
 	f := newFixture(t, nil)
 	// Start from a non-genesis confirmation to check the parent-root boundary
@@ -394,20 +421,12 @@ func TestShardHeadersWithinGroup(t *testing.T) {
 	if err := f.verifyUnsealed(block); err != nil {
 		t.Fatalf("valid shard sequence: %v", err)
 	}
-	for _, name := range []string{"parent", "height"} {
-		t.Run(name, func(t *testing.T) {
-			header := types.CopyHeader(next)
-			if name == "parent" {
-				header.ParentHash = common.Hash{1}
-			} else {
-				header.Number.Add(header.Number, common.Big1)
-			}
-			f.chain.shardAmounts[header.Hash()] = uint256.NewInt(1)
-			candidate := qkctypes.NewRootBlock(block.Header(), qkctypes.ShardBlockHeaders{first, header}, nil)
-			if err := f.verifyUnsealed(candidate); err == nil || !strings.Contains(err.Error(), "continue") {
-				t.Fatalf("error %v, want invalid within-group link", err)
-			}
-		})
+	header := types.CopyHeader(next)
+	header.ParentHash = common.Hash{1}
+	f.chain.shardAmounts[header.Hash()] = uint256.NewInt(1)
+	candidate := qkctypes.NewRootBlock(block.Header(), qkctypes.ShardBlockHeaders{first, header}, nil)
+	if err := f.verifyUnsealed(candidate); err == nil || !strings.Contains(err.Error(), "continue") {
+		t.Fatalf("error %v, want invalid within-group link", err)
 	}
 }
 
