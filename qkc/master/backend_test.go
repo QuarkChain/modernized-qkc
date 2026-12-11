@@ -106,11 +106,11 @@ func newTestConfig(t *testing.T, shard *testShard) (*config.MasterConfig, *slave
 	s, err := slavenet.NewService(slavenet.ServiceConfig{
 		ListenAddr: "127.0.0.1:0", LocalChainID: chain.ChainIDs[0],
 		ConfiguredChainIDs: chain.ChainIDs, Shutdown: func() {},
-	})
+	}, shard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(shard); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Stop() })
@@ -273,6 +273,9 @@ func TestBackendStartupAndReports(t *testing.T) {
 	waitBackendReady(t, b)
 	if !b.Ready() || shard.inits.Load() != 1 {
 		t.Fatal("missing shard initialization")
+	}
+	if err := b.powMiner.StartLocalMining(); err == nil {
+		t.Fatal("root miner accepted local mining with StartLocalMining disabled")
 	}
 	if stack.Server().DiscoveryV4() != nil || stack.Server().DiscoveryV5() != nil {
 		t.Fatal("master started discovery despite NoDiscovery")
