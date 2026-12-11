@@ -41,12 +41,16 @@ import (
 var _ root.P2PClient = (*Service)(nil)
 
 type serviceTestBackend struct {
-	ready         atomic.Bool
-	checkReady    func() bool
-	tip           atomic.Pointer[qkctypes.RootBlockHeader]
-	newTip        func(uint64, *qkctypes.RootBlockHeader) error
-	peerClosed    func(uint64)
-	getRootBlocks func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
+	ctx                context.Context
+	cancel             context.CancelFunc
+	ready              atomic.Bool
+	checkReady         func() bool
+	tip                atomic.Pointer[qkctypes.RootBlockHeader]
+	newTip             func(uint64, *qkctypes.RootBlockHeader) error
+	peerClosed         func(uint64)
+	createVirtualConn  func(uint64) error
+	destroyVirtualConn func(uint64) error
+	getRootBlocks      func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
 }
 
 func (backend *serviceTestBackend) Ready() bool {
@@ -70,6 +74,20 @@ func (backend *serviceTestBackend) HandlePeerClosed(peerID uint64) {
 	}
 }
 
+func (backend *serviceTestBackend) CreateVirtualConn(peerID uint64) error {
+	if backend.createVirtualConn != nil {
+		return backend.createVirtualConn(peerID)
+	}
+	return nil
+}
+
+func (backend *serviceTestBackend) DestroyVirtualConn(peerID uint64) error {
+	if backend.destroyVirtualConn != nil {
+		return backend.destroyVirtualConn(peerID)
+	}
+	return nil
+}
+
 func (backend *serviceTestBackend) GetRootHeaders(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*qkcnet.RootHeadersResult, error) {
 	return nil, errors.New("unexpected root header request")
 }
@@ -83,7 +101,8 @@ func (backend *serviceTestBackend) GetRootBlocks(source uint64, hashes []common.
 
 func newTestService(t *testing.T) (*Service, *serviceTestBackend) {
 	t.Helper()
-	backend := &serviceTestBackend{}
+	ctx, cancel := context.WithCancel(context.Background())
+	backend := &serviceTestBackend{ctx: ctx, cancel: cancel}
 	backend.ready.Store(true)
 	backend.tip.Store(&qkctypes.RootBlockHeader{Number: 1})
 	backend.newTip = func(uint64, *qkctypes.RootBlockHeader) error { return nil }
@@ -93,7 +112,10 @@ func newTestService(t *testing.T) (*Service, *serviceTestBackend) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { service.Close() })
+	t.Cleanup(func() {
+		backend.cancel()
+		service.Close()
+	})
 	if err := service.BindBackend(backend); err != nil {
 		t.Fatal(err)
 	}
@@ -479,6 +501,7 @@ func TestServiceBroadcastsNewTip(t *testing.T) {
 		remotes[await(t, active)] = remote
 	}
 	tip := &qkctypes.RootBlockHeader{Number: 2, Extra: []byte{1}}
+	tip.TotalDifficulty.SetUint64(1)
 	sent := make(chan error, 1)
 	go func() { sent <- service.BroadcastNewTip(tip) }()
 	if err := await(t, sent); err != nil {
@@ -519,6 +542,84 @@ func TestServiceBroadcastsNewTip(t *testing.T) {
 	}
 }
 
+func TestServiceBroadcastFiltersPeerTips(t *testing.T) {
+	for _, test := range []struct {
+		name               string
+		announcementHeight uint32
+		announcementTD     uint64
+		localHeight        uint32
+		localTD            uint64
+		repeats            int
+		wantSend           bool
+	}{
+		{name: "lower height heavier tip", localHeight: 9, localTD: 6, wantSend: true},
+		{name: "same height heavier tip", localHeight: 10, localTD: 6, wantSend: true},
+		{name: "higher height heavier tip", localHeight: 11, localTD: 6, repeats: 2, wantSend: true},
+		{name: "higher height same difficulty", localHeight: 11, localTD: 5},
+		{name: "higher height lower difficulty", localHeight: 11, localTD: 4},
+		{name: "new announcement", announcementHeight: 20, announcementTD: 6, localHeight: 20, localTD: 6},
+		{name: "heavier shorter announcement", announcementHeight: 5, announcementTD: 7, localHeight: 6, localTD: 6},
+		{name: "stale announcement", announcementHeight: 30, announcementTD: 4, localHeight: 11, localTD: 6, wantSend: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				service, backend := newTestService(t)
+				active := make(chan uint64, 1)
+				backend.newTip = func(peerID uint64, _ *qkctypes.RootBlockHeader) error {
+					active <- peerID
+					return nil
+				}
+				remote, _ := startServicePeer(t, service, enode.ID{31: 2})
+				defer remote.Close()
+				helloTip := &qkctypes.RootBlockHeader{Number: 10}
+				helloTip.TotalDifficulty.SetUint64(5)
+				replyServiceHello(t, remote, readServiceHello(t, remote), helloTip)
+				peerID := await(t, active)
+				if test.announcementTD != 0 {
+					tip := &qkctypes.RootBlockHeader{Number: test.announcementHeight}
+					tip.TotalDifficulty.SetUint64(test.announcementTD)
+					encoded, err := tip.MarshalSSZ()
+					if err != nil {
+						t.Fatal(err)
+					}
+					sendRaw(t, remote, byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{RootTip: encoded})
+					await(t, active)
+				}
+				for range max(1, test.repeats) {
+					type readResult struct {
+						frame wire.Frame
+						err   error
+					}
+					received := make(chan readResult, 1)
+					go func() {
+						frame, err := (&Transport{rw: remote}).ReadFrame()
+						received <- readResult{frame, err}
+					}()
+					localTip := &qkctypes.RootBlockHeader{Number: test.localHeight}
+					localTip.TotalDifficulty.SetUint64(test.localTD)
+					if err := service.BroadcastNewTip(localTip); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+					select {
+					case result := <-received:
+						if !test.wantSend || result.err != nil || result.frame.GetOpcode() != byte(wire.CommandOpNewTip) {
+							t.Fatalf("broadcast returned frame %v, error %v; want send %t", result.frame, result.err, test.wantSend)
+						}
+					default:
+						if test.wantSend {
+							t.Fatal("missing root tip announcement")
+						}
+					}
+				}
+				if _, err := service.peerForSend(peerID); err != nil {
+					t.Fatalf("tip filtering closed peer: %v", err)
+				}
+			})
+		})
+	}
+}
+
 func TestServiceBroadcastIgnoresPeerWriteErrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, backend := newTestService(t)
@@ -537,7 +638,9 @@ func TestServiceBroadcastIgnoresPeerWriteErrors(t *testing.T) {
 		}
 
 		sent := make(chan error, 1)
-		go func() { sent <- service.BroadcastNewTip(new(qkctypes.RootBlockHeader)) }()
+		tip := &qkctypes.RootBlockHeader{Number: 1}
+		tip.TotalDifficulty.SetUint64(1)
+		go func() { sent <- service.BroadcastNewTip(tip) }()
 		if err := await(t, sent); err != nil {
 			t.Fatal(err)
 		}
@@ -665,7 +768,7 @@ func TestServiceCloseRejectsStartAfterHandshake(t *testing.T) {
 	if err := service.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if peer, err := service.startPeer(gethPeer, local); peer != nil || !errors.Is(err, errServiceClosed) {
+	if peer, err := service.startPeer(gethPeer, local, nil); peer != nil || !errors.Is(err, errServiceClosed) {
 		t.Fatalf("start after Close returned peer %v and error %v", peer, err)
 	}
 	if count := countServicePeers(service); count != 0 {
@@ -699,6 +802,144 @@ func TestServiceCloseRacesPeerAdmission(t *testing.T) {
 			t.Fatalf("registered %d peers after Close", count)
 		}
 	})
+}
+
+func TestServiceNotifiesBeforeDestroyingVirtualConnections(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, backend := newTestService(t)
+		active := make(chan uint64, 1)
+		backend.newTip = func(peerID uint64, _ *qkctypes.RootBlockHeader) error {
+			active <- peerID
+			return nil
+		}
+		notified := make(chan uint64, 1)
+		backend.peerClosed = func(peerID uint64) { notified <- peerID }
+		destroying := make(chan uint64, 1)
+		destroyCtx, release := context.WithCancel(t.Context())
+		defer release()
+		backend.destroyVirtualConn = func(peerID uint64) error {
+			destroying <- peerID
+			<-destroyCtx.Done()
+			return nil
+		}
+		remote, done := startServicePeer(t, service, enode.ID{31: 2})
+		replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
+		peerID := await(t, active)
+		remote.Close()
+		if got := await(t, destroying); got != peerID {
+			t.Fatalf("destroying peer %d, want %d", got, peerID)
+		}
+		select {
+		case got := <-notified:
+			if got != peerID {
+				t.Fatalf("closed peer %d, want %d", got, peerID)
+			}
+		default:
+			t.Fatal("peer notification waited for virtual connection destruction")
+		}
+		if countServicePeers(service) != 1 {
+			t.Fatal("peer ID released before virtual connections were destroyed")
+		}
+		release()
+		if err := await(t, done); !errors.Is(err, io.EOF) {
+			t.Fatalf("closed peer returned %v, want EOF", err)
+		}
+		if countServicePeers(service) != 0 {
+			t.Fatal("peer ID retained after cleanup")
+		}
+	})
+}
+
+func TestServiceVirtualConnACKWait(t *testing.T) {
+	for _, operation := range []string{"create", "destroy"} {
+		for _, finish := range []string{"ack", "close"} {
+			t.Run(operation+"/"+finish, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					service, backend := newTestService(t)
+					active := make(chan uint64, 2)
+					backend.newTip = func(peerID uint64, _ *qkctypes.RootBlockHeader) error {
+						active <- peerID
+						return nil
+					}
+					waiting := make(chan struct{})
+					release := make(chan struct{})
+					result := make(chan error, 1)
+					waitForACK := func(_ uint64) error {
+						select {
+						case <-waiting:
+							return nil // Subsequent connections receive their ACK immediately.
+						default:
+							close(waiting)
+						}
+						if _, deadline := backend.ctx.Deadline(); deadline {
+							t.Error("virtual connection RPC has a deadline")
+						}
+						var err error
+						select {
+						case <-release:
+						case <-backend.ctx.Done():
+							err = backend.ctx.Err()
+						}
+						result <- err
+						return err
+					}
+					if operation == "create" {
+						backend.createVirtualConn = waitForACK
+					} else {
+						backend.destroyVirtualConn = waitForACK
+					}
+					id := enode.ID{31: 2}
+					remote, done := startServicePeer(t, service, id)
+					replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
+					if operation == "destroy" {
+						await(t, active)
+						remote.Close()
+					}
+					await(t, waiting)
+					time.Sleep(time.Minute)
+					select {
+					case err := <-result:
+						t.Fatalf("ACK wait ended before acknowledgment: %v", err)
+					default:
+					}
+					if countServicePeers(service) != 1 {
+						t.Fatal("peer ID released while waiting for ACK")
+					}
+					if finish == "close" {
+						backend.cancel()
+						if err := service.Close(); err != nil {
+							t.Fatal(err)
+						}
+						if err := await(t, result); !errors.Is(err, context.Canceled) {
+							t.Fatalf("ACK wait after Close: %v", err)
+						}
+						return
+					}
+					close(release)
+					if err := await(t, result); err != nil {
+						t.Fatal(err)
+					}
+					if operation == "create" {
+						if got := await(t, active); got != 2 {
+							t.Fatalf("admitted peer %d, want 2", got)
+						}
+						remote.Close()
+					}
+					if err := await(t, done); !errors.Is(err, io.EOF) {
+						t.Fatalf("peer cleanup returned %v, want EOF", err)
+					}
+					if countServicePeers(service) != 0 {
+						t.Fatal("peer ID retained after cleanup")
+					}
+					reconnected, _ := startServicePeer(t, service, id)
+					replyServiceHello(t, reconnected, readServiceHello(t, reconnected), new(qkctypes.RootBlockHeader))
+					if got := await(t, active); got != 2 {
+						t.Fatalf("reconnected peer %d, want 2", got)
+					}
+				})
+			})
+		}
+	}
 }
 
 func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
@@ -917,6 +1158,7 @@ func TestServiceDiscoveryOverGeth(t *testing.T) {
 				}
 			}
 			announced := &qkctypes.RootBlockHeader{Number: 20}
+			announced.TotalDifficulty.SetUint64(20)
 			if err := services[0].BroadcastNewTip(announced); err != nil {
 				t.Fatal(err)
 			}
