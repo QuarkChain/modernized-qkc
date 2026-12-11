@@ -274,6 +274,9 @@ func TestBackendStartupAndReports(t *testing.T) {
 	if !b.Ready() || shard.inits.Load() != 1 {
 		t.Fatal("missing shard initialization")
 	}
+	if err := b.powMiner.StartLocalMining(); err == nil {
+		t.Fatal("root miner accepted local mining with StartLocalMining disabled")
+	}
 	if stack.Server().DiscoveryV4() != nil || stack.Server().DiscoveryV5() != nil {
 		t.Fatal("master started discovery despite NoDiscovery")
 	}
