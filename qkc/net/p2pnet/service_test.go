@@ -565,6 +565,7 @@ func TestServiceBroadcastsNewTip(t *testing.T) {
 		remotes[await(t, active)] = remote
 	}
 	tip := &qkctypes.RootBlockHeader{Number: 2, Extra: []byte{1}}
+	tip.TotalDifficulty.SetUint64(1)
 	sent := make(chan error, 1)
 	go func() { sent <- service.BroadcastNewTip(tip) }()
 	if err := await(t, sent); err != nil {
@@ -611,15 +612,18 @@ func TestServiceBroadcastFiltersPeerTips(t *testing.T) {
 		announcementHeight uint32
 		announcementTD     uint64
 		localHeight        uint32
+		localTD            uint64
 		repeats            int
 		wantSend           bool
 	}{
-		{name: "lower height", localHeight: 9},
-		{name: "same height", localHeight: 10},
-		{name: "higher height", localHeight: 11, repeats: 2, wantSend: true},
-		{name: "new announcement", announcementHeight: 20, announcementTD: 6, localHeight: 20},
-		{name: "heavier shorter tip", announcementHeight: 5, announcementTD: 6, localHeight: 6, wantSend: true},
-		{name: "stale announcement", announcementHeight: 30, announcementTD: 4, localHeight: 11, wantSend: true},
+		{name: "lower height heavier tip", localHeight: 9, localTD: 6, wantSend: true},
+		{name: "same height heavier tip", localHeight: 10, localTD: 6, wantSend: true},
+		{name: "higher height heavier tip", localHeight: 11, localTD: 6, repeats: 2, wantSend: true},
+		{name: "higher height same difficulty", localHeight: 11, localTD: 5},
+		{name: "higher height lower difficulty", localHeight: 11, localTD: 4},
+		{name: "new announcement", announcementHeight: 20, announcementTD: 6, localHeight: 20, localTD: 6},
+		{name: "heavier shorter announcement", announcementHeight: 5, announcementTD: 7, localHeight: 6, localTD: 6},
+		{name: "stale announcement", announcementHeight: 30, announcementTD: 4, localHeight: 11, localTD: 6, wantSend: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -656,7 +660,7 @@ func TestServiceBroadcastFiltersPeerTips(t *testing.T) {
 						received <- readResult{frame, err}
 					}()
 					localTip := &qkctypes.RootBlockHeader{Number: test.localHeight}
-					localTip.TotalDifficulty.SetUint64(100)
+					localTip.TotalDifficulty.SetUint64(test.localTD)
 					if err := service.BroadcastNewTip(localTip); err != nil {
 						t.Fatal(err)
 					}
@@ -698,7 +702,9 @@ func TestServiceBroadcastIgnoresPeerWriteErrors(t *testing.T) {
 		}
 
 		sent := make(chan error, 1)
-		go func() { sent <- service.BroadcastNewTip(&qkctypes.RootBlockHeader{Number: 1}) }()
+		tip := &qkctypes.RootBlockHeader{Number: 1}
+		tip.TotalDifficulty.SetUint64(1)
+		go func() { sent <- service.BroadcastNewTip(tip) }()
 		if err := await(t, sent); err != nil {
 			t.Fatal(err)
 		}
@@ -1213,6 +1219,7 @@ func TestServiceDiscoveryOverGeth(t *testing.T) {
 				}
 			}
 			announced := &qkctypes.RootBlockHeader{Number: 20}
+			announced.TotalDifficulty.SetUint64(20)
 			if err := services[0].BroadcastNewTip(announced); err != nil {
 				t.Fatal(err)
 			}

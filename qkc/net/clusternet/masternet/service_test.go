@@ -161,11 +161,11 @@ func serviceClusterWithIDs(t *testing.T, ids []*big.Int) ([]*slavenet.Service, [
 	cfg := ServiceConfig{ConfiguredChainIDs: ids, Shutdown: noopShutdown}
 	for i := range slaves {
 		b := &serviceShard{id: int64(i + 1)}
-		s, err := slavenet.NewService(slavenet.ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: ids[i], ConfiguredChainIDs: ids, Shutdown: noopShutdown})
+		s, err := slavenet.NewService(slavenet.ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: ids[i], ConfiguredChainIDs: ids, Shutdown: noopShutdown}, b)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Start(b); err != nil {
+		if err := s.Start(); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { s.Stop() })
@@ -502,14 +502,14 @@ func TestServiceInterconnectionFailure(t *testing.T) {
 	// Slave 1 accepts its master but does not allow the advertised remote chain.
 	_, shards, cfg := serviceCluster(t, 1)
 	ids := []*big.Int{big.NewInt(1), big.NewInt(2)}
+	backend := &serviceShard{id: 2}
 	second, err := slavenet.NewService(slavenet.ServiceConfig{
 		ListenAddr: "127.0.0.1:0", LocalChainID: ids[1], ConfiguredChainIDs: ids, Shutdown: noopShutdown,
-	})
+	}, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := &serviceShard{id: 2}
-	if err := second.Start(backend); err != nil {
+	if err := second.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { second.Stop() })
@@ -593,7 +593,7 @@ func TestServiceUint256Values(t *testing.T) {
 	}
 }
 
-func TestServiceBroadcastUnavailable(t *testing.T) {
+func TestServiceRejectsCallsWhileUnavailable(t *testing.T) {
 	for _, s := range []*Service{
 		{},
 		{state: serviceStateStarting, conns: map[string]*SlaveConn{"1": {}}},
@@ -611,6 +611,10 @@ func TestServiceBroadcastUnavailable(t *testing.T) {
 		}
 		if result, err := s.GetRootChainStakes(slaveTestContext(t), big.NewInt(1), common.Address{}, common.Hash{}); result != nil || err == nil || err.Error() != "master service is not ready" {
 			t.Fatalf("unavailable cluster stakes query: result=%v, err=%v", result, err)
+		}
+		s.backend = new(serviceBackend)
+		if err := s.AddShardBlockHeader(big.NewInt(1), testHeader(), uint256.NewInt(1)); err == nil {
+			t.Fatal("unavailable cluster forwarded shard report")
 		}
 	}
 }
@@ -901,11 +905,11 @@ func TestServiceDialRetry(t *testing.T) {
 				slave, err := slavenet.NewService(slavenet.ServiceConfig{
 					ListenAddr: addr.String(), LocalChainID: big.NewInt(1),
 					ConfiguredChainIDs: cfg.ConfiguredChainIDs, Shutdown: noopShutdown,
-				})
+				}, &serviceShard{id: 1})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := slave.Start(&serviceShard{id: 1}); err != nil {
+				if err := slave.Start(); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { slave.Stop() })
@@ -1131,7 +1135,7 @@ func TestServiceForwardsFramesThroughSelectedSlave(t *testing.T) {
 	}
 	local, remote := net.Pipe()
 	t.Cleanup(func() { local.Close(); remote.Close() })
-	slave, err := NewSlaveConn(SlaveConnConfig{Conn: local, RemoteChainID: big.NewInt(3), Handler: service.backend})
+	slave, err := NewSlaveConn(SlaveConnConfig{Conn: local, RemoteChainID: big.NewInt(3), Handler: service})
 	if err != nil {
 		t.Fatal(err)
 	}

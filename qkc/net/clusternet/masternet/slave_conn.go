@@ -37,10 +37,10 @@ import (
 
 // SlaveHandler handles business requests and forwards peer frames from slaves.
 // Calls may run concurrently. Business methods return *wire.RemoteError for
-// rejections; other business errors close the connection. sourceChainID is an independent copy of the configured
-// remote chain ID. The owner completes PING identity verification, slave
-// interconnection, and cluster initialization before starting business activity;
-// this connection does not maintain a separate handshake gate for handlers.
+// rejections; other business errors close the connection.
+// sourceChainID is an independent copy of the configured
+// remote chain ID. The owner admits reports after identity checks and slave
+// interconnection.
 type SlaveHandler interface {
 	AddShardBlockHeader(sourceChainID *big.Int, header *types.Header, coinbaseAmount *uint256.Int) error
 

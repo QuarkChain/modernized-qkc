@@ -31,6 +31,7 @@ import (
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
+	"github.com/holiman/uint256"
 )
 
 // MasterBackend supplies concurrent-safe business operations borrowed by Service.
@@ -53,9 +54,9 @@ const (
 // Service owns master-to-slave connections, not root-chain or mining resources.
 // Assembly is NewService(cfg, backend) -> root.New(client=Service) -> Start(),
 // coordinated by master.Backend.
-// Start launches cluster initialization; WaitForInitialization waits for identity
-// checks and slave interconnection. The owner then calls RootChain.Init, which
-// initializes shards through Ping, before starting normal business activity.
+// Start launches cluster initialization. WaitForInitialization waits for identity
+// checks and slave interconnection. Reports can arrive after interconnection
+// while the owner's RootChain.Init is waiting for shard checkpoints.
 // Startup is attempted once; failures request node shutdown; the owner calls Stop
 // to drain connections.
 // Initial TCP dials retry until connected or stopped. Established connections
@@ -240,7 +241,7 @@ func (s *Service) connectSlave(ctx context.Context, info qkcnet.SlaveInfo) error
 		nc.Close()
 		return context.Canceled
 	}
-	sc, err := NewSlaveConn(SlaveConnConfig{Conn: nc, RemoteChainID: info.ChainID, Handler: s.backend, Logger: s.cfg.Logger})
+	sc, err := NewSlaveConn(SlaveConnConfig{Conn: nc, RemoteChainID: info.ChainID, Handler: s, Logger: s.cfg.Logger})
 	if err != nil {
 		s.mu.Unlock()
 		nc.Close()
@@ -430,4 +431,17 @@ func (s *Service) ForwardToSlave(chainID *big.Int, frame *wire.ClusterFrame) err
 		return errors.New("slave connection unavailable")
 	}
 	return slave.WriteFrame(frame)
+}
+
+// ForwardToPeer routes an outbound slave frame through the master backend.
+func (s *Service) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error {
+	return s.backend.ForwardToPeer(peerID, frame)
+}
+
+// AddShardBlockHeader forwards reports after cluster identity checks and interconnection.
+func (s *Service) AddShardBlockHeader(chainID *big.Int, header *types.Header, amount *uint256.Int) error {
+	if !s.IsActive() {
+		return errors.New("master service is not ready")
+	}
+	return s.backend.AddShardBlockHeader(chainID, header, amount)
 }

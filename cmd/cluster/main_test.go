@@ -354,6 +354,12 @@ exec "$QKC_TEST_GETH" "$@"
 				t.Fatal(err)
 			}
 			defer conn.Close()
+			if rpcConn, err := net.Dial("tcp4", strings.TrimPrefix(endpoints[0], "http://")); err == nil {
+				rpcConn.Close()
+				t.Fatal("master HTTP RPC opened while the second slave was unavailable")
+			} else if !errors.Is(err, syscall.ECONNREFUSED) {
+				t.Fatal(err)
+			}
 		}
 		if err := cmd.Process.Signal(sig); err != nil {
 			t.Fatal(err)

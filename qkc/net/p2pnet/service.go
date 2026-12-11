@@ -244,6 +244,10 @@ func (service *Service) cleanupPeer(peer *PeerConn) {
 	peer.WaitHandlers()
 	peerID := peer.ClusterPeerID()
 	service.backend.HandlePeerClosed(peerID)
+	// During shutdown the backend context is canceled and cluster connections
+	// are closing, so per-peer destroy RPCs cannot reliably complete. Closing
+	// master-slave connections triggers slave shutdown, which closes all virtual
+	// connections instead.
 	if service.ctx.Err() == nil {
 		if err := service.backend.DestroyVirtualConn(peerID); err != nil && service.ctx.Err() == nil {
 			peer.Logger().Warn("Failed to destroy peer virtual connections", "cluster_peer_id", peerID, "err", err)
