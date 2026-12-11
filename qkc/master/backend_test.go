@@ -18,6 +18,7 @@ package master
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"math/big"
 	"net"
@@ -67,6 +68,18 @@ func (*testShard) GetRootChainStakes(common.Address, common.Hash) (*uint256.Int,
 }
 func (*testShard) GetUnconfirmedHeaderList() ([]*coretypes.Header, error)    { return nil, nil }
 func (*testShard) AddXshardTxList(common.Hash, []*coretypes.DepositTx) error { return nil }
+
+func (*testShard) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *coretypes.Header) error {
+	return nil
+}
+
+func (*testShard) HandleNewTransactions(uint64, coretypes.Transactions) error { return nil }
+
+func (*testShard) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*coretypes.Header, error) {
+	return nil, nil
+}
+
+func (*testShard) GetShardBlocks([]common.Hash) ([]*coretypes.Block, error) { return nil, nil }
 
 func newTestNode(t *testing.T, engine string, configure ...func(*node.Config)) *node.Node {
 	t.Helper()
@@ -149,6 +162,9 @@ func newTestBackend(t *testing.T, stack *node.Node, cfg *config.MasterConfig) *B
 		if err := stack.Close(); err != nil && !errors.Is(err, node.ErrNodeStopped) {
 			t.Error(err)
 		}
+		if err := b.Stop(); err != nil {
+			t.Error(err)
+		}
 	})
 	return b
 }
@@ -160,24 +176,73 @@ func testContext(t *testing.T) context.Context {
 	return ctx
 }
 
+// initTestCluster also updates the synchronizer in tests replacing RootChain.
+func initTestCluster(t *testing.T, b *Backend) error {
+	b.synchronizer.rootChain = b.chain
+	return b.InitCluster(testContext(t))
+}
+
+func startTestBackend(t *testing.T, b *Backend) error {
+	t.Helper()
+	if err := initTestCluster(t, b); err != nil {
+		return errors.Join(err, b.Stop())
+	}
+	if err := b.stack.Start(); err != nil {
+		return errors.Join(err, b.Stop())
+	}
+	return nil
+}
+
 func waitBackendReady(t *testing.T, b *Backend) {
 	t.Helper()
-	if err := b.WaitReady(testContext(t)); err != nil {
-		t.Fatalf("backend initialization: %v", err)
-	}
 	if !b.Ready() {
 		t.Fatal("backend completed initialization without becoming ready")
 	}
 }
 
-func waitNodeClosed(t *testing.T, stack *node.Node) {
+func closeNodeOnRequest(t *testing.T, b *Backend) {
 	t.Helper()
-	closed := make(chan struct{})
-	go func() { stack.Wait(); close(closed) }()
 	select {
-	case <-closed:
+	case <-b.Done():
 	case <-testContext(t).Done():
-		t.Fatal("node did not shut down")
+		t.Fatal("backend did not request shutdown")
+	}
+	// The creator owns shutdown; the notification must leave the DB available
+	// until Node drains endpoints and invokes Stop.
+	if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err != nil {
+		t.Fatalf("backend closed resources before creator cleanup: %v", err)
+	}
+	if err := b.stack.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type shutdownObserver struct {
+	stop func() error
+}
+
+func (shutdownObserver) Start() error  { return nil }
+func (o shutdownObserver) Stop() error { return o.stop() }
+
+// TestBackendShutdownUsesNodeLifecycle keeps resource shutdown behind node's
+// endpoint shutdown and lifecycle ordering, rather than closing the DB first.
+func TestBackendShutdownUsesNodeLifecycle(t *testing.T) {
+	stack := newTestNode(t, "pebble")
+	cfg, _ := newTestConfig(t, new(testShard))
+	b := newTestBackend(t, stack, cfg)
+	observed := make(chan error, 1)
+	stack.RegisterLifecycle(&shutdownObserver{stop: func() error {
+		_, err := qkcrawdb.ReadRootHeadBlockHash(b.db)
+		observed <- err
+		return nil
+	}})
+	if err := startTestBackend(t, b); err != nil {
+		t.Fatal(err)
+	}
+	b.requestShutdown()
+	closeNodeOnRequest(t, b)
+	if err := <-observed; err != nil {
+		t.Fatalf("backend resources closed before node lifecycle shutdown: %v", err)
 	}
 }
 
@@ -201,7 +266,7 @@ func TestBackendStartupAndReports(t *testing.T) {
 	if protocols := b.Protocols(); len(protocols) != 1 || protocols[0].Name != "qkc" || protocols[0].Version != 1 {
 		t.Fatal("unexpected P2P protocol registration")
 	}
-	if err := stack.Start(); err != nil {
+	if err := startTestBackend(t, b); err != nil {
 		t.Fatal(err)
 	}
 	waitBackendReady(t, b)
@@ -238,8 +303,8 @@ func TestBackendStartupAndReports(t *testing.T) {
 	}
 }
 
-// TestBackendNodeCloseBeforeStart checks that either engine uses the named
-// database directory and node closes it without invoking Backend.Stop.
+// TestBackendNodeCloseBeforeStart checks storage paths and that Node closes
+// the database even when Backend.Start was never called.
 func TestBackendNodeCloseBeforeStart(t *testing.T) {
 	for _, engine := range []string{"pebble", "leveldb"} {
 		t.Run(engine, func(t *testing.T) {
@@ -263,49 +328,51 @@ func TestBackendNodeCloseBeforeStart(t *testing.T) {
 			if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err == nil {
 				t.Fatal("node left database open")
 			}
+			if err := b.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err == nil {
+				t.Fatal("database reopened during backend cleanup")
+			}
 		})
 	}
 }
 
+// TestBackendStartFailureStopsResources checks rollback without cluster setup.
 func TestBackendStartFailureStopsResources(t *testing.T) {
-	stack := newTestNode(t, "pebble")
-	cfg, _ := newTestConfig(t, new(testShard))
-	b := newTestBackend(t, stack, cfg)
-	if err := b.cluster.Start(b.chain); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-b.cluster.WaitForInitialization():
-	case <-testContext(t).Done():
-		t.Fatal("cluster initialization did not finish")
-	}
-	startErr := stack.Start()
-	if startErr == nil {
-		t.Fatal("startup accepted a second cluster start")
-	}
-	if err := b.WaitReady(testContext(t)); err == nil || !errors.Is(startErr, err) {
-		t.Fatalf("readiness error %v not preserved in startup error %v", err, startErr)
-	}
-	if b.ctx.Err() == nil {
-		t.Fatal("failed startup left backend work active")
-	}
-	if _, err := b.chain.GetRootTipWithLock(); err == nil {
-		t.Fatal("failed startup left the root chain open")
-	}
-	if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err == nil {
-		t.Fatal("failed startup left the database open")
+	for _, initialized := range []bool{false, true} {
+		t.Run(map[bool]string{false: "missing initialization", true: "worker startup failure"}[initialized], func(t *testing.T) {
+			stack := newTestNode(t, "pebble")
+			cfg, _ := newTestConfig(t, new(testShard))
+			b := newTestBackend(t, stack, cfg)
+			if initialized {
+				if err := initTestCluster(t, b); err != nil {
+					t.Fatal(err)
+				}
+				b.synchronizer.Close()
+			}
+			if err := stack.Start(); err == nil {
+				t.Fatal("startup accepted invalid backend state")
+			}
+			if b.ctx.Err() == nil || b.Ready() || b.cluster.IsActive() {
+				t.Fatal("failed startup left backend work active")
+			}
+			if _, err := b.chain.GetRootTipWithLock(); err == nil {
+				t.Fatal("failed startup left chain open")
+			}
+		})
 	}
 }
 
-// TestBackendInitializationFailureClosesNode checks that rejected checkpoints
-// and mismatched shard identities shut down the node without publishing readiness.
-func TestBackendInitializationFailureClosesNode(t *testing.T) {
-	for _, failure := range []string{"checkpoint", "identity"} {
-		t.Run(failure, func(t *testing.T) {
+// TestBackendInitializationFailureReturnsToCreator checks startup failure cleanup
+// and notification without closing the creator's node or database.
+func TestBackendInitializationFailureReturnsToCreator(t *testing.T) {
+	for _, stage := range []string{"checkpoint", "identity"} {
+		t.Run(stage, func(t *testing.T) {
 			stack := newTestNode(t, "pebble")
 			shard := &testShard{init: func(*qkctypes.RootBlock) error { return errors.New("checkpoint rejected") }}
 			cfg, _ := newTestConfig(t, shard)
-			if failure == "identity" {
+			if stage == "identity" {
 				cfg.Genesis.Config.ChainIDs[0] = big.NewInt(999)
 				cfg.Slaves[0].Info.ChainID = cfg.Genesis.Config.ChainIDs[0]
 				// Change genesis membership while the remote identity stays unchanged.
@@ -316,64 +383,72 @@ func TestBackendInitializationFailureClosesNode(t *testing.T) {
 				cfg.Slaves[0].Genesis.ExtraData = extra.Encode()
 			}
 			b := newTestBackend(t, stack, cfg)
-			if err := stack.Start(); err != nil {
+			if err := initTestCluster(t, b); err == nil {
+				t.Fatal("initialization failure was not returned")
+			}
+			if b.Ready() || b.cluster.IsActive() || shard.inits.Load() > 1 {
+				t.Fatal("failed initialization stayed active or retried Init")
+			}
+			select {
+			case <-b.Done():
+			default:
+				t.Fatal("initialization failure did not notify the creator")
+			}
+			if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err != nil {
+				t.Fatal("initialization failure closed the node database", err)
+			}
+			// Before node.Start, the creator releases Backend before Node.
+			if err := b.Stop(); err != nil {
 				t.Fatal(err)
 			}
-			waitNodeClosed(t, stack)
-			if b.Ready() || shard.inits.Load() > 1 {
-				t.Fatal("failed startup became ready or retried Init")
-			}
-			if err := b.WaitReady(testContext(t)); err == nil {
-				t.Fatal("failed startup returned successful readiness")
+			if err := stack.Close(); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
 }
 
-// TestBackendStopDuringCheckpointInitialization checks that shutdown interrupts
-// an outstanding initialization RPC without waiting for the remote shard handler.
-func TestBackendStopDuringCheckpointInitialization(t *testing.T) {
+// TestBackendInitClusterCancellationInterruptsCheckpoint checks that the startup
+// context interrupts a pending RPC without waiting for the remote shard handler.
+func TestBackendInitClusterCancellationInterruptsCheckpoint(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	entered, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
-	shard := &testShard{init: func(*qkctypes.RootBlock) error {
+	cfg, _ := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
 		close(entered)
 		<-release
 		return nil
-	}}
-	cfg, _ := newTestConfig(t, shard)
-	// Registered after slave cleanup so a blocked shard handler is always released first.
+	}})
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-	seedRoot(t, stack, cfg)
 	b := newTestBackend(t, stack, cfg)
-	if err := stack.Start(); err != nil {
-		t.Fatal(err)
-	}
+	ctx, cancel := context.WithCancel(testContext(t))
+	defer cancel()
+	initialized := make(chan error, 1)
+	go func() { initialized <- b.InitCluster(ctx) }()
 	select {
 	case <-entered:
 	case <-testContext(t).Done():
 		t.Fatal("checkpoint initialization did not begin")
 	}
-	if b.Ready() {
-		t.Fatal("ready before shard acknowledgment")
-	}
-	done := make(chan error, 1)
-	go func() { done <- stack.Close() }()
+	cancel()
 	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
+	case err := <-initialized:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled initialization: %v", err)
 		}
 	case <-testContext(t).Done():
-		t.Fatal("Stop did not interrupt cluster RPC")
+		t.Fatal("context cancellation did not interrupt checkpoint RPC")
+	}
+	if b.Ready() || b.cluster.IsActive() {
+		t.Fatal("caller cancellation retained active work")
+	}
+	if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err != nil {
+		t.Fatal("initialization cancellation closed the node database", err)
+	}
+	if err := b.Stop(); err != nil {
+		t.Fatal(err)
 	}
 	releaseOnce.Do(func() { close(release) })
-	if b.Ready() {
-		t.Fatal("canceled initialization published readiness")
-	}
-	if err := b.WaitReady(testContext(t)); !errors.Is(err, context.Canceled) {
-		t.Fatalf("waiting after interrupted startup: %v", err)
-	}
 }
 
 // TestBackendConstructionFailures checks that failed recovery releases the DB
@@ -394,7 +469,7 @@ func TestBackendConstructionFailures(t *testing.T) {
 	if b.RootChain().RootTip().Hash() != genesis.Hash() {
 		t.Fatal("head not recovered")
 	}
-	if err := stack.Start(); err != nil {
+	if err := startTestBackend(t, b); err != nil {
 		t.Fatalf("failed constructor registered a broken lifecycle: %v", err)
 	}
 	waitBackendReady(t, b)
@@ -406,31 +481,167 @@ func TestBackendBecomesReadyAfterCheckpointInitialization(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	cfg, _ := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
+	cfg, slave := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
 		close(entered)
 		<-release
 		return nil
 	}})
 	t.Cleanup(func() { once.Do(func() { close(release) }) })
-	seedRoot(t, stack, cfg)
 	b := newTestBackend(t, stack, cfg)
-	if err := stack.Start(); err != nil {
-		t.Fatal(err)
-	}
+	ctx, cancel := context.WithCancel(testContext(t))
+	defer cancel()
+	initialized := make(chan error, 1)
+	go func() { initialized <- b.InitCluster(ctx) }()
 	select {
 	case <-entered:
 	case <-testContext(t).Done():
 		t.Fatal("initialization did not begin")
 	}
+	// The report must reach the database while the checkpoint PONG is pending.
+	header := cfg.Slaves[0].Genesis.ToBlock().Header()
+	header.Number = big.NewInt(1)
+	wantAmount := uint256.NewInt(42)
+	if err := slave.SendShardBlockHeaderToMaster(testContext(t), header, wantAmount); err != nil {
+		t.Fatalf("report before PONG: %v", err)
+	}
+	if amount, err := b.RootChain().GetShardBlockCoinbaseAmount(header.Hash()); err != nil || amount == nil || amount.Cmp(wantAmount) != 0 {
+		t.Fatalf("report was not persisted before PONG: %v, %v", amount, err)
+	}
 	if b.Ready() {
 		t.Fatal("ready before shard acknowledgment")
 	}
 	once.Do(func() { close(release) })
+	if err := <-initialized; err != nil {
+		t.Fatal(err)
+	}
+	cancel() // Successful initialization must detach from the startup context.
+	select {
+	case <-b.Done():
+		t.Fatal("completed initialization retained the startup cancellation")
+	default:
+	}
+	if !b.Ready() {
+		t.Fatal("cluster not ready before node.Start")
+	}
+	if err := stack.Start(); err != nil {
+		t.Fatal(err)
+	}
 	waitBackendReady(t, b)
 }
 
-// TestBackendEndpointFailureCleanup checks that node releases the backend DB
-// when an RPC endpoint fails before backend startup.
+// startupGate holds Node between opening endpoints and starting Backend.
+type startupGate struct {
+	start func() error
+}
+
+func (g startupGate) Start() error { return g.start() }
+func (startupGate) Stop() error    { return nil }
+
+// TestBackendAcceptsPeerBeforeLifecycleStart verifies that the first connection
+// can complete HELLO and a root query while Backend.Start has not yet run.
+func TestBackendAcceptsPeerBeforeLifecycleStart(t *testing.T) {
+	configure := func(cfg *node.Config) {
+		cfg.P2P.NoDial = false
+		cfg.P2P.ListenAddr = "127.0.0.1:0"
+		cfg.P2P.MaxPeers = 2
+	}
+	remoteStack := newTestNode(t, "pebble", configure)
+	remoteCfg, _ := newTestConfig(t, new(testShard))
+	remote := newTestBackend(t, remoteStack, remoteCfg)
+	if err := startTestBackend(t, remote); err != nil {
+		t.Fatal(err)
+	}
+	stack := newTestNode(t, "pebble", configure)
+	entered, release := make(chan struct{}), make(chan struct{})
+	releaseGate := sync.OnceFunc(func() { close(release) })
+	defer releaseGate()
+	stack.RegisterLifecycle(startupGate{start: func() error {
+		close(entered)
+		<-release
+		return nil
+	}})
+	cfg, _ := newTestConfig(t, new(testShard))
+	b := newTestBackend(t, stack, cfg)
+	if err := initTestCluster(t, b); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan error, 1)
+	go func() { started <- stack.Start() }()
+	ctx := testContext(t)
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("Node did not open endpoints")
+	}
+	id := stack.Server().Self().ID()
+	peerID := binary.BigEndian.Uint64(id[len(id)-8:])
+	remoteStack.Server().AddPeer(stack.Server().Self())
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		result, err := remote.p2pService.SendGetRootHeaders(ctx, peerID, common.Hash{}, big.NewInt(0), 1, 0, false)
+		if err == nil {
+			if len(result.Headers) != 1 || result.RootTip.Hash() != b.RootTip().Hash() {
+				t.Fatal("incorrect root query before Backend.Start")
+			}
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatalf("initial peer connection failed before Backend.Start: %v", err)
+		}
+	}
+	releaseGate()
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Node startup did not finish")
+	}
+}
+
+// cancelAtReadyContext snapshots Err before canceling, modeling cancellation
+// immediately after InitCluster's final context check has observed success.
+type cancelAtReadyContext struct {
+	context.Context
+	ready  func() bool
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (c *cancelAtReadyContext) Err() error {
+	err := c.Context.Err()
+	if err == nil && c.ready() {
+		c.once.Do(c.cancel)
+	}
+	return err
+}
+
+func TestBackendInitClusterDetachesBeforeReturningSuccess(t *testing.T) {
+	stack := newTestNode(t, "pebble")
+	cfg, _ := newTestConfig(t, new(testShard))
+	b := newTestBackend(t, stack, cfg)
+	parent, cancel := context.WithCancel(testContext(t))
+	defer cancel()
+	ctx := &cancelAtReadyContext{Context: parent, ready: b.Ready, cancel: cancel}
+	if err := b.InitCluster(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-b.Done():
+		t.Fatal("successful initialization was canceled at its return boundary")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if !b.Ready() {
+		t.Fatal("successful initialization did not retain readiness")
+	}
+}
+
+// TestBackendEndpointFailureCleanup checks that Node closes its database on
+// endpoint failure and explicit Backend.Stop releases pre-start cluster work.
 func TestBackendEndpointFailureCleanup(t *testing.T) {
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -444,14 +655,28 @@ func TestBackendEndpointFailureCleanup(t *testing.T) {
 	cfg, _ := newTestConfig(t, new(testShard))
 	seedRoot(t, stack, cfg)
 	b := newTestBackend(t, stack, cfg)
+	if err := initTestCluster(t, b); err != nil {
+		t.Fatal(err)
+	}
 	if err := stack.Start(); err == nil {
 		t.Fatal("endpoint startup unexpectedly succeeded")
 	}
-	if b.Ready() || b.cluster.IsActive() {
-		t.Fatal("backend started after endpoint failure")
+	// Known issue: endpoint startup failure closes the DB before the creator
+	// can stop the pre-start cluster.
+	if !b.cluster.IsActive() {
+		t.Fatal("expected pre-start cluster awaiting creator cleanup")
 	}
 	if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err == nil {
 		t.Fatal("node left database open after endpoint failure")
+	}
+	if err := b.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if b.cluster.IsActive() {
+		t.Fatal("backend left cluster active")
+	}
+	if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err == nil {
+		t.Fatal("database reopened during backend cleanup")
 	}
 }
 
@@ -462,14 +687,14 @@ func TestBackendDisconnectRequestsShutdown(t *testing.T) {
 	cfg, slave := newTestConfig(t, new(testShard))
 	seedRoot(t, stack, cfg)
 	b := newTestBackend(t, stack, cfg)
-	if err := stack.Start(); err != nil {
+	if err := startTestBackend(t, b); err != nil {
 		t.Fatal(err)
 	}
 	waitBackendReady(t, b)
 	if err := slave.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	waitNodeClosed(t, stack)
+	closeNodeOnRequest(t, b)
 	if b.Ready() {
 		t.Fatal("disconnected backend remained ready")
 	}
@@ -492,7 +717,7 @@ func TestBackendReportFailureClosesNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.chain = chain
-	if err := stack.Start(); err != nil {
+	if err := startTestBackend(t, b); err != nil {
 		t.Fatal(err)
 	}
 	waitBackendReady(t, b)
@@ -504,7 +729,7 @@ func TestBackendReportFailureClosesNode(t *testing.T) {
 	if err := slave.SendShardBlockHeaderToMaster(testContext(t), header, uint256.NewInt(1)); err == nil || errors.As(err, &remote) {
 		t.Fatalf("expected connection failure, not a business error code: %v", err)
 	}
-	waitNodeClosed(t, stack)
+	closeNodeOnRequest(t, b)
 	if b.Ready() {
 		t.Fatal("backend remained ready after report failure")
 	}
@@ -514,7 +739,6 @@ type blockingReportDB struct {
 	ethdb.Database
 	entered chan struct{}
 	release chan struct{}
-	closed  atomic.Bool
 	written atomic.Bool
 }
 
@@ -522,20 +746,12 @@ func (db *blockingReportDB) Put(key, value []byte) error {
 	close(db.entered)
 	<-db.release
 	err := db.Database.Put(key, value)
-	db.written.Store(true)
+	db.written.Store(err == nil)
 	return err
 }
 
-func (db *blockingReportDB) Close() error {
-	db.closed.Store(true)
-	if !db.written.Load() {
-		return errors.New("database closed before report write completed")
-	}
-	return db.Database.Close()
-}
-
-// TestBackendStopDrainsReportsBeforeClosingDatabase checks that shutdown waits
-// for an in-flight report write before closing its database.
+// TestBackendStopDrainsReportsBeforeClosingDatabase checks that normal Node
+// shutdown drains admitted reports through Backend.Stop before closing its DB.
 func TestBackendStopDrainsReportsBeforeClosingDatabase(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	cfg, slave := newTestConfig(t, new(testShard))
@@ -543,18 +759,16 @@ func TestBackendStopDrainsReportsBeforeClosingDatabase(t *testing.T) {
 	b := newTestBackend(t, stack, cfg)
 	db := &blockingReportDB{Database: b.db, entered: make(chan struct{}), release: make(chan struct{})}
 	var releaseOnce sync.Once
-	// Release a blocked Put before node cleanup if the test fails.
 	t.Cleanup(func() { releaseOnce.Do(func() { close(db.release) }) })
 	b.chain.Close()
 	chain, err := root.New(b.ctx, cfg.Genesis.Config, b.cluster, db, b.engine)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.chain, b.db = chain, db
-	if err := stack.Start(); err != nil {
+	b.chain = chain
+	if err := startTestBackend(t, b); err != nil {
 		t.Fatal(err)
 	}
-	waitBackendReady(t, b)
 	header := &coretypes.Header{
 		Number: big.NewInt(1), Difficulty: new(big.Int), UncleHash: coretypes.EmptyUncleHash,
 		Extra: (&coretypes.QKCExtra{ChainID: cfg.Genesis.Config.ChainIDs[0]}).Encode(),
@@ -573,24 +787,26 @@ func TestBackendStopDrainsReportsBeforeClosingDatabase(t *testing.T) {
 	case <-testContext(t).Done():
 		t.Fatal("Stop did not cancel backend")
 	}
-	if db.closed.Load() {
-		t.Fatal("database closed while report was writing")
+	if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err != nil {
+		t.Fatalf("database closed while report was writing: %v", err)
 	}
 	select {
 	case err := <-stopDone:
 		t.Fatalf("Stop returned before report drained: %v", err)
 	case <-time.After(50 * time.Millisecond):
-		// Network teardown runs on real goroutines. Leave the write blocked
-		// while Stop has time to reach draining; Close also checks completion.
+		// Keep the write blocked while network teardown reaches handler draining.
 	}
 	releaseOnce.Do(func() { close(db.release) })
 	select {
 	case err := <-stopDone:
-		if err != nil || !db.closed.Load() {
-			t.Fatalf("database not closed after drain: %v", err)
+		if err != nil || !db.written.Load() {
+			t.Fatalf("report did not finish before shutdown: %v", err)
 		}
 	case <-testContext(t).Done():
 		t.Fatal("report handler was not drained")
+	}
+	if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err == nil {
+		t.Fatal("node left database open after drain")
 	}
 	select {
 	case <-reportDone:
@@ -634,7 +850,7 @@ func TestBackendRestartWithoutRootGenesis(t *testing.T) {
 			if got := b.RootChain().RootTip().Hash(); got != head.Hash() {
 				t.Fatalf("recovered tip %s, want %s", got, head.Hash())
 			}
-			if err := stack.Start(); err != nil {
+			if err := startTestBackend(t, b); err != nil {
 				t.Fatal(err)
 			}
 			waitBackendReady(t, b)
@@ -675,7 +891,7 @@ func TestBackendRejectsGenesisMismatch(t *testing.T) {
 			if b.RootChain().RootTip().Hash() != genesis.Hash() {
 				t.Fatal("failed constructor changed persisted head")
 			}
-			if err := stack.Start(); err != nil {
+			if err := startTestBackend(t, b); err != nil {
 				t.Fatal(err)
 			}
 			waitBackendReady(t, b)
@@ -683,51 +899,23 @@ func TestBackendRejectsGenesisMismatch(t *testing.T) {
 	}
 }
 
-func TestBackendWaitReady(t *testing.T) {
+func TestBackendInitClusterCancelsDialRetries(t *testing.T) {
 	stack := newTestNode(t, "pebble")
-	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	cfg, _ := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
-		close(entered)
-		<-release
-		return nil
-	}})
-	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	cfg, slave := newTestConfig(t, new(testShard))
+	if err := slave.Stop(); err != nil {
+		t.Fatal(err)
+	}
 	b := newTestBackend(t, stack, cfg)
-	if err := stack.Start(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-entered:
-	case <-testContext(t).Done():
-		t.Fatal("checkpoint initialization did not start")
-	}
-	// A caller can time out while the shared initialization is still pending.
-	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	ctx, cancel := context.WithTimeout(testContext(t), 50*time.Millisecond)
 	defer cancel()
-	if err := b.WaitReady(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("wait timeout: %v", err)
+	if err := b.InitCluster(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dial retry cancellation: %v", err)
 	}
-	if b.ctx.Err() != nil || b.Ready() {
-		t.Fatal("individual wait canceled initialization or published readiness")
+	if b.Ready() || b.cluster.IsActive() {
+		t.Fatal("canceled startup retained active work")
 	}
-	const waiters = 4
-	results := make(chan error, waiters)
-	for range waiters {
-		go func() { results <- b.WaitReady(testContext(t)) }()
-	}
-	once.Do(func() { close(release) })
-	for range waiters {
-		if err := <-results; err != nil {
-			t.Fatalf("concurrent wait: %v", err)
-		}
-	}
-	waitBackendReady(t, b)
-	if err := stack.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.WaitReady(testContext(t)); !errors.Is(err, context.Canceled) || b.Ready() {
-		t.Fatalf("stopped backend: ready %t, error %v", b.Ready(), err)
+	if _, err := qkcrawdb.ReadRootHeadBlockHash(b.db); err != nil {
+		t.Fatal("canceled startup closed the database", err)
 	}
 }
 
@@ -752,8 +940,8 @@ func (c failingInitializationClient) BroadcastRootBlock(ctx context.Context, blo
 	return c.ClusterClient.BroadcastRootBlock(ctx, block)
 }
 
-func TestBackendWaitReadyRetainsFailure(t *testing.T) {
-	for _, stage := range []string{"checkpoint timeout", "replay timeout", "checkpoint rejection"} {
+func TestBackendInitClusterReturnsFailure(t *testing.T) {
+	for _, stage := range []string{"checkpoint timeout", "replay timeout", "checkpoint rejection", "checkpoint canceled"} {
 		t.Run(stage, func(t *testing.T) {
 			stack := newTestNode(t, "pebble")
 			cfg, _ := newTestConfig(t, new(testShard))
@@ -762,6 +950,9 @@ func TestBackendWaitReadyRetainsFailure(t *testing.T) {
 			failure := error(context.DeadlineExceeded)
 			if stage == "checkpoint rejection" {
 				failure = errors.New("checkpoint rejected")
+			}
+			if stage == "checkpoint canceled" {
+				failure = context.Canceled
 			}
 			if stage == "replay timeout" {
 				pending := qkctypes.NewRootBlock(&qkctypes.RootBlockHeader{
@@ -784,16 +975,15 @@ func TestBackendWaitReadyRetainsFailure(t *testing.T) {
 			}
 			b.chain.Close()
 			b.chain = chain
-			if err := stack.Start(); err != nil {
-				t.Fatal(err)
-			}
-			if err := b.WaitReady(testContext(t)); !errors.Is(err, failure) {
+			if err := initTestCluster(t, b); !errors.Is(err, failure) {
 				t.Fatalf("initialization error: %v, want %v", err, failure)
 			}
-			waitNodeClosed(t, stack)
 			for range 2 {
-				if err := b.WaitReady(testContext(t)); !errors.Is(err, failure) || b.Ready() {
-					t.Fatalf("retained failure after shutdown: %v, want %v", err, failure)
+				if err := b.Stop(); err != nil {
+					t.Fatal(err)
+				}
+				if b.Ready() || b.cluster.IsActive() {
+					t.Fatal("failed initialization remained active after stop")
 				}
 			}
 		})
@@ -806,7 +996,7 @@ type observingPeerBackend struct {
 	tips chan *qkctypes.RootBlockHeader
 }
 
-func (backend *observingPeerBackend) NewTip(peerID uint64, tip *qkctypes.RootBlockHeader) error {
+func (backend *observingPeerBackend) HandleNewTip(peerID uint64, tip *qkctypes.RootBlockHeader) error {
 	select {
 	case backend.tips <- tip:
 		return nil
@@ -838,7 +1028,7 @@ func TestBackendP2PDiscoveryOverGeth(t *testing.T) {
 	cfg, _ := newTestConfig(t, new(testShard))
 	cfg.NetworkID = 42
 	backend := newTestBackend(t, stack, cfg)
-	if err := stack.Start(); err != nil {
+	if err := startTestBackend(t, backend); err != nil {
 		t.Fatal(err)
 	}
 	if stack.Server().DiscoveryV4() != nil || stack.Server().DiscoveryV5() == nil {

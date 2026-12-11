@@ -59,6 +59,12 @@ const (
 	ClusterOpAddXshardTxListRequest  ClusterOp = 19 + ClusterOpBase // 0x93
 	ClusterOpAddXshardTxListResponse ClusterOp = 20 + ClusterOpBase // 0x94
 
+	// Master-to-slave p2p virtual connection.
+	ClusterOpCreateVirtualConnRequest   ClusterOp = 25 + ClusterOpBase // 0x99
+	ClusterOpCreateVirtualConnResponse  ClusterOp = 26 + ClusterOpBase // 0x9a
+	ClusterOpDestroyVirtualConnRequest  ClusterOp = 27 + ClusterOpBase // 0x9b
+	ClusterOpDestroyVirtualConnResponse ClusterOp = 28 + ClusterOpBase // 0x9c
+
 	// Master-to-slave staking query.
 	ClusterOpGetRootChainStakesRequest  ClusterOp = 65 + ClusterOpBase // 0xc1
 	ClusterOpGetRootChainStakesResponse ClusterOp = 66 + ClusterOpBase // 0xc2

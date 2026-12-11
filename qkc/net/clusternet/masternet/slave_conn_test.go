@@ -152,6 +152,13 @@ func (f slaveDialerFunc) DialToSlave(ctx context.Context, info qkcnet.SlaveInfo)
 	return f(ctx, info)
 }
 
+func (slaveDialerFunc) CreateVirtualConn(uint64) error { return nil }
+func (slaveDialerFunc) DestroyVirtualConn(uint64)      {}
+
+type testVirtualConnResolver struct{}
+
+func (testVirtualConnResolver) Lookup(uint64) *slavenet.VirtualConn { return nil }
+
 func TestSlaveConnRPC(t *testing.T) {
 	chainID := new(big.Int).Lsh(big.NewInt(1), 100)
 	wantID := new(big.Int).Set(chainID)
@@ -172,7 +179,9 @@ func TestSlaveConnRPC(t *testing.T) {
 	}
 	targets := make(chan qkcnet.SlaveInfo, 1)
 	mc, err := slavenet.NewMasterConn(slavenet.MasterConnConfig{Conn: remote, LocalChainID: wantID, Handler: h,
-		SlaveDialer: slaveDialerFunc(func(_ context.Context, info qkcnet.SlaveInfo) error { targets <- info; return nil })})
+		CommHandler:         slaveDialerFunc(func(_ context.Context, info qkcnet.SlaveInfo) error { targets <- info; return nil }),
+		VirtualConnResolver: testVirtualConnResolver{},
+	})
 	if err != nil {
 		sc.Close()
 		remote.Close()

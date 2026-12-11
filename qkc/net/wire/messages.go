@@ -87,6 +87,28 @@ type ConnectToSlavesResponse struct {
 	ResultList [][]byte `ssz-max:"4294967295,4294967295" ssz-size:"?,?"`
 }
 
+// CreateVirtualConnRequest creates a slave-side peer route. The frame's
+// ClusterPeerID is zero; the nonzero target peer ID is carried here.
+type CreateVirtualConnRequest struct {
+	ClusterPeerID uint64
+}
+
+type CreateVirtualConnResponse struct {
+	ErrorCode uint32
+}
+
+// DestroyVirtualConnRequest removes the route for the target peer ID.
+// The frame's ClusterPeerID is zero.
+type DestroyVirtualConnRequest struct {
+	ClusterPeerID uint64
+}
+
+// DestroyVirtualConnResponse acknowledges that the slave has removed and closed
+// the route. Master must wait for this response from each affected slave before
+// creating routes with the same peer ID, since the handlers can run concurrently.
+// Previously started peer handlers and writes may still be finishing.
+type DestroyVirtualConnResponse struct{}
+
 // AddShardBlockHeaderRequest reports an accepted shard block to Master.
 // ShardBlockHeader carries an RLP-encoded geth header.
 type AddShardBlockHeaderRequest struct {

@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
@@ -46,13 +47,50 @@ func (c *synchronizerTestBackend) Ready() bool { return c.ready }
 // Scheduling tests stop there, without duplicating root import or consensus fakes.
 type synchronizerTestClient struct {
 	root.P2PClient
-	headers func(context.Context, uint64) (*qkcnet.RootHeadersResult, error)
-	blocks  func(context.Context) ([]*types.RootBlock, error)
-	closed  []uint64
+	headers   func(context.Context, uint64) (*qkcnet.RootHeadersResult, error)
+	blocks    func(context.Context) ([]*types.RootBlock, error)
+	closed    []uint64
+	closePeer func(uint64)
 }
 
 func (c *synchronizerTestClient) ClosePeer(peerID uint64) {
+	if c.closePeer != nil {
+		c.closePeer(peerID)
+	}
 	c.closed = append(c.closed, peerID)
+}
+
+func TestSynchronizerFinishesFailureBeforePeerRemoval(t *testing.T) {
+	_, chain, _ := newSyncTest(t, 1)
+	client := &synchronizerTestClient{}
+	s := newSynchronizerTest(t, t.Context(), chain, client, nil)
+	closing, release := make(chan struct{}), make(chan struct{})
+	// Pause immediately before the service looks up the connection by ID,
+	// simulating preemption between task failure and the actual close.
+	client.closePeer = func(uint64) {
+		close(closing)
+		<-release
+	}
+	if err := s.AddTask(42, synchronizerTestHeader(chain, 42, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	<-closing
+	removed := make(chan struct{})
+	go func() {
+		s.CancelPeerSync(42)
+		close(removed)
+	}()
+	// Service releases the ID for reconnection only after CancelPeerSync returns.
+	select {
+	case <-removed:
+		t.Error("peer ID released before the old task finished closing it")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-removed
 }
 
 // SendGetRootHeaders exposes the selected peer and supports blocking/cancellation.

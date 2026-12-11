@@ -6,14 +6,19 @@ On Unix, run these commands from the repository root.
 
 ```sh
 make cluster
-build/bin/cluster --config qkc/config/devnet/master.toml
+build/bin/cluster --dev
 ```
 
-The launcher runs the master node and starts `geth --config` with each slave
-TOML listed in `Root.ShardConfigs`. The devnet example has one master and two
-slaves, one for each shard. `make cluster` builds both executables in `build/bin`.
-Slave config paths resolve relative to the master TOML, and data directories
-resolve relative to the working directory.
+`cluster --dev` selects [dev/master.toml](dev/master.toml), just like
+`cluster --config qkc/config/dev/master.toml`. The launcher starts
+`geth --config` for each shard listed in `Root.ShardConfigs`. The root and both
+shards use `POW_SIMULATE` and disable external P2P listening, dialing and
+discovery. The dev preset sets `DataDir = ""` and keeps chain state in memory.
+
+To run the devnet example with Ethash on shard 100001, use
+`build/bin/cluster --config qkc/config/devnet/master.toml`.
+Slave config paths resolve relative to the master TOML. Relative data paths
+resolve from the working directory.
 
 The master connects to the slaves over their private RPC endpoints. The launcher
 logs `Cluster ready` once the master has initialized all shard checkpoints.

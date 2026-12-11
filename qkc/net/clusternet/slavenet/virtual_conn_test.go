@@ -33,24 +33,25 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/stretchr/testify/require"
 )
 
 type virtualConnHandler struct {
-	newTip          func(*qkctypes.RootBlockHeader, *types.Header) error
-	newTransactions func(types.Transactions) error
+	newTip          func(uint64, *qkctypes.RootBlockHeader, *types.Header) error
+	newTransactions func(uint64, types.Transactions) error
 	getHeaders      func(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error)
 	getBlocks       func([]common.Hash) ([]*types.Block, error)
 }
 
-func (handler *virtualConnHandler) NewTip(root *qkctypes.RootBlockHeader, shard *types.Header) error {
+func (handler *virtualConnHandler) HandleNewTip(peerID uint64, root *qkctypes.RootBlockHeader, shard *types.Header) error {
 	if handler.newTip != nil {
-		return handler.newTip(root, shard)
+		return handler.newTip(peerID, root, shard)
 	}
 	return nil
 }
-func (handler *virtualConnHandler) NewTransactions(transactions types.Transactions) error {
+func (handler *virtualConnHandler) HandleNewTransactions(peerID uint64, transactions types.Transactions) error {
 	if handler.newTransactions != nil {
-		return handler.newTransactions(transactions)
+		return handler.newTransactions(peerID, transactions)
 	}
 	return nil
 }
@@ -101,7 +102,7 @@ func virtualMaster(t *testing.T) (*MasterConn, net.Conn, *virtualConnRegistry) {
 	registry := &virtualConnRegistry{peers: make(map[uint64]*VirtualConn)}
 	master, err := NewMasterConn(MasterConnConfig{
 		Conn: local, LocalChainID: big.NewInt(1),
-		Handler: &masterTestHandler{}, SlaveDialer: testSlaveDialer{}, VirtualConnResolver: registry,
+		Handler: &masterTestHandler{}, CommHandler: testMasterCommHandler{}, VirtualConnResolver: registry,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +153,53 @@ func virtualPing(t *testing.T, remote net.Conn, rpcID uint64) {
 }
 func virtualHeader(number int64) *types.Header {
 	return &types.Header{Number: big.NewInt(number), Difficulty: big.NewInt(1), GasLimit: 1000000}
+}
+
+func TestVirtualConnLatestTip(t *testing.T) {
+	master, remote, registry := virtualMaster(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	releaseOlder := sync.OnceFunc(func() { close(release) })
+	defer releaseOlder()
+	peer := virtualConn(t, master, registry, 7, &virtualConnHandler{
+		newTip: func(_ uint64, root *qkctypes.RootBlockHeader, shard *types.Header) error {
+			if root.Number == 1 {
+				close(entered)
+				<-release
+			}
+			root.Number = 100
+			shard.Number.SetInt64(100)
+			return nil
+		},
+	})
+	sendTip := func(number uint32) {
+		root, err := (&qkctypes.RootBlockHeader{Number: number}).MarshalSSZ()
+		require.NoError(t, err)
+		shard, err := rlp.EncodeToBytes(virtualHeader(int64(number)))
+		require.NoError(t, err)
+		virtualSend(t, remote, 7, byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{RootTip: root, ShardTip: shard})
+	}
+	sendTip(1)
+	virtualAwait(t, entered)
+	snapshot := peer.tipSnapshot()
+	require.NotNil(t, snapshot.RootTip)
+	require.Equal(t, uint32(1), snapshot.RootTip.Number)
+	sendTip(2)
+	require.Eventually(t, func() bool {
+		snapshot := peer.tipSnapshot()
+		return snapshot.RootTip != nil && snapshot.RootTip.Number == 2
+	}, 5*time.Second, time.Millisecond)
+	releaseOlder()
+	peer.Close()
+	peer.WaitHandlers()
+	snapshot = peer.tipSnapshot()
+	require.Equal(t, uint32(2), snapshot.RootTip.Number)
+	require.Equal(t, int64(2), snapshot.ShardTip.Number.Int64())
+	snapshot.RootTip.Number = 3
+	snapshot.ShardTip.Number.SetInt64(3)
+	snapshot = peer.tipSnapshot()
+	require.Equal(t, uint32(2), snapshot.RootTip.Number)
+	require.Equal(t, int64(2), snapshot.ShardTip.Number.Int64())
 }
 
 func TestVirtualConnConstruction(t *testing.T) {
@@ -213,15 +261,15 @@ func TestVirtualConnInbound(t *testing.T) {
 	transaction := types.NewTx(&types.LegacyTx{Nonce: 4, Gas: 21000, GasPrice: big.NewInt(1), Value: big.NewInt(2)})
 	calls := make(chan string, 4)
 	handler := &virtualConnHandler{
-		newTip: func(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
-			if rootTip.Number != root.Number || shardTip.Hash() != header.Hash() {
+		newTip: func(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
+			if peerID != 7 || rootTip.Number != root.Number || shardTip.Hash() != header.Hash() {
 				t.Error("incorrect tip")
 			}
 			calls <- "tip"
 			return nil
 		},
-		newTransactions: func(transactions types.Transactions) error {
-			if len(transactions) != 1 || transactions[0].Hash() != transaction.Hash() {
+		newTransactions: func(peerID uint64, transactions types.Transactions) error {
+			if peerID != 7 || len(transactions) != 1 || transactions[0].Hash() != transaction.Hash() {
 				t.Error("incorrect transactions")
 			}
 			calls <- "transactions"

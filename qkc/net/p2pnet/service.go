@@ -41,7 +41,7 @@ var errServiceClosed = errors.New("QKC peer service closed")
 
 // MasterBackend is the master-side interface used by Service for peer admission,
 // the local root tip and inbound root-chain messages.
-// NewTip receives the peer's HELLO head after registration and can run
+// HandleNewTip receives the peer's HELLO head after registration and can run
 // concurrently with later announcements from the same peer. It should enqueue
 // synchronization work and ignore stale or duplicate tips.
 // Backend calls must return when the owner cancels backend work at shutdown.
@@ -55,6 +55,10 @@ type MasterBackend interface {
 	// RootTip returns a read-only snapshot of the current local root head for
 	// each HELLO exchange.
 	RootTip() *qkctypes.RootBlockHeader
+
+	// HandlePeerClosed runs after admitted handlers drain and before the peer ID is
+	// released, so a reconnect cannot inherit old synchronization work.
+	HandlePeerClosed(peerID uint64)
 }
 
 type ServiceConfig struct {
@@ -183,10 +187,11 @@ func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 		return err
 	}
 	defer func() {
-		// Close also covers a failed initial NewTip. Keep the ID reserved while
+		// Close also covers a failed initial HandleNewTip. Keep the ID reserved while
 		// admitted handlers can still use it.
 		peer.Close()
 		peer.WaitHandlers()
+		service.backend.HandlePeerClosed(peer.ClusterPeerID())
 		// TODO: Drain this peer's shard forwarding and destroy its virtual
 		// connections on the slaves before releasing the cluster peer ID.
 		service.mu.Lock()
@@ -194,7 +199,7 @@ func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 		service.mu.Unlock()
 	}()
 
-	if err := service.backend.NewTip(peer.ClusterPeerID(), remoteTip); err != nil {
+	if err := service.backend.HandleNewTip(peer.ClusterPeerID(), remoteTip); err != nil {
 		return fmt.Errorf("handle HELLO root tip: %w", err)
 	}
 
