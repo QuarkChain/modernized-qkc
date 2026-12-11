@@ -29,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
+	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
@@ -36,7 +37,7 @@ import (
 // MasterBackend supplies concurrent-safe business operations borrowed by Service.
 // Business rejections use *wire.RemoteError; other handler errors close the connection.
 type MasterBackend interface {
-	AddShardBlockHeader(sourceChainID *big.Int, header *types.Header, coinbaseAmount *uint256.Int) error
+	SlaveHandler
 }
 
 // serviceState is the master communication service lifecycle.
@@ -51,7 +52,7 @@ const (
 )
 
 // Service owns master-to-slave connections, not root-chain or mining resources.
-// Assembly is NewService -> root.New(client=Service) -> Start(rootChain),
+// Assembly is NewService(cfg, backend) -> root.New(client=Service) -> Start(),
 // coordinated by master.Backend.
 // Start launches cluster initialization. WaitForInitialization waits for identity
 // checks and slave interconnection. Reports can arrive after interconnection
@@ -73,33 +74,32 @@ type Service struct {
 	stopOnce     sync.Once
 }
 
-var _ SlaveRequestHandler = (*Service)(nil)
-
 // -- Public lifecycle methods ------------------------------------------------
 
-// NewService validates configuration without opening connections.
+// NewService validates configuration and stores the backend without invoking
+// it or opening connections.
 // The caller must not modify configuration slices or chain IDs afterward.
-func NewService(cfg ServiceConfig) (*Service, error) {
+func NewService(cfg ServiceConfig, backend MasterBackend) (*Service, error) {
+	if backend == nil {
+		return nil, errors.New("missing master backend")
+	}
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	return &Service{cfg: cfg, conns: make(map[string]*SlaveConn), initDone: make(chan struct{})}, nil
+	return &Service{cfg: cfg, backend: backend, conns: make(map[string]*SlaveConn), initDone: make(chan struct{})}, nil
 }
 
-// Start installs the backend and launches cluster initialization without waiting.
+// Start launches cluster initialization without waiting.
 // The owner calls Start once per instance, before concurrent use, and calls Stop
 // after Start returns. State is installed before the initialization goroutine
 // starts, so startup needs no lock. Initialization failure requests node shutdown;
 // restarting the cluster requires new service instances.
-func (s *Service) Start(backend MasterBackend) error {
+func (s *Service) Start() error {
 	if s.state != serviceStateCreated {
 		return errors.New("master service already started or stopped")
 	}
-	if backend == nil {
-		return errors.New("missing master backend")
-	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s.backend, s.state, s.initCancel = backend, serviceStateStarting, cancel
+	s.state, s.initCancel = serviceStateStarting, cancel
 	go func() {
 		defer cancel()
 		err := s.initCluster(ctx)
@@ -235,17 +235,17 @@ func (s *Service) connectSlave(ctx context.Context, info qkcnet.SlaveInfo) error
 		case <-timer.C:
 		}
 	}
-	sc, err := NewSlaveConn(SlaveConnConfig{Conn: nc, RemoteChainID: info.ChainID, Handler: s, Logger: s.cfg.Logger})
-	if err != nil {
-		nc.Close()
-		return err
-	}
-
 	s.mu.Lock()
 	if s.state == serviceStateStopped {
 		s.mu.Unlock()
-		sc.Close()
+		nc.Close()
 		return context.Canceled
+	}
+	sc, err := NewSlaveConn(SlaveConnConfig{Conn: nc, RemoteChainID: info.ChainID, Handler: s, Logger: s.cfg.Logger})
+	if err != nil {
+		s.mu.Unlock()
+		nc.Close()
+		return err
 	}
 	s.conns[info.ChainID.String()] = sc
 	s.mu.Unlock()
@@ -301,7 +301,7 @@ func (s *Service) connection(chainID *big.Int) *SlaveConn {
 	return s.conns[chainID.String()]
 }
 
-// -- Business calls into communication (master.ClusterClient) -----------------
+// -- Send to slaves (cluster) -------------------------------------------------
 
 // CreateVirtualConn creates the peer route on every slave and waits for all ACKs.
 // Each slave is requested once; failures are joined without retry or rollback.
@@ -420,7 +420,23 @@ func (s *Service) GetRootChainStakes(ctx context.Context, chainID *big.Int, addr
 	return sc.SendGetRootChainStakes(ctx, address, hash)
 }
 
-// -- Request handlers calling business methods -------------------------------
+// -- Forward from P2P to slaves -----------------------------------------------
+
+func (s *Service) ForwardToSlave(chainID *big.Int, frame *wire.ClusterFrame) error {
+	if frame == nil || frame.ClusterPeerID == 0 {
+		return errors.New("missing peer frame")
+	}
+	slave := s.connection(chainID)
+	if slave == nil {
+		return errors.New("slave connection unavailable")
+	}
+	return slave.WriteFrame(frame)
+}
+
+// ForwardToPeer routes an outbound slave frame through the master backend.
+func (s *Service) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error {
+	return s.backend.ForwardToPeer(peerID, frame)
+}
 
 // AddShardBlockHeader forwards reports after cluster identity checks and interconnection.
 func (s *Service) AddShardBlockHeader(chainID *big.Int, header *types.Header, amount *uint256.Int) error {

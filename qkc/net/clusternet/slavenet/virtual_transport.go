@@ -64,7 +64,7 @@ func (transport *virtualTransport) ReadFrame() (wire.Frame, error) {
 
 // WriteFrame adds the peer ID and uses the shared MasterConn writer.
 // Closing the virtual transport interrupts the caller's wait. A write
-// already accepted by the shared connection may still complete afterward.
+// that passes the writer's close check may still complete afterward.
 func (transport *virtualTransport) WriteFrame(value wire.Frame) error {
 	frame, ok := value.(*wire.ClusterFrame)
 	if !ok || frame == nil {
@@ -87,6 +87,12 @@ func (transport *virtualTransport) WriteFrame(value wire.Frame) error {
 
 	result := make(chan error, 1)
 	go func() {
+		// The route may have closed before this goroutine was scheduled.
+		select {
+		case <-transport.closeCh:
+			return
+		default:
+		}
 		result <- transport.masterConn.WriteFrame(forwarded)
 	}()
 

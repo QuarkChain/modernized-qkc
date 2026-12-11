@@ -146,14 +146,14 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	for i, slave := range cfg.Slaves {
 		clusterCfg.SlaveInfos[i] = slave.Info
 	}
-	b.cluster, err = masternet.NewService(clusterCfg)
+	b.cluster, err = masternet.NewService(clusterCfg, b)
 	if err != nil {
 		return nil, err
 	}
 	b.p2pDiscovery = p2pnet.NewDiscovery(cfg.NetworkID, genesisHash)
 	b.p2pService, err = p2pnet.NewService(p2pnet.ServiceConfig{
 		NetworkID: cfg.NetworkID, GenesisHash: genesisHash, Logger: b.logger,
-	})
+	}, b)
 	if err != nil {
 		return nil, err
 	}
@@ -163,9 +163,6 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	}
 	b.synchronizer, err = NewSynchronizer(ctx, rules.ChainIDs, b.p2pService, b.cluster, b.chain)
 	if err != nil {
-		return nil, err
-	}
-	if err := b.p2pService.BindBackend(b); err != nil {
 		return nil, err
 	}
 	b.logger.Info("")
@@ -200,7 +197,7 @@ func (b *Backend) InitCluster(ctx context.Context) (err error) {
 	if err := b.ctx.Err(); err != nil {
 		return err
 	}
-	if err := b.cluster.Start(b); err != nil {
+	if err := b.cluster.Start(); err != nil {
 		return err
 	}
 	// RootChain RPCs use b.ctx. Also close cluster connections on startup

@@ -33,6 +33,7 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/masternet"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
@@ -343,13 +344,13 @@ func (cluster *mockCluster) start(t *testing.T, ctx context.Context) {
 		})
 	}
 
-	service, err := masternet.NewService(masterConfig)
+	service, err := masternet.NewService(masterConfig, master)
 	if err != nil {
 		t.Fatal(err)
 	}
 	master.service = service
 	t.Cleanup(func() { service.Stop() })
-	if err := service.Start(master); err != nil {
+	if err := service.Start(); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -388,6 +389,10 @@ type mockMasterBackend struct {
 	shutdownCalls atomic.Int32
 	stopped       chan error
 	onHeader      func(*big.Int, *types.Header, *uint256.Int) error
+}
+
+func (backend *mockMasterBackend) ForwardToPeer(uint64, *wire.P2PFrame) error {
+	return nil
 }
 
 // Shutdown records the service callback and schedules Stop outside the handler.

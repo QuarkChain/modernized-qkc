@@ -1052,14 +1052,11 @@ func TestBackendP2PDiscoveryOverGeth(t *testing.T) {
 		cfg.P2P.BootstrapNodesV5 = []*enode.Node{seed}
 	})
 	observer := &observingPeerBackend{Backend: backend, ctx: ctx, tips: make(chan *qkctypes.RootBlockHeader, 16)}
-	p2pService, err := p2pnet.NewService(p2pnet.ServiceConfig{NetworkID: cfg.NetworkID, GenesisHash: advertised.GenesisHash})
+	p2pService, err := p2pnet.NewService(p2pnet.ServiceConfig{NetworkID: cfg.NetworkID, GenesisHash: advertised.GenesisHash}, observer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { p2pService.Close() })
-	if err := p2pService.BindBackend(observer); err != nil {
-		t.Fatal(err)
-	}
 	protocols := p2pService.Protocols()
 	protocols[0].Attributes = []enr.Entry{enr.WithEntry("qkc", advertised)}
 	remote.RegisterProtocols(protocols)
