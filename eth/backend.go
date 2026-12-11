@@ -98,10 +98,7 @@ type Config = ethconfig.Config
 // clusterClient combines shard delivery with the lifecycle owned by Ethereum.
 type clusterClient interface {
 	shard.ClusterClient
-	// Start binds the backend and starts communication without waiting for Init.
-	Start(slavenet.ShardBackend) error
-	// Stop closes connections and drains handlers before shard resources close.
-	Stop() error
+	node.Lifecycle
 }
 
 // Ethereum implements the Ethereum full node service.
@@ -114,9 +111,10 @@ type Ethereum struct {
 	localTxTracker *locals.TxTracker
 	blockchain     *core.BlockChain
 
-	shard         *shard.Shard
-	powMiner      *mining.PoWMiner
-	clusterClient clusterClient
+	shard            *shard.Shard
+	powMiner         *mining.PoWMiner
+	startLocalMining func() error
+	clusterClient    clusterClient
 
 	miningRPCs       sync.WaitGroup
 	miningRPCStopped bool // protected by lock
@@ -159,14 +157,14 @@ type Ethereum struct {
 // New creates a new Ethereum object (including the initialisation of the common Ethereum object),
 // whose lifecycle will be managed by the provided node.
 func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
-	return newBackend(stack, config, func(cfg slavenet.ServiceConfig) (clusterClient, error) {
-		return slavenet.NewService(cfg)
+	return newBackend(stack, config, func(cfg slavenet.ServiceConfig, backend slavenet.SlaveBackend) (clusterClient, error) {
+		return slavenet.NewService(cfg, backend)
 	})
 }
 
 // newBackend selects the cluster client before binding it to the shard. The
 // factory is used only for QKC chains, including those loaded from the database.
-func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slavenet.ServiceConfig) (clusterClient, error)) (*Ethereum, error) {
+func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slavenet.ServiceConfig, slavenet.SlaveBackend) (clusterClient, error)) (*Ethereum, error) {
 	// Ensure configuration values are compatible and sane
 	if !config.SyncMode.IsValid() {
 		return nil, fmt.Errorf("invalid sync mode %d", config.SyncMode)
@@ -440,18 +438,22 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 					}
 				}()
 			},
-		})
+		}, eth)
 		if err != nil {
 			return nil, fmt.Errorf("create slave service: %w", err)
 		}
 		shardChain := shard.NewShardChain(chainDb, eth.blockchain, eth.miner)
-		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
-		if stack.Config().StartLocalMining {
-			minerConfig.Search = mining.NewSimulatedSearch(stack.Config().QKCTargetBlockTime(3 * time.Second))
-		}
-		eth.shard, eth.powMiner, err = shard.NewWithMiner(shardChain, eth.clusterClient, minerConfig)
+		eth.shard, err = shard.New(shardChain, eth.clusterClient)
 		if err != nil {
 			return nil, err
+		}
+		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
+		if stack.Config().StartLocalMining {
+			minerConfig.Search = mining.NewSimulatedSearch(stack.Config().SimulatedBlockTimeOrDefault(mining.DefaultSimulatedShardBlockTime))
+		}
+		eth.powMiner = mining.NewPoWMiner(eth.shard, minerConfig)
+		if minerConfig.Search != nil {
+			eth.startLocalMining = sync.OnceValue(eth.powMiner.StartLocalMining)
 		}
 	}
 
@@ -593,7 +595,7 @@ func (s *Ethereum) Start() error {
 	s.filterMaps.Start()
 	go s.updateFilterMapsHeads()
 	if s.isQKC() {
-		if err := s.clusterClient.Start(s.shard); err != nil {
+		if err := s.clusterClient.Start(); err != nil {
 			// Node does not call Stop on a lifecycle whose Start failed.
 			return errors.Join(fmt.Errorf("start slave service: %w", err), s.Stop())
 		}

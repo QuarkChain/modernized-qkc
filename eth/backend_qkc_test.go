@@ -97,6 +97,11 @@ func startQKCBackend(t *testing.T, stack *node.Node, config *ethconfig.Config) *
 	if err := stack.Start(); err != nil {
 		t.Fatal(err)
 	}
+	if backend.isQKC() {
+		if client, ok := backend.clusterClient.(*mockClusterClient); !ok || client.Backend != backend {
+			t.Fatal("cluster client is not bound to the Ethereum backend")
+		}
+	}
 	return backend
 }
 
@@ -130,7 +135,7 @@ func initQKCBackend(t *testing.T, backend *Ethereum) *qkctypes.RootBlock {
 	root := qkctypes.NewRootBlock(&qkctypes.RootBlockHeader{
 		Difficulty: *uint256.NewInt(1), TotalDifficulty: *uint256.NewInt(1),
 	}, qkctypes.ShardBlockHeaders{backend.BlockChain().Genesis().Header()}, nil)
-	if err := backend.Shard().Init(root); err != nil {
+	if err := backend.Init(root); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -225,7 +230,7 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	if chain.Engine() != pow {
 		t.Fatal("BlockChain must use the Ethereum-owned PoSW engine")
 	}
-	if err := backend.Shard().Init(nil); !errors.Is(err, shard.ErrUnknownRootBlock) {
+	if err := backend.Init(nil); !errors.Is(err, shard.ErrUnknownRootBlock) {
 		t.Fatalf("invalid initial checkpoint: %v", err)
 	}
 	// If the rejected checkpoint already started the miner, stopping it here
@@ -264,7 +269,7 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	if head.Hash() != parent.Hash() {
 		t.Fatal("head is not the last validated block")
 	}
-	if err := backend.Shard().Init(root); err != nil {
+	if err := backend.Init(root); err != nil {
 		t.Fatalf("repeated genesis checkpoint: %v", err)
 	}
 	time.Sleep(miningTimeout)
@@ -353,7 +358,7 @@ func TestQKCBackendRestart(t *testing.T) {
 	if backend.Shard().RootTip() != (common.Hash{}) {
 		t.Fatal("restart bypassed explicit Init")
 	}
-	if err := backend.Shard().Init(root); err != nil {
+	if err := backend.Init(root); err != nil {
 		t.Fatal(err)
 	}
 }
