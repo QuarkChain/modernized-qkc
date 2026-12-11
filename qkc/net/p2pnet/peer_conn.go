@@ -160,7 +160,6 @@ func (peer *PeerConn) updateRootTip(rootTip *qkctypes.RootBlockHeader) {
 }
 
 // SendNewTip announces the master's root tip with ChainID zero and no shard tip.
-// Tips at or below the peer's advertised height are skipped.
 // Slaves announce both their root and shard tips through internal communication;
 // the master relays those announcements with the slave's ChainID via WriteFrame.
 func (peer *PeerConn) SendNewTip(rootTip *qkctypes.RootBlockHeader) error {
@@ -168,7 +167,9 @@ func (peer *PeerConn) SendNewTip(rootTip *qkctypes.RootBlockHeader) error {
 		return errors.New("root tip must not be nil")
 	}
 	peer.tipMu.RLock()
-	skip := peer.lastTip != nil && rootTip.Number <= peer.lastTip.Number
+	// Match root-chain fork choice: a heavier fork may have the same or a lower
+	// height. Skip tips whose total difficulty does not exceed the peer's tip.
+	skip := peer.lastTip != nil && rootTip.TotalDifficulty.Cmp(&peer.lastTip.TotalDifficulty) <= 0
 	peer.tipMu.RUnlock()
 	if skip {
 		return nil
