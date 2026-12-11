@@ -150,7 +150,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 	for i := range configs {
 		endpoints[i] = fmt.Sprintf("http://127.0.0.1:%d", ports[2*i+1])
 	}
-	shortIntervals := strings.NewReplacer("TargetBlockTime = 10", "TargetBlockTime = 2", "TargetBlockTime = 3", "TargetBlockTime = 1")
+	shortIntervals := strings.NewReplacer("SimulatedBlockTime = 10", "SimulatedBlockTime = 2", "SimulatedBlockTime = 3", "SimulatedBlockTime = 1")
 	for _, preset := range []string{"devnet", "dev"} {
 		path := filepath.Join("qkc", "config", preset)
 		dest := filepath.Join(dir, path)

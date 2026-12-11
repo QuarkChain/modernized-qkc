@@ -28,8 +28,8 @@ import (
 
 // Default mean block intervals for simulated mining.
 const (
-	DefaultRootBlockTime  = 10 * time.Second
-	DefaultShardBlockTime = 3 * time.Second
+	DefaultSimulatedRootBlockTime  = 10 * time.Second
+	DefaultSimulatedShardBlockTime = 3 * time.Second
 )
 
 // simulatedSearch seals work without hashing, like pyquarkchain's POW_SIMULATE

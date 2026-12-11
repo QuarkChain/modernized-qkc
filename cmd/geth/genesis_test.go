@@ -127,9 +127,9 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 		blockTime time.Duration
 	}{
 		{name: "ethash"},
-		{name: "custom shard target", from: "[Node]", to: "[Node]\nTargetBlockTime = 7", blockTime: 7 * time.Second},
-		{name: "default shard target", blockTime: 3 * time.Second},
-		{name: "zero selects default shard target", from: "[Node]", to: "[Node]\nTargetBlockTime = 0", blockTime: 3 * time.Second},
+		{name: "custom shard simulated block time", from: "[Node]", to: "[Node]\nSimulatedBlockTime = 7", blockTime: 7 * time.Second},
+		{name: "default shard simulated block time", blockTime: 3 * time.Second},
+		{name: "zero selects default shard simulated block time", from: "[Node]", to: "[Node]\nSimulatedBlockTime = 0", blockTime: 3 * time.Second},
 		{name: "simulate", from: "POW_ETHASH", to: "POW_SIMULATE"},
 		{name: "omitted balance", from: `Balance = "1000000000000000000000000"`},
 		{name: "consensus", from: "POW_ETHASH", to: "NONE", want: "invalid ConsensusType"},
@@ -173,8 +173,8 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := cfg.Node.QKCTargetBlockTime(mining.DefaultShardBlockTime); test.blockTime != 0 && got != test.blockTime {
-					t.Fatalf("shard target block time = %v, want %v", got, test.blockTime)
+				if got := cfg.Node.SimulatedBlockTimeOrDefault(mining.DefaultSimulatedShardBlockTime); test.blockTime != 0 && got != test.blockTime {
+					t.Fatalf("shard simulated block time = %v, want %v", got, test.blockTime)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), file) {
 				t.Fatalf("loadConfig: got %v, want %q with the config filename", err, test.want)

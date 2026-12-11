@@ -449,7 +449,7 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 		}
 		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
 		if stack.Config().StartLocalMining {
-			minerConfig.Search = mining.NewSimulatedSearch(stack.Config().QKCTargetBlockTime(mining.DefaultShardBlockTime))
+			minerConfig.Search = mining.NewSimulatedSearch(stack.Config().SimulatedBlockTimeOrDefault(mining.DefaultSimulatedShardBlockTime))
 		}
 		eth.powMiner = mining.NewPoWMiner(eth.shard, minerConfig)
 		if minerConfig.Search != nil {
