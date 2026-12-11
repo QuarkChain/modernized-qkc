@@ -33,7 +33,7 @@ import (
 	"github.com/holiman/uint256"
 )
 
-// ShardBackend supplies concurrent-safe business operations borrowed by Service.
+// SlaveBackend supplies concurrent-safe business operations borrowed by Service.
 // Init errors close the master connection. Other methods may return
 // *wire.RemoteError as a protocol rejection; all other errors close the connection.
 // Initialization must finish before mining and block imports.
@@ -41,7 +41,7 @@ import (
 // for the same peer. Their errors close only the virtual connection.
 // Retrieval methods must bound their work and
 // encoded responses as required by VirtualRequestHandler.
-type ShardBackend interface {
+type SlaveBackend interface {
 	Init(*qkctypes.RootBlock) error
 	AddRootBlock(*qkctypes.RootBlock) (bool, error)
 	GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error)
@@ -65,7 +65,8 @@ type ServiceConfig struct {
 }
 
 // Service owns the slave listener and cluster connections, not shard resources.
-// Assembly is NewService -> shard.New(client=Service) -> Start(shard).
+// Assembly is NewService(cfg, backend) -> shard.New(client=Service) -> Start(),
+// coordinated by eth.Ethereum.
 // Master must connect to every slave first (the first connection is treated as
 // Master), then await each slave's interconnection command in turn, aborting on
 // failure. PING(rootTip) initializes the shard afterward; Service trusts this order.
@@ -73,7 +74,7 @@ type ServiceConfig struct {
 // closure or listener failure requests shutdown; RPC rejection/timeout alone does not.
 type Service struct {
 	cfg            ServiceConfig
-	backend        ShardBackend
+	backend        SlaveBackend
 	xshardManager  *XshardConnManager
 	virtualManager *VirtualConnManager
 	master         *MasterConn
@@ -95,7 +96,10 @@ var (
 
 // NewService creates an inactive service without opening a listener or invoking
 // the backend. LocalChainID is copied; the xshard manager records configured IDs.
-func NewService(cfg ServiceConfig) (*Service, error) {
+func NewService(cfg ServiceConfig, backend SlaveBackend) (*Service, error) {
+	if backend == nil {
+		return nil, errors.New("missing slave backend")
+	}
 	if cfg.ListenAddr == "" {
 		return nil, errors.New("missing slave listen address")
 	}
@@ -105,7 +109,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = log.Root()
 	}
-	s := &Service{cfg: cfg}
+	s := &Service{cfg: cfg, backend: backend}
 	manager, err := NewXshardConnManager(cfg.LocalChainID, cfg.ConfiguredChainIDs, s, s.shutdown, cfg.Logger)
 	if err != nil {
 		return nil, err
@@ -116,20 +120,16 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	return s, nil
 }
 
-// Start installs the backend and listens without waiting for Master or root
+// Start listens without waiting for Master or root
 // initialization.
-func (s *Service) Start(backend ShardBackend) error {
+func (s *Service) Start() error {
 	if s.listener != nil || s.stopping {
 		return errors.New("slave service already started or stopped")
-	}
-	if backend == nil {
-		return errors.New("missing shard backend")
 	}
 	listener, err := net.Listen("tcp", s.cfg.ListenAddr)
 	if err != nil {
 		return err
 	}
-	s.backend = backend
 	s.listener = listener
 	go s.acceptLoop(listener)
 	return nil
