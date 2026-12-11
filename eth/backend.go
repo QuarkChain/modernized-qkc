@@ -111,10 +111,10 @@ type Ethereum struct {
 	localTxTracker *locals.TxTracker
 	blockchain     *core.BlockChain
 
-	shard            *shard.Shard
-	powMiner         *mining.PoWMiner
-	startLocalMining func() error
-	clusterClient    clusterClient
+	shard         *shard.Shard
+	powMiner      *mining.PoWMiner
+	mineLocally   bool
+	clusterClient clusterClient
 
 	miningRPCs       sync.WaitGroup
 	miningRPCStopped bool // protected by lock
@@ -448,13 +448,11 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 			return nil, err
 		}
 		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
-		if stack.Config().StartLocalMining {
+		eth.mineLocally = stack.Config().StartLocalMining
+		if eth.mineLocally {
 			minerConfig.Search = mining.NewSimulatedSearch(mining.DefaultShardBlockTime)
 		}
 		eth.powMiner = mining.NewPoWMiner(eth.shard, minerConfig)
-		if minerConfig.Search != nil {
-			eth.startLocalMining = sync.OnceValue(eth.powMiner.StartLocalMining)
-		}
 	}
 
 	eth.APIBackend = &EthAPIBackend{stack.Config().ExtRPCEnabled(), stack.Config().AllowUnprotectedTxs, eth, nil}
