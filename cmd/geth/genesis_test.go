@@ -31,6 +31,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 )
 
 var customGenesisTests = []struct {
@@ -172,7 +173,7 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := cfg.Node.QKCTargetBlockTime(3 * time.Second); test.blockTime != 0 && got != test.blockTime {
+				if got := cfg.Node.QKCTargetBlockTime(mining.DefaultShardBlockTime); test.blockTime != 0 && got != test.blockTime {
 					t.Fatalf("shard target block time = %v, want %v", got, test.blockTime)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), file) {

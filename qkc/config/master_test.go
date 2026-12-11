@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/p2p/enr"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 )
 
 func writeMasterDeployment(t *testing.T, filename string, edit func(string) string) string {
@@ -78,7 +79,7 @@ func TestLoadMaster(t *testing.T) {
 	if cfg.NetworkID != 2 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
 		t.Fatal("incorrect network or genesis/runtime coinbase")
 	}
-	if got := cfg.Node.QKCTargetBlockTime(10 * time.Second); got != 17*time.Second {
+	if got := cfg.Node.QKCTargetBlockTime(mining.DefaultRootBlockTime); got != 17*time.Second {
 		t.Fatalf("root target block time = %v, want 17s", got)
 	}
 	if cfg.Genesis.Timestamp != 0 || cfg.Genesis.Difficulty.Cmp(big.NewInt(1024)) != 0 ||

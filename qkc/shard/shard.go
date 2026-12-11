@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -78,7 +77,7 @@ func NewWithMiner(chain *ShardChain, client ClusterClient, cfg mining.PoWMinerCo
 	}
 	m := mining.NewPoWMiner(s, cfg)
 	if cfg.Search != nil {
-		s.startLocalMining = sync.OnceValue(m.StartLocalMining)
+		s.startLocalMining = m.StartLocalMining
 	}
 	return s, m, nil
 }
@@ -91,9 +90,11 @@ func (s *Shard) Init(root *qkctypes.RootBlock) error {
 	err := s.chain.Init(root)
 	if errors.Is(err, ErrRootChainAlreadyInitialized) && root != nil && root.Hash() == s.RootTip() {
 		// Acknowledge repeated PINGs only when master agrees with the current
-		// root tip, without resetting the shard's checkpoint.
+		// root tip, without resetting its checkpoint or restarting local mining.
 		log.Warn("Shard already initialized; acknowledging repeated PING")
-	} else if err != nil {
+		return nil
+	}
+	if err != nil {
 		var rootHash common.Hash
 		if root != nil {
 			rootHash = root.Hash()
