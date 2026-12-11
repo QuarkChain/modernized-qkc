@@ -43,18 +43,19 @@ type stakeResult struct {
 
 // The reader has no current-head queries: every result is keyed to a hash.
 type testChain struct {
-	blocks          map[common.Hash]*qkctypes.RootBlock
-	confirmed       map[common.Hash]map[string]*types.Header
-	shardAmounts    map[common.Hash]*uint256.Int
-	stakes          map[common.Hash]stakeResult
-	headerErr       error
-	confirmationErr error
-	shardAmountErr  error
-	stakeErr        error
-	headerReads     int
-	stakeHash       common.Hash
-	stakeChain      *big.Int
-	stakeCoinbase   common.Address
+	blocks             map[common.Hash]*qkctypes.RootBlock
+	confirmed          map[common.Hash]map[string]*types.Header
+	shardAmounts       map[common.Hash]*uint256.Int
+	stakes             map[common.Hash]stakeResult
+	headerErr          error
+	confirmationErr    error
+	shardAmountErr     error
+	shardValidationErr error
+	stakeErr           error
+	headerReads        int
+	stakeHash          common.Hash
+	stakeChain         *big.Int
+	stakeCoinbase      common.Address
 }
 
 func (c *testChain) GetRootHeader(hash common.Hash) (*qkctypes.RootBlockHeader, error) {
@@ -80,6 +81,14 @@ func (c *testChain) GetLastConfirmedShardBlocks(root common.Hash) (map[string]co
 
 func (c *testChain) GetShardBlockCoinbaseAmount(hash common.Hash) (*uint256.Int, error) {
 	return c.shardAmounts[hash], c.shardAmountErr
+}
+
+func (c *testChain) HasValidatedShardBlock(hash common.Hash) (bool, error) {
+	if c.shardValidationErr != nil {
+		return false, c.shardValidationErr
+	}
+	_, reported := c.shardAmounts[hash]
+	return reported, nil
 }
 
 func (c *testChain) GetRootChainStakes(_ context.Context, id *big.Int, hash common.Hash, coinbase common.Address) (*uint256.Int, common.Address, error) {
@@ -376,33 +385,6 @@ func TestShardHeaderRules(t *testing.T) {
 	}
 }
 
-func TestIsValidatedByShard(t *testing.T) {
-	failure := errors.New("read failed")
-	for _, test := range []struct {
-		name      string
-		amount    *uint256.Int
-		err       error
-		validated bool
-	}{
-		{name: "unreported"},
-		{name: "zero reward", amount: uint256.NewInt(0), validated: true},
-		{name: "nonzero reward", amount: uint256.NewInt(1), validated: true},
-		{name: "read error", amount: uint256.NewInt(1), err: failure},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			hash := common.Hash{1}
-			chain := &testChain{
-				shardAmounts:   map[common.Hash]*uint256.Int{hash: test.amount},
-				shardAmountErr: test.err,
-			}
-			validated, err := isValidatedByShard(chain, hash)
-			if validated != test.validated || !errors.Is(err, test.err) {
-				t.Fatalf("got (%v, %v), want (%v, %v)", validated, err, test.validated, test.err)
-			}
-		})
-	}
-}
-
 // After the first header joins the parent's confirmation, every later header
 // in the same group must continue the parent hash; shards validate heights.
 func TestShardHeadersWithinGroup(t *testing.T) {
@@ -501,7 +483,7 @@ func TestKnownShardNilNumberCannotContinueConfirmation(t *testing.T) {
 // Failed reads must reach the caller instead of being treated as absent data.
 func TestReaderFailures(t *testing.T) {
 	failure := errors.New("read failed")
-	for _, name := range []string{"header", "confirmation", "shard amount"} {
+	for _, name := range []string{"header", "confirmation", "shard amount", "shard validation"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, nil)
 			block := f.candidate(t, f.shard(10001, 1))
@@ -512,6 +494,8 @@ func TestReaderFailures(t *testing.T) {
 				f.chain.confirmationErr = failure
 			case "shard amount":
 				f.chain.shardAmountErr = failure
+			case "shard validation":
+				f.chain.shardValidationErr = failure
 			}
 			if err := f.verifyUnsealed(block); !errors.Is(err, failure) {
 				t.Fatalf("read error lost: %v", err)

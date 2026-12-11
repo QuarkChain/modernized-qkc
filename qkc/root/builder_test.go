@@ -76,6 +76,14 @@ func (chain *builderChain) GetShardBlockCoinbaseAmount(hash common.Hash) (*uint2
 	return chain.reported[hash], chain.reportErr
 }
 
+func (chain *builderChain) HasValidatedShardBlock(hash common.Hash) (bool, error) {
+	if chain.reportErr != nil {
+		return false, chain.reportErr
+	}
+	_, reported := chain.reported[hash]
+	return reported, nil
+}
+
 func newTestBuilder(t *testing.T, cluster ClusterClient) (*RootBlockBuilder, *builderChain) {
 	t.Helper()
 	config := params.NewTestQuarkChainConfig(10, 10, 2, 3).QuarkChain

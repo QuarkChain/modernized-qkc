@@ -194,7 +194,7 @@ func (p *PoSW) verifyBody(chain RootChainReader, block *qkctypes.RootBlock, pare
 		// Here, check that the shard block has been validated, inserted and reported by the shard.
 		// The checks below enforce root-level constraints that shard validation cannot
 		// cover, including header continuity, per-shard counts and root ancestry.
-		validated, err := isValidatedByShard(chain, hash)
+		validated, err := chain.HasValidatedShardBlock(hash)
 		if err != nil {
 			return fmt.Errorf("shard header %d: %w", i, err)
 		}
@@ -251,17 +251,6 @@ func (p *PoSW) verifyBody(chain RootChainReader, block *qkctypes.RootBlock, pare
 		previousHash = hash
 	}
 	return nil
-}
-
-// isValidatedByShard checks for a reported coinbase amount, which means the
-// shard has validated and successfully inserted the block. A non-nil zero
-// amount is valid; nil means no shard validation report is available.
-func isValidatedByShard(chain RootChainReader, hash common.Hash) (bool, error) {
-	amount, err := chain.GetShardBlockCoinbaseAmount(hash)
-	if err != nil {
-		return false, err
-	}
-	return amount != nil, nil
 }
 
 // NewRootAncestorCheck returns a function that checks whether a root hash is the
