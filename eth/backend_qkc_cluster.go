@@ -28,8 +28,15 @@ import (
 
 var _ slavenet.SlaveBackend = (*Ethereum)(nil)
 
+// Init accepts the master's checkpoint and starts local mining on the first success.
 func (s *Ethereum) Init(root *qkctypes.RootBlock) error {
-	return s.shard.Init(root)
+	if err := s.shard.Init(root); err != nil {
+		return err
+	}
+	if s.startLocalMining != nil {
+		return s.startLocalMining()
+	}
+	return nil
 }
 
 func (s *Ethereum) AddRootBlock(root *qkctypes.RootBlock) (bool, error) {

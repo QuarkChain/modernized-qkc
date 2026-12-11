@@ -45,9 +45,8 @@ var _ mining.MinerBackend = (*Shard)(nil)
 // Ethereum owns the chain and cluster client. It must stop incoming requests
 // and wait for in-flight calls before closing those shared resources.
 type Shard struct {
-	chain            *ShardChain
-	clusterClient    ClusterClient
-	startLocalMining func() error
+	chain         *ShardChain
+	clusterClient ClusterClient
 }
 
 // minedBlockDeliveryTimeout bounds RPC delivery for mining submissions.
@@ -68,20 +67,6 @@ func New(chain *ShardChain, client ClusterClient) (*Shard, error) {
 	return &Shard{chain: chain, clusterClient: client}, nil
 }
 
-// NewWithMiner binds a shard and its miner. The first accepted checkpoint starts
-// a configured local seal search. The caller owns and stops the miner.
-func NewWithMiner(chain *ShardChain, client ClusterClient, cfg mining.PoWMinerConfig) (*Shard, *mining.PoWMiner, error) {
-	s, err := New(chain, client)
-	if err != nil {
-		return nil, nil, err
-	}
-	m := mining.NewPoWMiner(s, cfg)
-	if cfg.Search != nil {
-		s.startLocalMining = m.StartLocalMining
-	}
-	return s, m, nil
-}
-
 // Init restores the master's persisted root tip and its last confirmed shard
 // block. If the supplied root is absent locally, restore its stored direct
 // parent, then import the supplied root. Missing required recovery data returns
@@ -90,7 +75,7 @@ func (s *Shard) Init(root *qkctypes.RootBlock) error {
 	err := s.chain.Init(root)
 	if errors.Is(err, ErrRootChainAlreadyInitialized) && root != nil && root.Hash() == s.RootTip() {
 		// Acknowledge repeated PINGs only when master agrees with the current
-		// root tip, without resetting its checkpoint or restarting local mining.
+		// root tip, without resetting the shard's checkpoint.
 		log.Warn("Shard already initialized; acknowledging repeated PING")
 		return nil
 	}
@@ -100,12 +85,8 @@ func (s *Shard) Init(root *qkctypes.RootBlock) error {
 			rootHash = root.Hash()
 		}
 		log.Error("Failed to initialize shard", "chain", s.chain.chain.Config().ChainID, "root", rootHash, "err", err)
-		return err
 	}
-	if s.startLocalMining != nil {
-		return s.startLocalMining()
-	}
-	return nil
+	return err
 }
 
 // CreateBlockToMine builds an unsealed candidate on the shard head, paying

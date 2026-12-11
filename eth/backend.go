@@ -111,9 +111,10 @@ type Ethereum struct {
 	localTxTracker *locals.TxTracker
 	blockchain     *core.BlockChain
 
-	shard         *shard.Shard
-	powMiner      *mining.PoWMiner
-	clusterClient clusterClient
+	shard            *shard.Shard
+	powMiner         *mining.PoWMiner
+	startLocalMining func() error
+	clusterClient    clusterClient
 
 	miningRPCs       sync.WaitGroup
 	miningRPCStopped bool // protected by lock
@@ -442,13 +443,17 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 			return nil, fmt.Errorf("create slave service: %w", err)
 		}
 		shardChain := shard.NewShardChain(chainDb, eth.blockchain, eth.miner)
+		eth.shard, err = shard.New(shardChain, eth.clusterClient)
+		if err != nil {
+			return nil, err
+		}
 		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
 		if stack.Config().StartLocalMining {
 			minerConfig.Search = mining.NewSimulatedSearch(mining.DefaultShardBlockTime)
 		}
-		eth.shard, eth.powMiner, err = shard.NewWithMiner(shardChain, eth.clusterClient, minerConfig)
-		if err != nil {
-			return nil, err
+		eth.powMiner = mining.NewPoWMiner(eth.shard, minerConfig)
+		if minerConfig.Search != nil {
+			eth.startLocalMining = sync.OnceValue(eth.powMiner.StartLocalMining)
 		}
 	}
 
