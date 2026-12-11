@@ -25,6 +25,12 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
+// Default mean block intervals for simulated mining.
+const (
+	DefaultRootBlockTime  = 10 * time.Second
+	DefaultShardBlockTime = 3 * time.Second
+)
+
 // simulatedSearch seals work without hashing, like pyquarkchain's POW_SIMULATE
 // consensus. It waits for an exponentially distributed delay after the
 // candidate's timestamp, as PoW block intervals are, and returns a random
