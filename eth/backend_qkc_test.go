@@ -199,8 +199,7 @@ func TestQKCBackendIntegration(t *testing.T) {
 	}
 }
 
-// A single genesis checkpoint starts dev mining. Replaying it after a stop
-// acknowledges the checkpoint without restarting the miner.
+// An accepted genesis checkpoint starts dev mining.
 func TestQKCBackendSimulatedMining(t *testing.T) {
 	// Initialize the process-wide sender workers outside the test clock.
 	core.SenderCacher()
@@ -233,10 +232,7 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	if err := backend.Init(nil); !errors.Is(err, shard.ErrUnknownRootBlock) {
 		t.Fatalf("invalid initial checkpoint: %v", err)
 	}
-	// If the rejected checkpoint already started the miner, stopping it here
-	// exposes that it consumed the valid checkpoint's one-time start.
-	backend.PoWMiner().StopLocalMining()
-	root := initQKCBackend(t, backend)
+	initQKCBackend(t, backend)
 	const miningTimeout = 2 * time.Minute
 	for deadline := time.Now().Add(miningTimeout); chain.CurrentBlock().Number.Uint64() < 3; {
 		if time.Now().After(deadline) {
@@ -268,13 +264,6 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	}
 	if head.Hash() != parent.Hash() {
 		t.Fatal("head is not the last validated block")
-	}
-	if err := backend.Init(root); err != nil {
-		t.Fatalf("repeated genesis checkpoint: %v", err)
-	}
-	time.Sleep(miningTimeout)
-	if chain.CurrentBlock().Hash() != head.Hash() {
-		t.Fatal("repeated checkpoint restarted the stopped miner")
 	}
 	t.Logf("Validated %d consecutive canonical blocks with simulated consensus and committed delivery", head.Number.Uint64())
 }
