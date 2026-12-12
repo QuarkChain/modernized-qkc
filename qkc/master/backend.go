@@ -175,7 +175,7 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	}
 	minerConfig := mining.PoWMinerConfig{Coinbase: cfg.Node.CoinbaseAddress}
 	if cfg.StartLocalMining {
-		minerConfig.Search = mining.NewSimulatedSearch(mining.DefaultRootBlockTime)
+		minerConfig.Search = mining.NewSimulatedSearch(cfg.Node.SimulatedBlockTimeOrDefault(mining.DefaultSimulatedRootBlockTime))
 	}
 	b.powMiner = mining.NewPoWMiner(b.chain, minerConfig)
 	b.synchronizer, err = NewSynchronizer(ctx, rules.ChainIDs, b.p2pService, b.cluster, b.chain)
