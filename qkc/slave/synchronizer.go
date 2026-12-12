@@ -243,7 +243,6 @@ func (s *Synchronizer) loop() {
 
 // CancelPeerSync removes this peer's queued work and cancels its running task.
 // An import already in progress is allowed to finish.
-// TODO: Isolate callbacks from old connections when a peer ID is reused.
 func (s *Synchronizer) CancelPeerSync(peerID uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
