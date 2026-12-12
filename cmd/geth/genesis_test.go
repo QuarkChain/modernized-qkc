@@ -332,6 +332,7 @@ func TestShardGenesis(t *testing.T) {
 	}{
 		{name: "initialize", config: inline},
 		{name: "restart", config: inline},
+		{name: "local mining on Ethash shard", config: strings.Replace(inline, "[Node]", "[Node]\nStartLocalMining = true", 1), err: "local simulated mining requires POW_SIMULATE"},
 		{name: "different genesis", config: strings.Replace(inline, "Timestamp = 0", "Timestamp = 1", 1), err: "database contains incompatible genesis"},
 		{name: "different rules", config: strings.Replace(inline, "MaxBlocksPerRootBlock = 18", "MaxBlocksPerRootBlock = 19", 1), err: "quarkchain config differs from stored config"},
 		{name: "different consensus", config: strings.Replace(inline, "POW_ETHASH", "POW_SIMULATE", 1), err: "quarkchain config differs from stored config"},

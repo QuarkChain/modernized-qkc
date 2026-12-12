@@ -148,8 +148,11 @@ data against its stored root genesis block (R0).
 ## Test external Ethash mining on shard 100001
 
 Stop the `--dev` cluster first because both presets use the same RPC ports.
-Start the [devnet cluster](../config/devnet/master.toml) with the master and
-both shards. Shard 100001 uses `POW_ETHASH` and accepts external mining work.
+The devnet preset disables local mining by default. To have the root chain
+confirm the block you mine, set `StartLocalMining = true` under `[Node]` in
+[devnet/master.toml](../config/devnet/master.toml) before starting the cluster.
+You can also enable it in [devnet/slave-100002.toml](../config/devnet/slave-100002.toml)
+to mine on shard 100002. Leave it off on shard 100001, which uses `POW_ETHASH`.
 
 ```sh
 make cluster qkc
@@ -169,8 +172,8 @@ The client should print `accepted: number=N`, and the second height should
 equal `N`, one higher than the first. On a fresh devnet the height goes from
 0 to 1.
 
-The root chain stays at R0 in this single-node devnet. `StartLocalMining`
-requires every shard to use `POW_SIMULATE`, and the master does not yet
-expose `root_getWork` or `root_submitWork` for external root mining.
-The new shard block therefore remains unconfirmed. On restart, the shard
-returns to the height confirmed by R0 (height 0).
+With local mining enabled on the master, look for a `[ROOT]` log entry whose
+`shardHeights` lists `N` under `100001`. For example, `100001:[1]` means the
+root block confirmed shard block 1. With the default settings, the block stays
+unconfirmed. Restarting the cluster restores the last height confirmed by
+the root chain.
