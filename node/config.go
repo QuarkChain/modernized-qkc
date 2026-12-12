@@ -17,6 +17,7 @@
 package node
 
 import (
+	"cmp"
 	"crypto/ecdsa"
 	"fmt"
 	"net"
@@ -24,6 +25,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -69,10 +71,11 @@ type Config struct {
 
 	// QuarkChain's private RPC endpoint (root JSON-RPC or shard cluster RPC)
 	// and mining settings.
-	PrivateHost      string
-	PrivatePort      int
-	CoinbaseAddress  common.Address
-	StartLocalMining bool `toml:"-"` // Passed by the cluster launcher to each shard.
+	PrivateHost        string
+	PrivatePort        int
+	CoinbaseAddress    common.Address
+	StartLocalMining   bool   `toml:"-"`          // Passed by the cluster launcher to each shard.
+	SimulatedBlockTime uint32 `toml:",omitempty"` // Mean simulated block interval in seconds. Zero selects the chain default.
 
 	// KeyStoreDir is the file system folder that contains private keys. The directory can
 	// be specified as a relative path, in which case it is resolved relative to the
@@ -237,6 +240,11 @@ type OpenTelemetryConfig struct {
 
 	// Percentage of sampled traces.
 	SampleRatio float64 `toml:",omitempty"`
+}
+
+// SimulatedBlockTimeOrDefault resolves the simulated mining interval for a root or shard.
+func (c *Config) SimulatedBlockTimeOrDefault(defaultInterval time.Duration) time.Duration {
+	return cmp.Or(time.Duration(c.SimulatedBlockTime)*time.Second, defaultInterval)
 }
 
 // IPCEndpoint resolves an IPC endpoint based on a configured value, taking into

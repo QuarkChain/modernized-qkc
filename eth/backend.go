@@ -450,7 +450,7 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
 		eth.mineLocally = stack.Config().StartLocalMining
 		if eth.mineLocally {
-			minerConfig.Search = mining.NewSimulatedSearch(mining.DefaultShardBlockTime)
+			minerConfig.Search = mining.NewSimulatedSearch(stack.Config().SimulatedBlockTimeOrDefault(mining.DefaultSimulatedShardBlockTime))
 		}
 		eth.powMiner = mining.NewPoWMiner(eth.shard, minerConfig)
 	}
