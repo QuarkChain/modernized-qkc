@@ -45,9 +45,6 @@ import (
 const (
 	// Match pyquarkchain's RootDb block cache.
 	blockCacheLimit = 4096
-	// MaxStaleRootBlockHeightDiff bounds both root admission and synchronization
-	// ancestry searches, matching pyquarkchain's MAX_STALE_ROOT_BLOCK_HEIGHT_DIFF.
-	MaxStaleRootBlockHeightDiff uint32 = 22500
 	// Default timeout for RootChain cluster RPCs.
 	rpcTimeout = 30 * time.Second
 )
@@ -320,8 +317,8 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 	}
 	// Reject stale blocks before loading, verifying or broadcasting them, even
 	// if already stored. Compare heights first to avoid unsigned underflow.
-	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > MaxStaleRootBlockHeightDiff {
-		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, MaxStaleRootBlockHeightDiff)
+	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > qkc.MaxStaleRootBlockHeightDiff {
+		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, qkc.MaxStaleRootBlockHeightDiff)
 	}
 	hash := block.Hash()
 	stored, err := c.GetRootBlock(hash)

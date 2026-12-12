@@ -134,7 +134,7 @@ func initQKCBackend(t *testing.T, backend *Ethereum) *qkctypes.RootBlock {
 	root := qkctypes.NewRootBlock(&qkctypes.RootBlockHeader{
 		Difficulty: *uint256.NewInt(1), TotalDifficulty: *uint256.NewInt(1),
 	}, qkctypes.ShardBlockHeaders{backend.BlockChain().Genesis().Header()}, nil)
-	if err := backend.Shard().Init(root); err != nil {
+	if err := backend.Init(root); err != nil {
 		t.Fatal(err)
 	}
 	return root

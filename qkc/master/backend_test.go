@@ -73,6 +73,8 @@ func (*testShard) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *coretypes.Hea
 	return nil
 }
 
+func (*testShard) HandlePeerClosed(uint64) {}
+
 func (*testShard) HandleNewTransactions(uint64, coretypes.Transactions) error { return nil }
 
 func (*testShard) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*coretypes.Header, error) {
@@ -1077,6 +1079,8 @@ func TestBackendP2PDiscoveryOverGeth(t *testing.T) {
 
 	tip := qkctypes.CopyRootBlockHeader(backend.RootTip())
 	tip.Number++
+	// The announced tip must be heavier to pass the peer's TD broadcast filter.
+	tip.TotalDifficulty.Add(&tip.TotalDifficulty, &tip.Difficulty)
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 broadcast:

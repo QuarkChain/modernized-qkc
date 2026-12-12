@@ -31,6 +31,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/qkc"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	"github.com/ethereum/go-ethereum/qkc/types"
@@ -749,7 +750,7 @@ func TestSyncTaskAncestorBounds(t *testing.T) {
 			case "different genesis":
 				chain.blocks = make(map[common.Hash]*types.RootBlock)
 			case "stale":
-				chain.tip.Number = root.MaxStaleRootBlockHeightDiff + 10
+				chain.tip.Number = qkc.MaxStaleRootBlockHeightDiff + 10
 			case "maximum height":
 				// Only the final two blocks are needed; this also exercises the
 				// parent fast path without allocating billions of ancestors.

@@ -124,6 +124,8 @@ func (*serviceShard) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Head
 	return errors.New("unexpected HandleNewTip")
 }
 
+func (*serviceShard) HandlePeerClosed(uint64) {}
+
 func (*serviceShard) HandleNewTransactions(uint64, types.Transactions) error {
 	return errors.New("unexpected HandleNewTransactions")
 }

@@ -442,6 +442,8 @@ func (*mockSlaveBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.
 	return errors.New("unexpected HandleNewTip")
 }
 
+func (*mockSlaveBackend) HandlePeerClosed(uint64) {}
+
 func (*mockSlaveBackend) HandleNewTransactions(uint64, types.Transactions) error {
 	return errors.New("unexpected HandleNewTransactions")
 }
