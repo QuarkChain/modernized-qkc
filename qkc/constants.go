@@ -24,6 +24,10 @@ const (
 	RootBlockHeaderListLimit = 500
 	// RootBlockBatchSize matches pyquarkchain's ROOT_BLOCK_BATCH_SIZE.
 	RootBlockBatchSize = 100
+	// ShardBlockHeaderListLimit matches pyquarkchain's MINOR_BLOCK_HEADER_LIST_LIMIT.
+	ShardBlockHeaderListLimit = 100
+	// ShardBlockBatchSize matches pyquarkchain's MINOR_BLOCK_BATCH_SIZE.
+	ShardBlockBatchSize = 50
 	// SyncTimeout bounds individual synchronization requests, matching SYNC_TIMEOUT.
 	SyncTimeout = 30 * time.Second
 )
