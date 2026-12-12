@@ -74,7 +74,7 @@ type Config struct {
 	PrivateHost        string
 	PrivatePort        int
 	CoinbaseAddress    common.Address
-	StartLocalMining   bool   `toml:"-"`          // Passed by the cluster launcher to each shard.
+	StartLocalMining   bool   `toml:",omitempty"` // Enable local mining on this node (POW_SIMULATE only).
 	SimulatedBlockTime uint32 `toml:",omitempty"` // Mean simulated block interval in seconds. Zero selects the chain default.
 
 	// KeyStoreDir is the file system folder that contains private keys. The directory can

@@ -21,6 +21,21 @@ the working directory. An empty value keeps chain state in memory. Set a
 distinct path per node to retain its state across restarts. Runtime data
 under `qkc-data/` is ignored by Git.
 
+## Simulated mining
+
+Each node reads `StartLocalMining` and `SimulatedBlockTime` from `[Node]` in
+its own TOML. `StartLocalMining` defaults to `false`. Set it to `true` to
+start mining automatically on a node that uses `POW_SIMULATE`. For example,
+the master can mine locally while shard 100001 uses an external Ethash miner.
+
+If your master TOML has a top-level `StartLocalMining` entry, remove it and
+set `StartLocalMining = true` under `[Node]` on each node that should mine locally.
+
+`SimulatedBlockTime` sets the mean random delay in seconds added to a candidate
+block's timestamp. An omitted or zero value defaults to 10 seconds for the root
+and 3 seconds for a shard. You can change both settings on restart with the
+same data directory.
+
 ## Master configuration
 
 ### Shard connections
@@ -51,17 +66,6 @@ Go callers can refer to [config.LoadMaster](master.go),
 [root.BuildRootGenesis](../root/genesis_builder.go),
 [root.SetupRootGenesisBlock](../root/genesis.go), and
 [root.New](../root/rootchain.go).
-
-### Simulated mining
-
-The master TOML's top-level `StartLocalMining` flag enables automatic simulated
-mining for the cluster. It defaults to `false`. When enabled, the root and all
-configured shards must use `POW_SIMULATE`.
-
-Each node reads `SimulatedBlockTime` from `[Node]` in its own TOML. It sets
-the mean random delay in seconds added to a candidate block's timestamp.
-Omitted or zero values default to 10 seconds for the root and 3 seconds for a
-shard. This setting can change across restarts with the same data directory.
 
 ### External P2P settings
 

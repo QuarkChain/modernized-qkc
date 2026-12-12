@@ -135,11 +135,7 @@ func startSlaves(ctx context.Context, cfg *config.MasterConfig) ([]*exec.Cmd, er
 			break
 		}
 		id := slave.Info.ChainID.String()
-		args := []string{"--config", slave.Path, "--log.label", id}
-		if cfg.StartLocalMining {
-			args = append(args, "--qkc.localmining")
-		}
-		child := exec.Command(geth, args...)
+		child := exec.Command(geth, "--config", slave.Path, "--log.label", id)
 		child.Env, child.Stdout, child.Stderr = env, os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
 			return processes, fmt.Errorf("start slave %s: %w", id, err)
