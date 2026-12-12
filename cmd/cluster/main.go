@@ -53,12 +53,19 @@ func newApp() *cli.App {
 	app := flags.NewApp("Start a local QuarkChain master node and its slaves")
 	app.Name = "cluster"
 	app.Flags = []cli.Flag{
+		&cli.BoolFlag{Name: "dev", Usage: "Use qkc/config/dev/master.toml"},
 		&cli.PathFlag{Name: "config", Usage: "Master TOML configuration file"},
 	}
 	app.Action = func(ctx *cli.Context) error {
 		path := ctx.Path("config")
+		if ctx.Bool("dev") {
+			if ctx.IsSet("config") {
+				return errors.New("--dev and --config are mutually exclusive")
+			}
+			path = "qkc/config/dev/master.toml"
+		}
 		if ctx.NArg() != 0 || path == "" {
-			return errors.New("specify --config <master.toml>")
+			return errors.New("specify --dev or --config <master.toml>")
 		}
 		cfg, err := config.LoadMaster(path)
 		if err != nil {
@@ -73,7 +80,7 @@ func newApp() *cli.App {
 
 func runCluster(parent context.Context, cfg *config.MasterConfig) error {
 	ctx, cancel := context.WithCancelCause(parent)
-	processes, err := startSlaves(ctx, cfg.Slaves)
+	processes, err := startSlaves(ctx, cfg)
 	var children sync.WaitGroup
 	for _, child := range processes {
 		children.Go(func() {
@@ -103,7 +110,7 @@ func runCluster(parent context.Context, cfg *config.MasterConfig) error {
 }
 
 // startSlaves returns every process it started, even if a later slave fails to start.
-func startSlaves(ctx context.Context, slaves []config.SlaveConfig) ([]*exec.Cmd, error) {
+func startSlaves(ctx context.Context, cfg *config.MasterConfig) ([]*exec.Cmd, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("locate cluster executable: %w", err)
@@ -112,7 +119,7 @@ func startSlaves(ctx context.Context, slaves []config.SlaveConfig) ([]*exec.Cmd,
 	if err != nil {
 		return nil, fmt.Errorf("locate geth alongside cluster (run make cluster): %w", err)
 	}
-	if err := checkSlaveEndpoints(ctx, slaves); err != nil && ctx.Err() == nil {
+	if err := checkSlaveEndpoints(ctx, cfg.Slaves); err != nil && ctx.Err() == nil {
 		return nil, err
 	}
 	// geth applies GETH_* flags after loading TOML. Each slave must use the
@@ -122,12 +129,16 @@ func startSlaves(ctx context.Context, slaves []config.SlaveConfig) ([]*exec.Cmd,
 		return strings.HasPrefix(strings.ToUpper(key), "GETH_")
 	})
 	var processes []*exec.Cmd
-	for _, slave := range slaves {
+	for _, slave := range cfg.Slaves {
 		if ctx.Err() != nil {
 			break
 		}
 		id := slave.Info.ChainID.String()
-		child := exec.Command(geth, "--config", slave.Path)
+		args := []string{"--config", slave.Path}
+		if cfg.StartLocalMining {
+			args = append(args, "--qkc.localmining")
+		}
+		child := exec.Command(geth, args...)
 		child.Env, child.Stdout, child.Stderr = env, os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
 			return processes, fmt.Errorf("start slave %s: %w", id, err)
@@ -167,11 +178,15 @@ func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
 	if err != nil {
 		return fmt.Errorf("create master backend: %w", err)
 	}
-	if err := stack.Start(); err != nil {
-		return fmt.Errorf("start master: %w", err)
-	}
-	if err := backend.WaitReady(ctx); err != nil {
-		if err == context.Canceled && ctx.Err() != nil {
+	started := false
+	defer func() {
+		// Node.Close stops registered lifecycles only after a successful Start.
+		if !started {
+			err = errors.Join(err, backend.Stop())
+		}
+	}()
+	if err := backend.InitCluster(ctx); err != nil {
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			return nil
 		}
 		return fmt.Errorf("initialize master: %w", err)
@@ -179,15 +194,14 @@ func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
 	if ctx.Err() != nil {
 		return nil
 	}
+	if err := stack.Start(); err != nil {
+		return fmt.Errorf("start master: %w", err)
+	}
+	started = true
 	log.Info("Cluster ready")
-	stopped := make(chan struct{})
-	go func() {
-		stack.Wait()
-		close(stopped)
-	}()
 	select {
 	case <-ctx.Done():
-	case <-stopped:
+	case <-backend.Done():
 	}
 	if ctx.Err() == nil {
 		return errors.New("master node stopped unexpectedly")

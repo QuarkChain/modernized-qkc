@@ -18,6 +18,7 @@ package mining
 
 import (
 	"context"
+	"math"
 	"math/rand"
 	"time"
 
@@ -25,12 +26,16 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
+// Default mean block intervals for simulated mining.
+const (
+	DefaultSimulatedRootBlockTime  = 10 * time.Second
+	DefaultSimulatedShardBlockTime = 3 * time.Second
+)
+
 // simulatedSearch seals work without hashing, like pyquarkchain's POW_SIMULATE
 // consensus. It waits for an exponentially distributed delay after the
 // candidate's timestamp, as PoW block intervals are, and returns a random
 // nonce. Chains mined this way must not verify seals.
-//
-// TODO: Select this search for ConsensusSimulate when wiring local mining in Shard.New.
 type simulatedSearch struct {
 	blockTime time.Duration
 }
@@ -42,8 +47,9 @@ func NewSimulatedSearch(blockTime time.Duration) NonceSearch {
 }
 
 func (s simulatedSearch) Search(ctx context.Context, work *MiningWork) (types.BlockNonce, common.Hash, bool) {
-	delay := time.Duration(rand.ExpFloat64() * float64(s.blockTime))
-	timer := time.NewTimer(time.Until(time.Unix(int64(work.Time), 0).Add(delay)))
+	seconds, fraction := math.Modf(rand.ExpFloat64() * s.blockTime.Seconds())
+	deadline := time.Unix(int64(work.Time)+int64(seconds), int64(fraction*float64(time.Second)))
+	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
 	case <-timer.C:

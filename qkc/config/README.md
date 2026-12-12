@@ -6,14 +6,19 @@ On Unix, run these commands from the repository root.
 
 ```sh
 make cluster
-build/bin/cluster --config qkc/config/devnet/master.toml
+build/bin/cluster --dev
 ```
 
-The launcher runs the master node and starts `geth --config` with each slave
-TOML listed in `Root.ShardConfigs`. The devnet example has one master and two
-slaves, one for each shard. `make cluster` builds both executables in `build/bin`.
-Slave config paths resolve relative to the master TOML, and data directories
-resolve relative to the working directory.
+`cluster --dev` selects [dev/master.toml](dev/master.toml), just like
+`cluster --config qkc/config/dev/master.toml`. The launcher starts
+`geth --config` for each shard listed in `Root.ShardConfigs`. The root and both
+shards use `POW_SIMULATE` and disable external P2P listening, dialing and
+discovery. The dev preset sets `DataDir = ""` and keeps chain state in memory.
+
+To run the devnet example with Ethash on shard 100001, use
+`build/bin/cluster --config qkc/config/devnet/master.toml`.
+Slave config paths resolve relative to the master TOML. Relative data paths
+resolve from the working directory.
 
 The master connects to the slaves over their private RPC endpoints. The launcher
 logs `Cluster ready` once the master has initialized all shard checkpoints.
@@ -33,8 +38,9 @@ slaves with SIGTERM, and waits for them to exit.
 ### Root external mining
 
 Set `RemoteMining = true` under `[Root]` in the master TOML and restart the
-master. The setting defaults to `false`. Mining uses the master's `root` RPC
-namespace on the configured endpoints. Clients that can reach a mining endpoint
+cluster. The setting defaults to `false` and is independent of the top-level
+`StartLocalMining` setting. The master opens its `root` RPC endpoint after
+cluster initialization. Clients that can reach a mining endpoint
 can choose a reward address and submit work. For a private pool, restrict access
 to the endpoint at the network boundary.
 
@@ -60,7 +66,7 @@ that verifies the seal. The sample master genesis uses `POW_SIMULATE`.
 Mine at the base difficulty for unsigned work. An authorized signer can use
 `max(1, difficulty / diffDivider)` when a divider is present. Fetch and submit
 work on the same master instance because candidates are cached in memory.
-JSON-RPC error `-32020` means the master is initializing or the work is stale
+JSON-RPC error `-32020` means the chain is unavailable or the work is stale
 or unknown. The continuous client fetches work again on this error. Shard
 delivery can fail after the root block was stored locally. In that case the
 master reports the error and recovers from the persisted root on restart.

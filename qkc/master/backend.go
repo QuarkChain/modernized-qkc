@@ -27,6 +27,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/poswroot"
+	coretypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
@@ -40,12 +41,17 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/root"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/holiman/uint256"
 )
 
-// Backend owns the root chain, engine, database and cluster service. Node owns
-// the external endpoints and serializes Start/Stop through its lifecycle.
-// Callers close the node, not this backend directly. All access to business
-// resources must start after Start and finish before Stop returns.
+// Match geth's chainHeadChanSize to buffer bursts of canonical head events.
+const rootHeadChanSize = 128
+
+// Backend owns the root chain, engine and cluster service. Node owns the
+// database and external endpoints, and serializes lifecycle Start/Stop.
+// The creator calls InitCluster before node.Start, then waits for a signal or
+// Done and closes the node. Stop also releases construction resources when node
+// startup fails or never runs. The creator serializes InitCluster, Start and Stop.
 type Backend struct {
 	stack        *node.Node
 	ctx          context.Context
@@ -54,34 +60,32 @@ type Backend struct {
 	p2pService   *p2pnet.Service
 	p2pDiscovery *p2pnet.Discovery
 	chain        *root.RootChain
+	powMiner     *mining.PoWMiner
+	mineLocally  bool
+	remoteMining bool
+	miningMu     sync.Mutex // serializes mining RPC admission with Stop
 	engine       poswroot.RootEngine
 	db           ethdb.Database
 	logger       log.Logger
 
 	APIBackend *APIBackend
 
-	miner      *mining.PoWMiner // nil when remote mining is disabled
-	miningMu   sync.Mutex       // serializes mining RPC admission with Stop
-	miningRPCs sync.WaitGroup
-
-	initTasks    sync.WaitGroup
-	shutdownOnce sync.Once
-	// Start or initialize writes initErr once, before closing initDone.
-	// Waiters read it only after receiving the completion notification.
-	initDone chan struct{}
-	initErr  error
+	synchronizer *Synchronizer
+	stopOnce     sync.Once
+	stopErr      error
+	tasks        sync.WaitGroup
 }
 
 var (
 	_ node.Lifecycle          = (*Backend)(nil)
-	_ masternet.MasterBackend = (*root.RootChain)(nil)
+	_ masternet.MasterBackend = (*Backend)(nil)
 	_ root.ClusterClient      = (*masternet.Service)(nil)
 	_ p2pnet.MasterBackend    = (*Backend)(nil)
 )
 
 // New initializes or verifies genesis and recovers the persisted root head.
 // Configuration and referenced genesis inputs must remain immutable after New.
-// No cluster traffic or business goroutines run until Start.
+// No cluster traffic or business goroutines run until InitCluster.
 func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOptions) (_ *Backend, err error) {
 	if stack == nil || cfg == nil {
 		return nil, errors.New("missing node or master configuration")
@@ -94,7 +98,11 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	stack.Server().Config.DiscoveryV4 = false
 	stack.Server().Config.DiscoveryV5 = true
 	ctx, cancel := context.WithCancel(context.Background())
-	b := &Backend{stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger, initDone: make(chan struct{})}
+	b := &Backend{
+		stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger,
+		mineLocally:  cfg.StartLocalMining,
+		remoteMining: cfg.RemoteMining,
+	}
 	defer func() {
 		if err != nil {
 			// No lifecycle or background tasks have been registered yet.
@@ -105,6 +113,9 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 			}
 			if b.p2pService != nil {
 				err = errors.Join(err, b.p2pService.Close())
+			}
+			if b.synchronizer != nil {
+				b.synchronizer.Close()
 			}
 			if b.chain != nil {
 				b.chain.Close()
@@ -128,6 +139,12 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	rules, genesisHash, err := root.SetupRootGenesisBlock(b.db, cfg.Genesis, cfg.ShardGeneses())
 	if err != nil {
 		return nil, fmt.Errorf("setup root genesis: %w", err)
+	}
+	// Local mining currently uses simulated search: its random nonce and zero
+	// mix hash cannot satisfy Ethash. Check the rules recovered from the root DB.
+	// TODO(mining): Select nonce searches for other PoW consensus types.
+	if cfg.StartLocalMining && rules.ConsensusType != params.ConsensusSimulate {
+		return nil, fmt.Errorf("StartLocalMining requires POW_SIMULATE, root uses %s", rules.ConsensusType)
 	}
 	if rules.ConsensusType == params.ConsensusSimulate {
 		b.engine, err = poswroot.NewSimulate(rules)
@@ -159,14 +176,15 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
-	if cfg.RemoteMining {
-		b.miner = mining.NewPoWMiner(b.chain, mining.PoWMinerConfig{})
+	minerConfig := mining.PoWMinerConfig{Coinbase: cfg.Node.CoinbaseAddress}
+	if cfg.StartLocalMining {
+		minerConfig.Search = mining.NewSimulatedSearch(cfg.Node.SimulatedBlockTimeOrDefault(mining.DefaultSimulatedRootBlockTime))
 	}
-	// TODO: Split Backend coordination from RootChain business handlers in both
-	// P2P and cluster services when wiring internal/external communication.
-	// Both services need Backend to coordinate with the other service; RootChain
-	// alone only supplies chain business operations and cannot handle that routing.
-	// Pass Backend at construction and bind RootChain separately.
+	b.powMiner = mining.NewPoWMiner(b.chain, minerConfig)
+	b.synchronizer, err = NewSynchronizer(ctx, rules.ChainIDs, b.p2pService, b.cluster, b.chain)
+	if err != nil {
+		return nil, err
+	}
 	if err := b.p2pService.BindBackend(b); err != nil {
 		return nil, err
 	}
@@ -186,95 +204,122 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	return b, nil
 }
 
-// Start launches initialization without waiting for the cluster. Node.Start
-// holds its startStopLock until this method returns, and Node.Close needs the
-// same lock before it can call Stop. Waiting here for an unavailable slave
-// would prevent shutdown from stopping the service's connection retries.
-// Node serializes lifecycle calls, so task registration finishes before Stop
-// can wait on it; the backend needs no separate lifecycle lock or state machine.
-func (b *Backend) Start() error {
-	if err := b.cluster.Start(b.chain); err != nil {
-		b.initErr = err
-		close(b.initDone)
-		return errors.Join(err, b.Stop())
-	}
-	b.p2pDiscovery.SetupDiscovery(b.stack.Server())
-	b.initTasks.Add(1)
-	go b.initialize()
-	return nil
-}
-
-func (b *Backend) initialize() {
-	defer b.initTasks.Done()
-	var err error
-	select {
-	case <-b.ctx.Done():
-	case <-b.cluster.WaitForInitialization():
-		if !b.cluster.IsActive() {
-			err = errors.New("master cluster initialization failed")
-		} else {
-			err = b.chain.Init()
-		}
-	}
-	// Publish the result before shutdown cancels the backend context, so waiters
-	// retain the actual startup failure instead of seeing only cancellation.
-	b.initErr = err
-	close(b.initDone)
-	if err != nil && b.ctx.Err() == nil {
-		b.logger.Error("Master initialization failed", "err", err)
-		b.requestShutdown()
-	}
-}
-
-// Ready includes shutdown cancellation as well as shard checkpoint initialization.
-func (b *Backend) Ready() bool { return b.chain.Ready() }
-
-// WaitReady waits for asynchronous startup after node.Start and returns its
-// retained error, if any. Canceling ctx stops only this wait. A backend stopped
-// after successful initialization returns its lifetime cancellation error.
-func (b *Backend) WaitReady(ctx context.Context) error {
+// InitCluster synchronously initializes cluster communication and shard
+// checkpoints before node.Start opens external endpoints. Call it once, and
+// finish this call before Start or Stop. Canceling ctx aborts initialization;
+// after success, ctx no longer controls the backend lifetime.
+//
+// Known issue: if node.Start fails before Backend.Start, Node closes the DB
+// without stopping this cluster. In-flight shard reports may then fail.
+// The creator must still call Stop to release the pre-start cluster.
+// TODO: Drain pre-start cluster work before Node closes the DB on startup failure.
+func (b *Backend) InitCluster(ctx context.Context) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := b.ctx.Err(); err != nil {
+		return err
+	}
+	if err := b.cluster.Start(b); err != nil {
+		return err
+	}
+	// RootChain RPCs use b.ctx. Also close cluster connections on startup
+	// cancellation: RPC contexts alone cannot interrupt a blocked transport write.
+	stopCancellation := context.AfterFunc(ctx, func() {
+		b.cancel()
+		b.cluster.Stop()
+	})
+	defer func() {
+		// Detach before deciding success. An already started callback implies
+		// ctx.Err is set; the error path joins its cluster.Stop through sync.Once.
+		stopCancellation()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		} else if err == nil {
+			err = b.ctx.Err()
+		}
+		if err != nil {
+			b.cancel()
+			err = errors.Join(err, b.cluster.Stop())
+		}
+	}()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-b.initDone:
-		if b.initErr != nil {
-			return b.initErr
-		}
+	case <-b.ctx.Done():
 		return b.ctx.Err()
+	case <-b.cluster.WaitForInitialization():
 	}
+	if !b.cluster.IsActive() {
+		return errors.New("master cluster initialization failed")
+	}
+	return b.chain.Init()
 }
 
-// Stop closes admission before canceling work. Service.Stop releases network
-// waits and drains report handlers before chain/engine/database resources close.
-// Start calls it to roll back failed startup; otherwise Node calls it once for a
-// successfully started backend. It is not a concurrent/repeated-call API.
+// Start launches synchronization, head broadcasts and discovery after InitCluster.
+// Node serializes it with Stop. Failed startup rolls back here because Node only
+// stops lifecycles whose Start returned successfully.
+func (b *Backend) Start() (err error) {
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, b.Stop())
+		}
+	}()
+	if err := b.ctx.Err(); err != nil {
+		return err
+	}
+	if !b.chain.Ready() {
+		return errors.New("master cluster is not ready: call InitCluster before node.Start")
+	}
+	heads := make(chan common.Hash, rootHeadChanSize)
+	sub := b.chain.SubscribeRootHeadEvent(heads)
+	if sub == nil {
+		return errors.New("root chain is closed")
+	}
+	if err := b.synchronizer.Start(); err != nil {
+		sub.Unsubscribe()
+		return err
+	}
+	b.tasks.Add(1)
+	go b.rootHeadLoop(heads, sub)
+	b.p2pDiscovery.SetupDiscovery(b.stack.Server())
+	if b.mineLocally {
+		return b.powMiner.StartLocalMining()
+	}
+	return nil
+}
+
+// Ready permits peer admission as soon as InitCluster completes, including the
+// interval between Node opening its endpoints and invoking Backend.Start.
+func (b *Backend) Ready() bool { return b.chain.Ready() }
+
+// Done tells the creator to stop the node, either on internal failure or Stop.
+func (b *Backend) Done() <-chan struct{} { return b.ctx.Done() }
+
+// Stop releases backend resources. If startup fails, the creator must call Stop
+// after InitCluster returns. Closing a running node invokes Stop. Node owns the
+// database. Repeated or concurrent Stop calls share one cleanup result.
 func (b *Backend) Stop() error {
-	b.miningMu.Lock()
-	b.cancel()
-	b.miningMu.Unlock()
-	b.p2pDiscovery.Close()
-	peerErr := b.p2pService.Close()
-	err := b.cluster.Stop()
-	b.initTasks.Wait()
-	b.miningRPCs.Wait()
-	b.chain.Close()
-	return errors.Join(peerErr, err, b.engine.Close(), b.db.Close())
+	b.stopOnce.Do(func() {
+		b.miningMu.Lock()
+		b.cancel()
+		b.miningMu.Unlock()
+		b.p2pDiscovery.Close()
+		clusterErr := b.cluster.Stop()
+		peerErr := b.p2pService.Close()
+		b.synchronizer.Close()
+		b.tasks.Wait()
+		b.powMiner.StopLocalMining()
+		b.chain.Close()
+		b.stopErr = errors.Join(clusterErr, peerErr, b.engine.Close())
+	})
+	return b.stopErr
 }
 
-// Never wait here: Service or initialization may invoke this callback while
-// Stop is waiting for that very operation to finish.
+// requestShutdown only notifies the creator. Closing Node or waiting for Stop
+// here could race startup or wait for the handler invoking this callback.
 func (b *Backend) requestShutdown() {
-	b.shutdownOnce.Do(func() {
-		b.cancel()
-		go func() {
-			if err := b.stack.Close(); err != nil && !errors.Is(err, node.ErrNodeStopped) {
-				b.logger.Error("Failed to close master node", "err", err)
-			}
-		}()
-	})
+	b.cancel()
 }
 
 // RootChain and Engine are borrowed components. Callers must honor Ready and
@@ -285,7 +330,7 @@ func (b *Backend) Engine() poswroot.RootEngine { return b.engine }
 // APIs exposes root queries and, when enabled, remote mining.
 func (b *Backend) APIs() []rpc.API {
 	apis := []rpc.API{{Namespace: "root", Service: &API{backend: b.APIBackend}}}
-	if b.miner != nil {
+	if b.remoteMining {
 		apis = append(apis, rpc.API{Namespace: "root", Service: &miningAPI{backend: b.APIBackend}})
 	}
 	return apis
@@ -303,24 +348,7 @@ func (b *Backend) Protocols() []p2p.Protocol {
 // its Ready check. Unlike the identity in ENR, this head changes as blocks arrive.
 func (backend *Backend) RootTip() *qkctypes.RootBlockHeader { return backend.chain.RootTip() }
 
-// NewTip receives both the remote HELLO head and subsequent tip announcements.
-// It is currently a no-op so peers can connect before synchronization is wired up.
-// Returning an error here would disconnect the announcing peer.
-func (backend *Backend) NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error {
-	// TODO: Submit the announced root tip and source peer to the synchronizer.
-	return nil
-}
-
-// GetRootHeaders is the callback for inbound root-header queries. Serving headers
-// is not wired up yet. This error is propagated to the peer handler, which closes
-// that peer connection rather than returning a successful empty response.
-func (backend *Backend) GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
-	return nil, root.ErrNotImplemented
-}
-
-// GetRootBlocks is the callback for inbound root-block queries. Like header
-// serving, it is a placeholder: the error closes only the requesting peer's
-// connection, not the master node or its internal cluster connections.
-func (backend *Backend) GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
-	return nil, root.ErrNotImplemented
+// AddShardBlockHeader routes slave validation reports to the root chain.
+func (b *Backend) AddShardBlockHeader(chainID *big.Int, header *coretypes.Header, amount *uint256.Int) error {
+	return b.chain.AddShardBlockHeader(chainID, header, amount)
 }

@@ -305,3 +305,15 @@ func (s *Shard) AddXshardTxList(shardBlockHash common.Hash, deposits []*types.De
 func (s *Shard) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 	return s.chain.GetUnconfirmedHeaderList()
 }
+
+// GetShardHeaders handles a peer's shard-header query.
+func (s *Shard) GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {
+	// TODO: Serve shard headers for the requested origin and range.
+	return nil, nil
+}
+
+// GetShardBlocks handles a peer's shard-block query.
+func (s *Shard) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) {
+	// TODO: Serve shard blocks matching the requested hashes.
+	return nil, nil
+}

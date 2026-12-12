@@ -53,9 +53,9 @@ const (
 // Service owns master-to-slave connections, not root-chain or mining resources.
 // Assembly is NewService -> root.New(client=Service) -> Start(rootChain),
 // coordinated by master.Backend.
-// Start launches cluster initialization; WaitForInitialization waits for identity
-// checks and slave interconnection. The owner then calls RootChain.Init, which
-// initializes shards through Ping, before starting normal business activity.
+// Start launches cluster initialization. WaitForInitialization waits for identity
+// checks and slave interconnection. Reports can arrive after interconnection
+// while the owner's RootChain.Init is waiting for shard checkpoints.
 // Startup is attempted once; failures request node shutdown; the owner calls Stop
 // to drain connections.
 // Initial TCP dials retry until connected or stopped. Established connections
@@ -303,6 +303,39 @@ func (s *Service) connection(chainID *big.Int) *SlaveConn {
 
 // -- Business calls into communication (master.ClusterClient) -----------------
 
+// CreateVirtualConn creates the peer route on every slave and waits for all ACKs.
+// Each slave is requested once; failures are joined without retry or rollback.
+// The caller must serialize creation and destruction for each peer ID,
+// reserve the ID and stop forwarding before destroying it.
+// A canceled RPC may still finish on the slave.
+func (s *Service) CreateVirtualConn(ctx context.Context, clusterPeerID uint64) error {
+	if !s.IsActive() {
+		return errors.New("master service is not ready")
+	}
+	if clusterPeerID == 0 {
+		return errors.New("cluster peer ID must not be zero")
+	}
+	return s.broadcastToSlaves(func(sc *SlaveConn) error {
+		return sc.SendCreateVirtualConn(ctx, clusterPeerID)
+	})
+}
+
+// DestroyVirtualConn removes the peer route on every slave, including unknown
+// peers, and waits for all ACKs. The caller must serialize commands for each peer
+// ID and drain peer forwarding before calling this method.
+// A canceled RPC may still finish on the slave and race with a later create.
+func (s *Service) DestroyVirtualConn(ctx context.Context, clusterPeerID uint64) error {
+	if !s.IsActive() {
+		return errors.New("master service is not ready")
+	}
+	if clusterPeerID == 0 {
+		return errors.New("cluster peer ID must not be zero")
+	}
+	return s.broadcastToSlaves(func(sc *SlaveConn) error {
+		return sc.SendDestroyVirtualConn(ctx, clusterPeerID)
+	})
+}
+
 // broadcastToSlaves sends to every slave concurrently and joins all failures.
 func (s *Service) broadcastToSlaves(send func(*SlaveConn) error) error {
 	conns := s.connections()
@@ -345,6 +378,12 @@ func (s *Service) BroadcastRootBlock(ctx context.Context, block *qkctypes.RootBl
 	return s.broadcastToSlaves(func(sc *SlaveConn) error { return sc.SendAddRootBlock(ctx, block) })
 }
 
+// SyncShardBlocks is reserved for root synchronization.
+// TODO: Implement shard synchronization RPC and virtual peer routing.
+func (s *Service) SyncShardBlocks(ctx context.Context, chainID *big.Int, hashes []common.Hash, clusterPeerID uint64) error {
+	return errors.New("shard block synchronization is not implemented")
+}
+
 // GetUnconfirmedHeaderList collects all chains, failing rather than omitting a
 // missing slave. Filtering headers not yet reported to master is backend work.
 func (s *Service) GetUnconfirmedHeaderList(ctx context.Context) (map[string][]*types.Header, error) {
@@ -383,7 +422,10 @@ func (s *Service) GetRootChainStakes(ctx context.Context, chainID *big.Int, addr
 
 // -- Request handlers calling business methods -------------------------------
 
-// AddShardBlockHeader forwards the slave report to the backend.
+// AddShardBlockHeader forwards reports after cluster identity checks and interconnection.
 func (s *Service) AddShardBlockHeader(chainID *big.Int, header *types.Header, amount *uint256.Int) error {
+	if !s.IsActive() {
+		return errors.New("master service is not ready")
+	}
 	return s.backend.AddShardBlockHeader(chainID, header, amount)
 }

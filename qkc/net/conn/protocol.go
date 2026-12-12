@@ -29,8 +29,10 @@ import (
 // all cluster connection types. Handlers define which requests each side accepts.
 func ClusterSerializers() map[byte]*OpSerializer {
 	return map[byte]*OpSerializer{
-		byte(wire.ClusterOpPing):                   OpSerializerFor[wire.PingRequest, wire.PongResponse](byte(wire.ClusterOpPong)),
-		byte(wire.ClusterOpConnectToSlavesRequest): OpSerializerFor[wire.ConnectToSlavesRequest, wire.ConnectToSlavesResponse](byte(wire.ClusterOpConnectToSlavesResponse)),
+		byte(wire.ClusterOpPing):                      OpSerializerFor[wire.PingRequest, wire.PongResponse](byte(wire.ClusterOpPong)),
+		byte(wire.ClusterOpConnectToSlavesRequest):    OpSerializerFor[wire.ConnectToSlavesRequest, wire.ConnectToSlavesResponse](byte(wire.ClusterOpConnectToSlavesResponse)),
+		byte(wire.ClusterOpCreateVirtualConnRequest):  OpSerializerFor[wire.CreateVirtualConnRequest, wire.CreateVirtualConnResponse](byte(wire.ClusterOpCreateVirtualConnResponse)),
+		byte(wire.ClusterOpDestroyVirtualConnRequest): OpSerializerFor[wire.DestroyVirtualConnRequest, wire.DestroyVirtualConnResponse](byte(wire.ClusterOpDestroyVirtualConnResponse)),
 
 		byte(wire.ClusterOpAddRootBlockRequest):          OpSerializerFor[wire.AddRootBlockRequest, wire.AddRootBlockResponse](byte(wire.ClusterOpAddRootBlockResponse)),
 		byte(wire.ClusterOpGetUnconfirmedHeadersRequest): OpSerializerFor[wire.GetUnconfirmedHeadersRequest, wire.GetUnconfirmedHeadersResponse](byte(wire.ClusterOpGetUnconfirmedHeadersResponse)),

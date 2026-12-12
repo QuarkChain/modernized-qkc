@@ -18,6 +18,7 @@ package mining
 
 import (
 	"context"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -36,6 +37,14 @@ func TestSimulatedSearch(t *testing.T) {
 		cancel()
 		if _, _, ok := search.Search(ctx, &MiningWork{Time: work.Time + 3600}); ok {
 			t.Fatal("cancelled search sealed")
+		}
+		// Even the largest configured interval must leave a future candidate
+		// in the future when the sampled delay exceeds time.Duration.
+		longSearch := NewSimulatedSearch(math.MaxUint32 * time.Second)
+		for range 512 {
+			if _, _, ok := longSearch.Search(ctx, &MiningWork{Time: work.Time + 3600}); ok {
+				t.Fatal("large delay sealed before the candidate's timestamp")
+			}
 		}
 		// Delays average the block time.
 		const samples = 500

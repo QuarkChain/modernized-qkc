@@ -18,15 +18,19 @@
 package slavenet
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"math/big"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/log"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
@@ -41,9 +45,19 @@ type masterTestHandler struct {
 	pool   *XshardConnManager
 }
 
-type testSlaveDialer struct{}
+type testMasterCommHandler struct {
+	dialToSlave func(context.Context, qkcnet.SlaveInfo) error
+}
 
-func (testSlaveDialer) DialToSlave(context.Context, qkcnet.SlaveInfo) error { return nil }
+func (handler testMasterCommHandler) DialToSlave(ctx context.Context, info qkcnet.SlaveInfo) error {
+	if handler.dialToSlave != nil {
+		return handler.dialToSlave(ctx, info)
+	}
+	return nil
+}
+
+func (testMasterCommHandler) CreateVirtualConn(uint64) error { return nil }
+func (testMasterCommHandler) DestroyVirtualConn(uint64)      {}
 
 func (h *masterTestHandler) CreateShards(root *types.RootBlock) error { h.roots <- root; return nil }
 func (h *masterTestHandler) AddRootBlock(req *types.RootBlock) error {
@@ -67,7 +81,10 @@ func masterTestPair(t *testing.T, h *masterTestHandler, headerCode uint32, chain
 	}
 	h.pool = pool
 	a, b := net.Pipe()
-	mc, err := NewMasterConn(MasterConnConfig{Conn: a, LocalChainID: chainID, Handler: h, SlaveDialer: pool})
+	mc, err := NewMasterConn(MasterConnConfig{
+		Conn: a, LocalChainID: chainID, Handler: h,
+		CommHandler: testMasterCommHandler{dialToSlave: pool.DialToSlave}, VirtualConnResolver: &virtualConnRegistry{},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,10 +102,45 @@ func masterTestPair(t *testing.T, h *masterTestHandler, headerCode uint32, chain
 	return mc, remote, pool
 }
 
+func TestMasterConnConfig(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*MasterConnConfig)
+		want   string
+	}{
+		{"nil connection", func(cfg *MasterConnConfig) { cfg.Conn = nil }, "master connection must not be nil"},
+		{"nil business handler", func(cfg *MasterConnConfig) { cfg.Handler = nil }, "master handler must not be nil"},
+		{"nil communication handler", func(cfg *MasterConnConfig) { cfg.CommHandler = nil }, "master communication handler must not be nil"},
+		{"nil resolver", func(cfg *MasterConnConfig) { cfg.VirtualConnResolver = nil }, "virtual connection resolver must not be nil"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			local, remote := net.Pipe()
+			defer local.Close()
+			defer remote.Close()
+			cfg := MasterConnConfig{
+				Conn: local, LocalChainID: big.NewInt(1), Handler: &masterTestHandler{},
+				CommHandler: testMasterCommHandler{}, VirtualConnResolver: &virtualConnRegistry{},
+			}
+			test.change(&cfg)
+			connection, err := NewMasterConn(cfg)
+			if err == nil {
+				connection.Close()
+				t.Fatal("invalid configuration accepted")
+			}
+			if err.Error() != test.want {
+				t.Fatalf("error %q, want %q", err, test.want)
+			}
+		})
+	}
+}
+
 func TestMasterConnRejectsInvalidChainIDs(t *testing.T) {
 	for _, chainID := range []*big.Int{nil, new(big.Int), big.NewInt(-1), new(big.Int).Lsh(big.NewInt(1), 256)} {
 		local, remote := net.Pipe()
-		mc, err := NewMasterConn(MasterConnConfig{Conn: local, LocalChainID: chainID, Handler: &masterTestHandler{}, SlaveDialer: new(testSlaveDialer)})
+		mc, err := NewMasterConn(MasterConnConfig{
+			Conn: local, LocalChainID: chainID, Handler: &masterTestHandler{},
+			CommHandler: testMasterCommHandler{}, VirtualConnResolver: &virtualConnRegistry{},
+		})
 		local.Close()
 		remote.Close()
 		if err == nil {
@@ -184,41 +236,37 @@ func TestMasterConnHandlerErrorClosesConnection(t *testing.T) {
 	}
 }
 
-func TestMasterConnIgnoresPeerFrames(t *testing.T) {
-	a, b := net.Pipe()
-	defer b.Close()
-	mc, err := NewMasterConn(MasterConnConfig{Conn: a, LocalChainID: big.NewInt(1), Handler: &masterTestHandler{}, SlaveDialer: new(testSlaveDialer)})
+func TestMasterConnDropsUnroutedPeerFrames(t *testing.T) {
+	local, remote := net.Pipe()
+	defer remote.Close()
+	var logs bytes.Buffer
+	mc, err := NewMasterConn(MasterConnConfig{
+		Conn: local, LocalChainID: big.NewInt(1), Handler: &masterTestHandler{},
+		CommHandler: testMasterCommHandler{}, VirtualConnResolver: &virtualConnRegistry{},
+		Logger: log.NewLogger(slog.NewJSONHandler(&logs, nil)),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	mc.Start()
 	defer mc.Close()
-	if err = wire.WriteClusterFrameWithPeerID(b, &wire.ClusterFrame{ClusterPeerID: 1, Opcode: byte(wire.ClusterOpPing), RPCID: 1}); err != nil {
+	if err := remote.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	payload, err := (&wire.PingRequest{}).MarshalSSZ()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := wire.WriteClusterFrameWithPeerID(b, &wire.ClusterFrame{Opcode: byte(wire.ClusterOpPing), RPCID: 2, Payload: payload}); err != nil {
-		t.Fatal(err)
-	}
-	response, err := wire.ReadClusterFrameWithPeerID(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.Opcode != byte(wire.ClusterOpPong) || response.RPCID != 2 {
-		t.Fatalf("unexpected response: %+v", response)
+	virtualSend(t, remote, 1, byte(wire.ClusterOpPing), 1, &wire.PingRequest{})
+	virtualPing(t, remote, 2)
+	if !strings.Contains(logs.String(), "dropping frame for unknown virtual connection") {
+		t.Fatalf("missing unknown peer warning: %s", logs.String())
 	}
 }
 
 func TestMasterConnWritesPeerFrame(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
-	mc, err := NewMasterConn(MasterConnConfig{Conn: a, LocalChainID: big.NewInt(1), Handler: &masterTestHandler{}, SlaveDialer: new(testSlaveDialer)})
+	mc, err := NewMasterConn(MasterConnConfig{
+		Conn: a, LocalChainID: big.NewInt(1), Handler: &masterTestHandler{},
+		CommHandler: testMasterCommHandler{}, VirtualConnResolver: &virtualConnRegistry{},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

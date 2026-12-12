@@ -21,15 +21,20 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/eth/ethconfig"
+	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/p2p/enr"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 )
 
 func writeMasterDeployment(t *testing.T, filename string, edit func(string) string) string {
@@ -57,6 +62,7 @@ func writeMasterDeployment(t *testing.T, filename string, edit func(string) stri
 func TestLoadMaster(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
 		s = strings.Replace(s, `"slave-100001.toml", "slave-100002.toml"`, `"slave-100002.toml", "slave-100001.toml"`, 1)
+		s = strings.Replace(s, "[Node]", "[Node]\nSimulatedBlockTime = 17", 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
 		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
 	})
@@ -72,6 +78,9 @@ func TestLoadMaster(t *testing.T) {
 	}
 	if cfg.NetworkID != 2 || cfg.RemoteMining || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
 		t.Fatal("incorrect network or genesis/runtime coinbase")
+	}
+	if got := cfg.Node.SimulatedBlockTimeOrDefault(mining.DefaultSimulatedRootBlockTime); got != 17*time.Second {
+		t.Fatalf("root simulated block time = %v, want 17s", got)
 	}
 	if cfg.Genesis.Timestamp != 0 || cfg.Genesis.Difficulty.Cmp(big.NewInt(1024)) != 0 ||
 		cfg.Genesis.Config.ConsensusType != params.ConsensusSimulate || cfg.Genesis.Config.PoSW == nil {
@@ -102,8 +111,49 @@ func TestLoadMasterRemoteMining(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.RemoteMining {
-		t.Fatal("expected root remote mining to be enabled")
+	if !cfg.RemoteMining || cfg.StartLocalMining {
+		t.Fatal("expected remote mining only")
+	}
+}
+
+func TestDevPreset(t *testing.T) {
+	type deployment struct {
+		Node             node.Config
+		Eth              ethconfig.Config
+		StartLocalMining bool
+		Root             struct {
+			NetworkID    uint64
+			ShardConfigs []string
+			Genesis      *rootGenesisTOML
+		}
+	}
+	read := func(dir, file string) deployment {
+		t.Helper()
+		spec := deployment{Node: node.DefaultConfig}
+		if err := load(filepath.Join(dir, file), &spec); err != nil {
+			t.Fatal(err)
+		}
+		return spec
+	}
+	master := read("devnet", "master.toml")
+	for _, file := range append([]string{"master.toml"}, master.Root.ShardConfigs...) {
+		want, got := read("devnet", file), read("dev", file)
+		want.Node.DataDir = ""
+		want.Node.P2P.ListenAddr = ""
+		want.Node.P2P.MaxPeers = 0
+		want.Node.P2P.NoDial = true
+		want.Node.P2P.NoDiscovery = true
+		if file == "master.toml" {
+			want.StartLocalMining = true
+			want.Node.SimulatedBlockTime = 10
+			want.Root.Genesis.Config.ConsensusType = params.ConsensusSimulate
+		} else {
+			want.Node.SimulatedBlockTime = 3
+			want.Eth.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("dev/%s differs from the isolated devnet configuration", file)
+		}
 	}
 }
 
@@ -190,6 +240,9 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		name, file, old, new, want string
 	}{
 		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
+		{"simulated mining with Ethash slave", masterFile, "[Node]", "StartLocalMining = true\n\n[Node]", "StartLocalMining requires POW_SIMULATE"},
+		{"negative root simulated block time", masterFile, "[Node]", "[Node]\nSimulatedBlockTime = -1", "SimulatedBlockTime"},
+		{"oversized shard simulated block time", slaveFile, "[Node]", "[Node]\nSimulatedBlockTime = 4294967296", "SimulatedBlockTime"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
 		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},
 		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},
@@ -198,7 +251,7 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		{"missing member", masterFile, `, "slave-100002.toml"`, "", "missing slave config for chain ID 100002"},
 		{"duplicate member", masterFile, slaveFile, "slave-100001.toml", "duplicate shard chain ID"},
 		{"fork override", slaveFile, "[Eth]", "[Eth]\nOverrideOsaka = 0", "local fork overrides"},
-		{"network", slaveFile, "NetworkId = 2", "NetworkId = 1", "differs from master"},
+		{"network", slaveFile, "NetworkId = 2", "NetworkId = 1", "differs from Root.NetworkID"},
 		{"private host", slaveFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "0.0.0.0"`, "PrivateHost"},
 		{"private port", slaveFile, "PrivatePort = 38001", "PrivatePort = 65536", "PrivatePort"},
 		{"duplicate endpoint", slaveFile, "PrivatePort = 38001", "PrivatePort = 38000", "duplicate private endpoint"},

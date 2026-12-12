@@ -21,7 +21,6 @@ import (
 	"errors"
 	"math"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -104,7 +103,7 @@ func TestAPIBackendQueries(t *testing.T) {
 		t.Fatalf("canceled hash query: %v", err)
 	}
 	// Node invokes Backend.Stop only for a started lifecycle.
-	if err := stack.Start(); err != nil {
+	if err := startTestBackend(t, b); err != nil {
 		t.Fatal(err)
 	}
 	waitBackendReady(t, b)
@@ -132,30 +131,15 @@ func nextAPITestBlock(t *testing.T, b *Backend, cfg *config.MasterConfig) *qkcty
 	return block
 }
 
-// TestMasterRPCQueries checks real node registration, initialization-time reads,
+// TestMasterRPCQueries checks real node registration after cluster setup,
 // hex JSON encoding, null results and exclusion of internal mutation methods.
 func TestMasterRPCQueries(t *testing.T) {
 	stack := newTestNode(t, "pebble")
-	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	cfg, _ := newTestConfig(t, &testShard{init: func(*qkctypes.RootBlock) error {
-		close(entered)
-		<-release
-		return nil
-	}})
-	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	cfg, _ := newTestConfig(t, new(testShard))
 	genesis := seedRoot(t, stack, cfg)
 	b := newTestBackend(t, stack, cfg)
-	if err := stack.Start(); err != nil {
+	if err := startTestBackend(t, b); err != nil {
 		t.Fatal(err)
-	}
-	select {
-	case <-entered:
-	case <-testContext(t).Done():
-		t.Fatal("initialization did not begin")
-	}
-	if b.Ready() {
-		t.Fatal("expected blocked initialization")
 	}
 	client := stack.Attach()
 	defer client.Close()
@@ -225,7 +209,6 @@ func TestMasterRPCQueries(t *testing.T) {
 			t.Fatalf("unexpected method enabled: %s: %v", method, err)
 		}
 	}
-	once.Do(func() { close(release) })
 	waitBackendReady(t, b)
 	block := nextAPITestBlock(t, b, cfg)
 	if err := b.RootChain().InsertBlock(block); err != nil {
@@ -246,16 +229,8 @@ func TestMasterMiningRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	defer once.Do(func() { close(release) })
 	delivered := make(chan common.Hash, 2)
 	cfg, _ := newTestConfig(t, &testShard{
-		init: func(*qkctypes.RootBlock) error {
-			close(entered)
-			<-release
-			return nil
-		},
 		addRoot: func(block *qkctypes.RootBlock) { delivered <- block.Hash() },
 		stakes: func(address common.Address, _ common.Hash) (*uint256.Int, common.Address, error) {
 			if address == stakedCoinbase {
@@ -276,17 +251,19 @@ func TestMasterMiningRPC(t *testing.T) {
 		cfg.CoinbaseAddress = defaultCoinbase
 	})
 	b := newTestBackend(t, stack, cfg)
-	if err := stack.Start(); err != nil {
+	// Master HTTP opens only after InitCluster. Check earlier calls directly.
+	if _, err := b.APIBackend.GetWork(t.Context(), nil); !errors.Is(err, errMiningNotReady) {
+		t.Fatalf("getWork before initialization: %v", err)
+	}
+	if err := b.APIBackend.SubmitWork(t.Context(), common.Hash{}, coretypes.BlockNonce{}, common.Hash{}, nil); !errors.Is(err, errMiningNotReady) {
+		t.Fatalf("submitWork before initialization: %v", err)
+	}
+	if err := startTestBackend(t, b); err != nil {
 		t.Fatal(err)
 	}
 	// The client and server each build an Ethash cache, including under -race.
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	select {
-	case <-entered:
-	case <-ctx.Done():
-		t.Fatal("shard did not start initialization")
-	}
 	client, err := rpc.DialContext(ctx, stack.HTTPEndpoint())
 	if err != nil {
 		t.Fatal(err)
@@ -300,15 +277,7 @@ func TestMasterMiningRPC(t *testing.T) {
 			t.Fatalf("%s: got %v, want RPC code %d", method, err, code)
 		}
 	}
-	requireError(MiningWorkUnavailableCode, "root_getWork")
 	requireError(MiningWorkUnavailableCode, "root_submitWork", common.Hash{}, coretypes.BlockNonce{}, common.Hash{})
-	var header struct{ Number hexutil.Uint64 }
-	if err := client.CallContext(ctx, &header, "root_getHeaderByNumber", "latest"); err != nil || header.Number != 0 {
-		t.Fatalf("query while mining unavailable: %+v, %v", header, err)
-	}
-	once.Do(func() { close(release) })
-	waitBackendReady(t, b)
-
 	getWork := func(args ...any) MiningWork {
 		t.Helper()
 		var work MiningWork
@@ -405,10 +374,9 @@ func TestBackendStopDuringMiningRPC(t *testing.T) {
 	cfg.RemoteMining = true
 	stack := newTestNode(t, "pebble")
 	b := newTestBackend(t, stack, cfg)
-	if err := stack.Start(); err != nil {
+	if err := startTestBackend(t, b); err != nil {
 		t.Fatal(err)
 	}
-	waitBackendReady(t, b)
 	ctx := testContext(t)
 	workErr := make(chan error, 1)
 	go func() {

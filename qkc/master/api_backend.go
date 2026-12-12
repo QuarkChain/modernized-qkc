@@ -100,7 +100,7 @@ func (b *APIBackend) GetWork(ctx context.Context, coinbase *common.Address) (*mi
 	if err := b.beginMiningRPC(ctx); err != nil {
 		return nil, err
 	}
-	defer b.backend.miningRPCs.Done()
+	defer b.backend.tasks.Done()
 	recipient := b.backend.stack.Config().CoinbaseAddress
 	if coinbase != nil {
 		recipient = *coinbase
@@ -110,7 +110,7 @@ func (b *APIBackend) GetWork(ctx context.Context, coinbase *common.Address) (*mi
 	defer cancel()
 	stop := context.AfterFunc(b.backend.ctx, cancel)
 	defer stop()
-	return b.backend.miner.GetWork(ctx, recipient)
+	return b.backend.powMiner.GetWork(ctx, recipient)
 }
 
 // SubmitWork imports a served candidate and waits for shard delivery. After
@@ -119,8 +119,8 @@ func (b *APIBackend) SubmitWork(ctx context.Context, sealHash common.Hash, nonce
 	if err := b.beginMiningRPC(ctx); err != nil {
 		return err
 	}
-	defer b.backend.miningRPCs.Done()
-	return b.backend.miner.SubmitWorkWithSignature(sealHash, nonce, mixHash, signature)
+	defer b.backend.tasks.Done()
+	return b.backend.powMiner.SubmitWorkWithSignature(sealHash, nonce, mixHash, signature)
 }
 
 func (b *APIBackend) beginMiningRPC(ctx context.Context) error {
@@ -130,13 +130,13 @@ func (b *APIBackend) beginMiningRPC(ctx context.Context) error {
 	if err := b.checkContext(ctx); err != nil {
 		return err
 	}
-	if backend.miner == nil {
+	if !backend.remoteMining {
 		return errors.New("root remote mining is disabled")
 	}
 	if !backend.Ready() {
 		return errMiningNotReady
 	}
-	backend.miningRPCs.Add(1)
+	backend.tasks.Add(1)
 	return nil
 }
 

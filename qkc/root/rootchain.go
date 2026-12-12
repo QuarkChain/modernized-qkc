@@ -34,6 +34,9 @@ import (
 	"github.com/ethereum/go-ethereum/internal/syncx"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc"
+	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
+	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
@@ -42,13 +45,17 @@ import (
 const (
 	// Match pyquarkchain's RootDb block cache.
 	blockCacheLimit = 4096
-	// Match pyquarkchain's MAX_STALE_ROOT_BLOCK_HEIGHT_DIFF admission limit.
-	maxStaleRootBlockHeightDiff uint32 = 22500
+	// MaxStaleRootBlockHeightDiff bounds both root admission and synchronization
+	// ancestry searches, matching pyquarkchain's MAX_STALE_ROOT_BLOCK_HEIGHT_DIFF.
+	MaxStaleRootBlockHeightDiff uint32 = 22500
 	// Default timeout for RootChain cluster RPCs.
 	rpcTimeout = 30 * time.Second
 )
 
 var (
+	// ErrBlockVerification identifies VerifyBlock failures, including errors from
+	// dependencies used during verification.
+	ErrBlockVerification   = errors.New("verify root block")
 	ErrRootDataMissing     = errors.New("missing root chain data")
 	ErrNotImplemented      = errors.New("root chain: function not implemented")
 	errChainNotInitialized = errors.New("root chain is not initialized")
@@ -61,8 +68,8 @@ var (
 // backendCtx before calling Close. Configuration must match the engine and stay
 // unchanged after New. The caller must drain in-flight operations before closing
 // shared resources.
-// master.Backend calls Init after cluster connections are ready and before
-// allowing normal business activity.
+// master.Backend calls Init after cluster connections are ready. Root block
+// construction and import require successful initialization.
 type RootChain struct {
 	backendCtx context.Context
 	config     *params.QuarkChainConfig
@@ -313,8 +320,8 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 	}
 	// Reject stale blocks before loading, verifying or broadcasting them, even
 	// if already stored. Compare heights first to avoid unsigned underflow.
-	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > maxStaleRootBlockHeightDiff {
-		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, maxStaleRootBlockHeightDiff)
+	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > MaxStaleRootBlockHeightDiff {
+		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, MaxStaleRootBlockHeightDiff)
 	}
 	hash := block.Hash()
 	stored, err := c.GetRootBlock(hash)
@@ -330,10 +337,10 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 	} else {
 		// Missing, unreadable or hash-mismatched records are repaired only after
 		// fully verifying the supplied block and atomically rewriting its snapshot.
-		// Reader methods do not acquire chainmu, so engine queries can run while
+		// Consensus reader methods do not acquire chainmu, so engine queries can run while
 		// insertion holds the write lock without reentering it.
 		if err := c.engine.VerifyBlock(c.backendCtx, c, block); err != nil {
-			return fmt.Errorf("verify root block: %w", err)
+			return fmt.Errorf("%w: %w", ErrBlockVerification, err)
 		}
 		confirmed, err := c.readConfirmations(block.ParentHash())
 		if err != nil {
@@ -504,14 +511,14 @@ func (c *RootChain) RootTip() *types.RootBlockHeader {
 }
 
 // CreateBlockToMine builds an unsigned, unsealed candidate on the initialized root tip.
-// Parent selection waits for in-flight chain writes, including root delivery.
+// It waits for in-flight root delivery before querying shards and selects the
+// parent after the header request returns.
 // TODO(sync): Skip candidate construction while the root synchronizer is running.
 func (c *RootChain) CreateBlockToMine(ctx context.Context, coinbase common.Address) (*types.RootBlock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	parent, err := c.GetRootTipWithLock()
-	if err != nil || !c.Ready() {
+	if _, err := c.GetRootTipWithLock(); err != nil || !c.Ready() {
 		return nil, errChainNotReady
 	}
 	// A pending shard RPC must stop on either request cancellation or shutdown.
@@ -519,7 +526,22 @@ func (c *RootChain) CreateBlockToMine(ctx context.Context, coinbase common.Addre
 	defer cancel()
 	stop := context.AfterFunc(c.backendCtx, cancel)
 	defer stop()
-	return c.builder.BuildBlock(ctx, RootBlockArgs{Parent: parent, Coinbase: coinbase})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	headers, err := c.client.GetUnconfirmedHeaderList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := c.GetRootTipWithLock()
+	if err != nil || !c.Ready() {
+		return nil, errChainNotReady
+	}
+	// A nil ShardHeaders argument asks the builder to fetch them again.
+	if headers == nil {
+		headers = map[string][]*coretypes.Header{}
+	}
+	return c.builder.BuildBlock(ctx, RootBlockArgs{Parent: parent, Coinbase: coinbase, ShardHeaders: headers})
 }
 
 // GetRootTipWithLock waits for chain writes, including Init and root delivery,
@@ -532,6 +554,99 @@ func (c *RootChain) GetRootTipWithLock() (*types.RootBlockHeader, error) {
 	}
 	defer c.chainmu.Unlock()
 	return c.tip.Load(), nil
+}
+
+// GetRootHeaders serves canonical headers without acquiring the chain write lock.
+// RootTip is sampled once; each height is read on a best-effort basis, so a reorg
+// may mix branches in the reply. Unknown and side-branch hash origins return no
+// headers. Skip counts omitted heights; reverse walks towards genesis.
+func (c *RootChain) GetRootHeaders(ctx context.Context, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
+	if limit == 0 || limit > 2*qkc.RootBlockHeaderListLimit {
+		return nil, errors.New("invalid root header limit")
+	}
+	if height != nil && height.Sign() < 0 {
+		return nil, errors.New("negative root header height")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if c.stopping.Load() {
+		return nil, errChainStopped
+	}
+	result := &qkcnet.RootHeadersResult{RootTip: c.RootTip()}
+	var number int64
+	if height != nil {
+		if height.BitLen() > 32 {
+			return result, nil
+		}
+		number = height.Int64()
+	} else {
+		header, err := c.GetRootHeader(hash)
+		if err != nil || header == nil {
+			return result, err
+		}
+		canonical, err := c.GetRootHeaderByNumber(header.Number)
+		if err != nil {
+			return nil, err
+		}
+		if canonical == nil || canonical.Hash() != hash {
+			return result, nil
+		}
+		number = int64(header.Number)
+	}
+	// Heights and skip are uint32, so signed 64-bit arithmetic also handles a
+	// step beyond genesis or the maximum height without wrapping.
+	step := int64(skip) + 1
+	if reverse {
+		step = -step
+	}
+	for len(result.Headers) < int(limit) && number >= 0 && number <= int64(result.RootTip.Number) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		header, err := c.GetRootHeaderByNumber(uint32(number))
+		if err != nil {
+			return nil, err
+		}
+		if header == nil {
+			break
+		}
+		result.Headers = append(result.Headers, header)
+		number += step
+	}
+	return result, nil
+}
+
+// GetRootBlocks looks up hashes on any stored branch, skipping unavailable blocks.
+// The SSZ response budget includes its outer and per-block list offsets.
+func (c *RootChain) GetRootBlocks(ctx context.Context, hashes []common.Hash) ([]*types.RootBlock, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(hashes) > 2*qkc.RootBlockBatchSize {
+		return nil, errors.New("too many root block hashes")
+	}
+	blocks := make([]*types.RootBlock, 0, len(hashes))
+	size := uint64(4)
+	for _, hash := range hashes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		block, err := c.GetRootBlock(hash)
+		if err != nil {
+			return nil, err
+		}
+		if block == nil {
+			continue
+		}
+		encodedSize := uint64(4) + block.Size()
+		if encodedSize > uint64(wire.MaxP2PPayloadLen)-size {
+			break
+		}
+		blocks = append(blocks, block)
+		size += encodedSize
+	}
+	return blocks, nil
 }
 
 // GetRootHeader reads a header by hash from any stored branch.
@@ -594,14 +709,16 @@ func (c *RootChain) GetLastConfirmedShardBlocks(hash common.Hash) (map[string]co
 	return confirmed, nil
 }
 
-// AddShardBlockHeader records a block already validated by a configured shard.
+// AddShardBlockHeader records the coinbase amount for a block already validated
+// by a configured shard. Reports are keyed by block hash and can be stored
+// before Init completes.
 // Service supplies the configured connection identity; root binds the header's
 // chain ID to that source without repeating shard consensus validation.
 // Failures are handler errors, not recoverable business rejections. Avoid
 // chainmu because a root insertion may itself be awaiting a shard RPC. The
 // backend drains Service handlers before releasing the database.
 func (c *RootChain) AddShardBlockHeader(sourceChainID *big.Int, header *coretypes.Header, amount *uint256.Int) error {
-	if !c.Ready() {
+	if c.stopping.Load() || c.backendCtx.Err() != nil {
 		return errChainNotReady
 	}
 	if header == nil {
@@ -637,6 +754,12 @@ func (c *RootChain) GetShardBlockCoinbaseAmount(hash common.Hash) (*uint256.Int,
 		return nil, fmt.Errorf("read shard coinbase amount %x: %w", hash, err)
 	}
 	return amount, nil
+}
+
+// HasValidatedShardBlock reports whether master has a shard validation record.
+// A reported zero coinbase amount is valid. Import validates the stored amount.
+func (c *RootChain) HasValidatedShardBlock(hash common.Hash) (bool, error) {
+	return rawdb.HasShardBlockCoinbaseAmount(c.db, hash)
 }
 
 // GetRootChainStakes returns stakes and signer at the confirmed shard state.

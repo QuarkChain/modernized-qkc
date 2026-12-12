@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/log"
@@ -40,7 +41,7 @@ import (
 // for the complete wire message, including SSZ offsets and the root tip.
 // PeerConn serializes handler results without automatic pagination or trimming.
 type PeerRequestHandler interface {
-	NewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error
+	HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader) error
 	GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error)
 	GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error)
 }
@@ -70,6 +71,9 @@ type PeerConn struct {
 	remoteID      enode.ID
 	clusterPeerID uint64
 	handler       PeerRequestHandler
+
+	tipMu   sync.RWMutex
+	lastTip *qkctypes.RootBlockHeader
 }
 
 // NewPeerConn wraps a geth peer without starting its reader. The caller supplies
@@ -147,12 +151,28 @@ func (peer *PeerConn) ID() enode.ID { return peer.remoteID }
 // ClusterPeerID returns the caller-assigned ID used for routing within the cluster.
 func (peer *PeerConn) ClusterPeerID() uint64 { return peer.clusterPeerID }
 
+func (peer *PeerConn) updateRootTip(rootTip *qkctypes.RootBlockHeader) {
+	peer.tipMu.Lock()
+	defer peer.tipMu.Unlock()
+	if peer.lastTip == nil || rootTip.TotalDifficulty.Cmp(&peer.lastTip.TotalDifficulty) >= 0 {
+		peer.lastTip = qkctypes.CopyRootBlockHeader(rootTip)
+	}
+}
+
 // SendNewTip announces the master's root tip with ChainID zero and no shard tip.
 // Slaves announce both their root and shard tips through internal communication;
 // the master relays those announcements with the slave's ChainID via WriteFrame.
 func (peer *PeerConn) SendNewTip(rootTip *qkctypes.RootBlockHeader) error {
 	if rootTip == nil {
 		return errors.New("root tip must not be nil")
+	}
+	peer.tipMu.RLock()
+	// Match root-chain fork choice: a heavier fork may have the same or a lower
+	// height. Skip tips whose total difficulty does not exceed the peer's tip.
+	skip := peer.lastTip != nil && rootTip.TotalDifficulty.Cmp(&peer.lastTip.TotalDifficulty) <= 0
+	peer.tipMu.RUnlock()
+	if skip {
+		return nil
 	}
 	encoded, err := rootTip.MarshalSSZ()
 	if err != nil {
@@ -232,7 +252,8 @@ func (peer *PeerConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, error)
 	if err := rootTip.UnmarshalSSZ(command.RootTip); err != nil {
 		return nil, fmt.Errorf("decode root tip: %w", err)
 	}
-	return nil, peer.handler.NewTip(peer.clusterPeerID, rootTip)
+	peer.updateRootTip(rootTip)
+	return nil, peer.handler.HandleNewTip(peer.clusterPeerID, rootTip)
 }
 
 func (peer *PeerConn) handleGetRootHeaders(req wire.SSZMessage) (wire.SSZMessage, error) {

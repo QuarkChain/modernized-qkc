@@ -39,11 +39,12 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/holiman/uint256"
 )
 
 var (
-	_ ShardBackend        = (*shard.Shard)(nil)
+	_ SlaveBackend        = (*serviceBackend)(nil)
 	_ shard.ClusterClient = (*Service)(nil)
 )
 
@@ -55,6 +56,34 @@ type serviceBackend struct {
 	deposits chan common.Hash
 	entered  chan struct{}
 	release  chan struct{}
+}
+
+type serviceShardBackend struct {
+	*shard.Shard
+}
+
+func (*serviceShardBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
+	return errors.New("unexpected HandleNewTip")
+}
+
+func (*serviceShardBackend) HandleNewTransactions(uint64, types.Transactions) error {
+	return errors.New("unexpected HandleNewTransactions")
+}
+
+func (*serviceBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
+	return errors.New("unexpected HandleNewTip")
+}
+
+func (*serviceBackend) HandleNewTransactions(uint64, types.Transactions) error {
+	return errors.New("unexpected HandleNewTransactions")
+}
+
+func (*serviceBackend) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
+	return nil, errors.New("unexpected GetShardHeaders")
+}
+
+func (*serviceBackend) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
+	return nil, errors.New("unexpected GetShardBlocks")
 }
 
 func (b *serviceBackend) Init(*qkctypes.RootBlock) error { b.inits.Add(1); return b.initErr }
@@ -85,11 +114,11 @@ func newTestService(t *testing.T, id int64, backend *serviceBackend, shutdown fu
 	t.Helper()
 	// The owner schedules shutdown asynchronously; Service deduplicates failures.
 	requestShutdown := func() { go shutdown() }
-	s, err := NewService(ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(id), ConfiguredChainIDs: []*big.Int{big.NewInt(1), big.NewInt(2)}, Shutdown: requestShutdown})
+	s, err := NewService(ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(id), ConfiguredChainIDs: []*big.Int{big.NewInt(1), big.NewInt(2)}, Shutdown: requestShutdown}, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(backend); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Stop() })
@@ -112,16 +141,9 @@ func serviceMaster(t *testing.T, s *Service, handler conn.TypedHandler) *conn.Ba
 		}
 	}
 	remote := conn.NewBaseConn(conn.Config{
-		Transport: transport,
-		Serializers: map[byte]*conn.OpSerializer{
-			byte(wire.ClusterOpPing):                         conn.OpSerializerFor[wire.PingRequest, wire.PongResponse](byte(wire.ClusterOpPong)),
-			byte(wire.ClusterOpConnectToSlavesRequest):       conn.OpSerializerFor[wire.ConnectToSlavesRequest, wire.ConnectToSlavesResponse](byte(wire.ClusterOpConnectToSlavesResponse)),
-			byte(wire.ClusterOpAddRootBlockRequest):          conn.OpSerializerFor[wire.AddRootBlockRequest, wire.AddRootBlockResponse](byte(wire.ClusterOpAddRootBlockResponse)),
-			byte(wire.ClusterOpGetRootChainStakesRequest):    conn.OpSerializerFor[wire.GetRootChainStakesRequest, wire.GetRootChainStakesResponse](byte(wire.ClusterOpGetRootChainStakesResponse)),
-			byte(wire.ClusterOpGetUnconfirmedHeadersRequest): conn.OpSerializerFor[wire.GetUnconfirmedHeadersRequest, wire.GetUnconfirmedHeadersResponse](byte(wire.ClusterOpGetUnconfirmedHeadersResponse)),
-			byte(wire.ClusterOpAddShardBlockHeaderRequest):   conn.OpSerializerFor[wire.AddShardBlockHeaderRequest, wire.AddShardBlockHeaderResponse](byte(wire.ClusterOpAddShardBlockHeaderResponse)),
-		},
-		Handlers: map[byte]conn.TypedHandler{byte(wire.ClusterOpAddShardBlockHeaderRequest): handler},
+		Transport:   transport,
+		Serializers: conn.ClusterSerializers(),
+		Handlers:    map[byte]conn.TypedHandler{byte(wire.ClusterOpAddShardBlockHeaderRequest): handler},
 	})
 	remote.Start()
 	t.Cleanup(remote.Close)
@@ -150,6 +172,202 @@ func initializeService(t *testing.T, remote *conn.BaseConn) []byte {
 	}
 	serviceRPC(t, remote, wire.ClusterOpPing, &wire.PingRequest{HasRootTip: true, RootTip: data})
 	return data
+}
+
+func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
+	service := newTestService(t, 1, &serviceBackend{}, noopShutdown)
+	master := serviceMaster(t, service, nil)
+	const peerID = 7
+	request := &wire.CreateVirtualConnRequest{ClusterPeerID: peerID}
+	serviceRPC(t, master, wire.ClusterOpCreateVirtualConnRequest, request)
+	old := service.virtualManager.Lookup(peerID)
+	if old == nil {
+		t.Fatal("create response arrived before the route was registered")
+	}
+	serviceRPC(t, master, wire.ClusterOpDestroyVirtualConnRequest, &wire.DestroyVirtualConnRequest{ClusterPeerID: peerID})
+	if service.virtualManager.Lookup(peerID) != nil || !old.IsClosed() {
+		t.Fatal("destroy response arrived before the route was removed and closed")
+	}
+	serviceRPC(t, master, wire.ClusterOpCreateVirtualConnRequest, request)
+	if peer := service.virtualManager.Lookup(peerID); peer == nil || peer == old {
+		t.Fatal("expected a new virtual connection")
+	}
+}
+
+func TestServiceBroadcastNewTip(t *testing.T) {
+	master, remote, _ := virtualMaster(t)
+	service := &Service{virtualManager: NewVirtualConnManager()}
+	t.Cleanup(func() {
+		service.virtualManager.Close()
+		service.virtualManager.WaitHandlers()
+	})
+	root := &qkctypes.RootBlockHeader{Number: 20, TotalDifficulty: *uint256.NewInt(10)}
+	header := virtualHeader(5)
+	if err := service.BroadcastNewTip(nil, header); err == nil {
+		t.Fatal("nil root tip accepted")
+	}
+	if err := service.BroadcastNewTip(root, nil); err == nil {
+		t.Fatal("nil shard tip accepted")
+	}
+	if err := service.BroadcastNewTip(root, header); err != nil {
+		t.Fatalf("broadcast without peers: %v", err)
+	}
+	rootAhead := qkctypes.CopyRootBlockHeader(root)
+	rootAhead.TotalDifficulty.SetUint64(11)
+	rootBehind := qkctypes.CopyRootBlockHeader(root)
+	rootBehind.TotalDifficulty.SetUint64(9)
+	rootFork := qkctypes.CopyRootBlockHeader(root)
+	rootFork.Number++
+	shardFork := types.CopyHeader(header)
+	shardFork.Extra = []byte{1}
+	recipients := make(map[uint64]bool)
+	for index, test := range []struct {
+		root  *qkctypes.RootBlockHeader
+		shard *types.Header
+		send  bool
+	}{
+		{send: true},
+		{root: rootAhead, shard: virtualHeader(1)},
+		{root: root, shard: virtualHeader(6)},
+		{root: root, shard: header},
+		{root: root, shard: virtualHeader(4), send: true},
+		{root: root, shard: shardFork, send: true},
+		{root: rootFork, shard: virtualHeader(6), send: true},
+		{root: rootBehind, shard: virtualHeader(6), send: true},
+		{send: true},
+	} {
+		peerID := uint64(index + 1)
+		if err := service.virtualManager.Create(VirtualConnConfig{
+			ClusterPeerID: peerID, MasterConn: master, Handler: &virtualConnHandler{},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		peer := service.virtualManager.Lookup(peerID)
+		peer.tipMu.Lock()
+		peer.lastTip = peerTip{RootTip: test.root, ShardTip: test.shard}
+		peer.tipMu.Unlock()
+		if test.send {
+			recipients[peerID] = true
+		}
+	}
+	service.DestroyVirtualConn(9)
+	delete(recipients, 9)
+	for range 2 {
+		result := make(chan error, 1)
+		go func() { result <- service.BroadcastNewTip(root, header) }()
+		if err := virtualAwait(t, result); err != nil {
+			t.Fatal(err)
+		}
+		seen := make(map[uint64]bool)
+		for range recipients {
+			frame := virtualRead(t, remote)
+			if frame.Opcode != byte(wire.CommandOpNewTip) || frame.RPCID != 0 {
+				t.Fatalf("unexpected tip frame: %+v", frame)
+			}
+			var command wire.NewTipCommand
+			if err := command.UnmarshalSSZ(frame.Payload); err != nil {
+				t.Fatal(err)
+			}
+			var gotRoot qkctypes.RootBlockHeader
+			if err := gotRoot.UnmarshalSSZ(command.RootTip); err != nil {
+				t.Fatal(err)
+			}
+			var gotShard types.Header
+			if err := rlp.DecodeBytes(command.ShardTip, &gotShard); err != nil {
+				t.Fatal(err)
+			}
+			if gotRoot.Hash() != root.Hash() || gotShard.Hash() != header.Hash() {
+				t.Fatal("broadcast tips changed")
+			}
+			seen[frame.ClusterPeerID] = true
+		}
+		if !maps.Equal(seen, recipients) {
+			t.Fatalf("tip recipients %v, want %v", seen, recipients)
+		}
+	}
+	service.virtualManager.Close()
+	if err := service.BroadcastNewTip(root, header); !errors.Is(err, conn.ErrConnectionClosed) {
+		t.Fatalf("broadcast after close: %v", err)
+	}
+}
+
+func TestServiceBroadcastTransactions(t *testing.T) {
+	master, remote, _ := virtualMaster(t)
+	service := &Service{virtualManager: NewVirtualConnManager()}
+	t.Cleanup(func() {
+		service.virtualManager.Close()
+		service.virtualManager.WaitHandlers()
+	})
+	for _, peerID := range []uint64{7, 8, 9} {
+		if err := service.virtualManager.Create(VirtualConnConfig{
+			ClusterPeerID: peerID, MasterConn: master, Handler: &virtualConnHandler{},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service.DestroyVirtualConn(9)
+	transactions := types.Transactions{types.NewTx(&types.LegacyTx{Gas: 21000})}
+	for _, test := range []struct {
+		exclude []uint64
+		want    map[uint64]bool
+	}{
+		{exclude: []uint64{7}, want: map[uint64]bool{8: true}},
+		{want: map[uint64]bool{7: true, 8: true}},
+	} {
+		result := make(chan error, 1)
+		go func() { result <- service.BroadcastTransactions(transactions, test.exclude...) }()
+		if err := virtualAwait(t, result); err != nil {
+			t.Fatal(err)
+		}
+		seen := make(map[uint64]bool)
+		for range test.want {
+			frame := virtualRead(t, remote)
+			if frame.Opcode != byte(wire.CommandOpNewTransactions) || frame.RPCID != 0 {
+				t.Fatalf("unexpected transaction frame: %+v", frame)
+			}
+			seen[frame.ClusterPeerID] = true
+		}
+		if !maps.Equal(seen, test.want) {
+			t.Fatalf("transaction recipients %v, want %v", seen, test.want)
+		}
+	}
+	service.virtualManager.Close()
+	if err := service.BroadcastTransactions(transactions); !errors.Is(err, conn.ErrConnectionClosed) {
+		t.Fatalf("broadcast after close: %v", err)
+	}
+}
+
+func TestVirtualConnManagerBroadcastIgnoresPeerErrors(t *testing.T) {
+	master, _, registry := virtualMaster(t)
+	manager := NewVirtualConnManager()
+	for _, peerID := range []uint64{7, 8, 9, 10} {
+		manager.conns[peerID] = virtualConn(t, master, registry, peerID, &virtualConnHandler{})
+	}
+	manager.conns[9].Close()
+	started := make(chan uint64, 4)
+	release := make(chan struct{})
+	defer close(release)
+	result := make(chan error, 1)
+	go func() {
+		result <- manager.broadcast(func(peer *VirtualConn) error {
+			started <- peer.ClusterPeerID()
+			if peer.ClusterPeerID() == 7 {
+				<-release
+			}
+			return errors.New("broadcast failed")
+		}, []uint64{10})
+	}()
+	if err := virtualAwait(t, result); err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[uint64]bool)
+	for range 2 {
+		seen[virtualAwait(t, started)] = true
+	}
+	if !maps.Equal(seen, map[uint64]bool{7: true, 8: true}) {
+		t.Fatalf("broadcast recipients: %v", seen)
+	}
+	manager.Destroy(7)
 }
 
 func TestServiceClusterRoundTrip(t *testing.T) {
@@ -371,11 +589,11 @@ func TestServiceStopWaitsForRejectedXshardHandlers(t *testing.T) {
 
 func TestServiceStopDoesNotRequestShutdown(t *testing.T) {
 	var calls atomic.Int32
-	s, err := NewService(ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(1), ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: func() { calls.Add(1) }})
+	s, err := NewService(ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(1), ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: func() { calls.Add(1) }}, &serviceBackend{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(&serviceBackend{}); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer s.Stop()
@@ -404,7 +622,7 @@ func TestServiceAcceptErrors(t *testing.T) {
 				ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(1),
 				ConfiguredChainIDs: []*big.Int{big.NewInt(1)},
 				Shutdown:           func() { shutdowns++ },
-			})
+			}, &serviceBackend{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -474,7 +692,11 @@ func TestServiceStopClosesPendingRPC(t *testing.T) {
 
 func TestServiceAssembly(t *testing.T) {
 	cfg := ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(1), ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown}
-	s, err := NewService(cfg)
+	if _, err := NewService(cfg, nil); err == nil {
+		t.Fatal("constructed with nil backend")
+	}
+	backend := &serviceBackend{}
+	s, err := NewService(cfg, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,21 +704,21 @@ func TestServiceAssembly(t *testing.T) {
 	if s.Addr() != nil {
 		t.Fatal("constructor opened listener")
 	}
-	if err := s.Start(nil); err == nil {
-		t.Fatal("started with nil backend")
+	if s.backend != backend {
+		t.Fatal("constructor did not bind backend")
 	}
 	cfg.LocalChainID.SetInt64(99)
 	if s.cfg.LocalChainID.Int64() != 1 {
 		t.Fatal("configuration ID was not copied")
 	}
-	if err := s.Start(&serviceBackend{}); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(&serviceBackend{}); err == nil {
+	if err := s.Start(); err == nil {
 		t.Fatal("started twice")
 	}
 	s.Stop()
-	if err := s.Start(&serviceBackend{}); err == nil {
+	if err := s.Start(); err == nil {
 		t.Fatal("restarted stopped service")
 	}
 }
@@ -507,24 +729,24 @@ func TestServiceStartListenFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	s, err := NewService(ServiceConfig{ListenAddr: listener.Addr().String(), LocalChainID: big.NewInt(1), ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown})
+	backend := &serviceBackend{}
+	s, err := NewService(ServiceConfig{ListenAddr: listener.Addr().String(), LocalChainID: big.NewInt(1), ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown}, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Stop()
-	if err := s.Start(&serviceBackend{}); err == nil {
+	if err := s.Start(); err == nil {
 		t.Fatal("started on occupied address")
 	}
-	if s.backend != nil || s.Addr() != nil {
-		t.Fatal("failed start retained backend or listener")
+	if s.backend != backend || s.Addr() != nil {
+		t.Fatal("failed start changed backend or retained listener")
 	}
 	listener.Close()
-	backend := &serviceBackend{}
-	if err := s.Start(backend); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	if s.backend != backend {
-		t.Fatal("retry did not install backend")
+		t.Fatal("retry changed backend")
 	}
 }
 
@@ -668,10 +890,11 @@ func TestServiceFailureShutdown(t *testing.T) {
 func TestServiceWithShard(t *testing.T) {
 	chainID := big.NewInt(10001)
 	config := params.NewTestQuarkChainConfig(10001, 10001)
+	handler := &serviceShardBackend{}
 	s, err := NewService(ServiceConfig{
 		ListenAddr: "127.0.0.1:0", LocalChainID: chainID,
 		ConfiguredChainIDs: []*big.Int{chainID}, Shutdown: noopShutdown,
-	})
+	}, handler)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -702,7 +925,8 @@ func TestServiceWithShard(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Stop() })
-	if err := s.Start(backend); err != nil {
+	handler.Shard = backend
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	remote := serviceMaster(t, s, nil)

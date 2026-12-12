@@ -18,6 +18,7 @@ package eth
 
 import (
 	"context"
+	"errors"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -26,24 +27,23 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
-	"github.com/ethereum/go-ethereum/qkc/shard"
+	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
 
 // mockClusterClient logs delivery calls for standalone tools and tests. It
 // neither opens connections nor initializes the shard.
 // TODO(mock): Add mock xshard deposits and root blocks here, forwarding them to
-// Shard.AddXshardTxList and Shard.Init/AddRootBlock through the bound reference.
+// Backend.AddXshardTxList and Backend.Init/AddRootBlock through the bound reference.
 type mockClusterClient struct {
-	Shard *shard.Shard // Bound by Start before any requests are handled.
+	Backend slavenet.SlaveBackend
 }
 
 var _ clusterClient = (*mockClusterClient)(nil)
 
-func (c *mockClusterClient) Start(backend slavenet.ShardBackend) error {
-	c.Shard, _ = backend.(*shard.Shard)
-	return nil
-}
+var errMockClusterNoPeers = errors.New("mock cluster has no peers")
+
+func (*mockClusterClient) Start() error { return nil }
 
 func (*mockClusterClient) Stop() error { return nil }
 
@@ -57,10 +57,24 @@ func (*mockClusterClient) SendShardBlockHeaderToMaster(_ context.Context, header
 	return nil
 }
 
+func (*mockClusterClient) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+	return nil
+}
+
+func (*mockClusterClient) BroadcastTransactions(types.Transactions, ...uint64) error { return nil }
+
+func (*mockClusterClient) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
+	return nil, errMockClusterNoPeers
+}
+
+func (*mockClusterClient) SendGetShardBlocks(context.Context, uint64, []common.Hash) ([]*types.Block, error) {
+	return nil, errMockClusterNoPeers
+}
+
 // NewQKCBackendWithMockClient creates a backend for standalone tools and tests,
 // using a mock cluster client for QKC chains and the ordinary backend otherwise.
 func NewQKCBackendWithMockClient(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
-	return newBackend(stack, config, func(slavenet.ServiceConfig) (clusterClient, error) {
-		return &mockClusterClient{}, nil
+	return newBackend(stack, config, func(_ slavenet.ServiceConfig, backend slavenet.SlaveBackend) (clusterClient, error) {
+		return &mockClusterClient{Backend: backend}, nil
 	})
 }
