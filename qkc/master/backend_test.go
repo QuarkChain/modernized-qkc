@@ -105,11 +105,11 @@ func newTestConfig(t *testing.T, shard *testShard) (*config.MasterConfig, *slave
 	s, err := slavenet.NewService(slavenet.ServiceConfig{
 		ListenAddr: "127.0.0.1:0", LocalChainID: chain.ChainIDs[0],
 		ConfiguredChainIDs: chain.ChainIDs, Shutdown: func() {},
-	})
+	}, shard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(shard); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Stop() })
@@ -947,7 +947,7 @@ func TestBackendInitClusterReturnsFailure(t *testing.T) {
 			cfg, _ := newTestConfig(t, new(testShard))
 			b := newTestBackend(t, stack, cfg)
 			client := failingInitializationClient{ClusterClient: b.cluster}
-			failure := error(context.DeadlineExceeded)
+			failure := context.DeadlineExceeded
 			if stage == "checkpoint rejection" {
 				failure = errors.New("checkpoint rejected")
 			}

@@ -59,6 +59,10 @@ type MasterBackend interface {
 	// HandlePeerClosed runs after admitted handlers drain and before the peer ID is
 	// released, so a reconnect cannot inherit old synchronization work.
 	HandlePeerClosed(peerID uint64)
+
+	// Virtual connection RPCs wait for ACKs until backend work is canceled.
+	CreateVirtualConn(clusterPeerID uint64) error
+	DestroyVirtualConn(clusterPeerID uint64) error
 }
 
 type ServiceConfig struct {
@@ -117,10 +121,10 @@ func (service *Service) Protocols() []p2p.Protocol {
 	}}
 }
 
-// Close stops admitting peers, cancels HELLO exchanges, disconnects peers and
-// waits for protocol callbacks and admitted handlers. The owner cancels backend
-// work first and calls Close outside peer callbacks, before releasing backend
-// resources.
+// Close stops admitting peers, cancels HELLO exchanges, disconnects
+// peers and waits for protocol callbacks and admitted handlers. The owner cancels
+// backend work first and calls Close outside peer callbacks, before releasing
+// backend resources.
 func (service *Service) Close() error {
 	service.mu.Lock()
 	service.cancel()
@@ -182,22 +186,11 @@ func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 		return fmt.Errorf("decode HELLO root tip: %w", err)
 	}
 
-	peer, err := service.startPeer(remote, rw)
+	peer, err := service.startPeer(remote, rw, remoteTip)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		// Close also covers a failed initial HandleNewTip. Keep the ID reserved while
-		// admitted handlers can still use it.
-		peer.Close()
-		peer.WaitHandlers()
-		service.backend.HandlePeerClosed(peer.ClusterPeerID())
-		// TODO: Drain this peer's shard forwarding and destroy its virtual
-		// connections on the slaves before releasing the cluster peer ID.
-		service.mu.Lock()
-		delete(service.peers, peer.ClusterPeerID())
-		service.mu.Unlock()
-	}()
+	defer service.cleanupPeer(peer)
 
 	if err := service.backend.HandleNewTip(peer.ClusterPeerID(), remoteTip); err != nil {
 		return fmt.Errorf("handle HELLO root tip: %w", err)
@@ -207,7 +200,7 @@ func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 	return io.EOF
 }
 
-func (service *Service) startPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) (*PeerConn, error) {
+func (service *Service) startPeer(remote *p2p.Peer, rw p2p.MsgReadWriter, remoteTip *qkctypes.RootBlockHeader) (_ *PeerConn, err error) {
 	// Match pyQuarkchain's devp2p mapping: remote.id modulo 2^64.
 	remoteID := remote.ID()
 	clusterPeerID := binary.BigEndian.Uint64(remoteID[len(remoteID)-8:])
@@ -227,22 +220,60 @@ func (service *Service) startPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) (*Peer
 	if err != nil {
 		return nil, err
 	}
+	if remoteTip != nil {
+		peer.updateRootTip(remoteTip)
+	}
 
-	// TODO: Reserve the cluster peer ID and create its virtual connections on
-	// all slaves before starting and publishing the peer. Run the cluster RPCs
-	// outside service.mu and tear down any partial setup on failure.
+	service.mu.Lock()
+	if service.ctx.Err() != nil {
+		service.mu.Unlock()
+		return nil, errServiceClosed
+	}
+	if service.peers[clusterPeerID] != nil {
+		service.mu.Unlock()
+		return nil, fmt.Errorf("cluster peer ID %#x already in use", clusterPeerID)
+	}
+	service.peers[clusterPeerID] = peer
+	service.mu.Unlock()
+
+	defer func() {
+		if err != nil {
+			service.cleanupPeer(peer)
+		}
+	}()
+
+	if err := service.backend.CreateVirtualConn(clusterPeerID); err != nil {
+		return nil, fmt.Errorf("create peer virtual connections: %w", err)
+	}
+
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	if service.ctx.Err() != nil {
 		return nil, errServiceClosed
 	}
-	if service.peers[clusterPeerID] != nil {
-		return nil, fmt.Errorf("cluster peer ID %#x already in use", clusterPeerID)
-	}
-	// Start and publish together so Close can take ownership of every started peer.
 	peer.Start()
-	service.peers[clusterPeerID] = peer
 	return peer, nil
+}
+
+// cleanupPeer closes the peer, waits for its handlers and attempts to destroy
+// slave routes before removing the peer. It must not run in a peer handler.
+func (service *Service) cleanupPeer(peer *PeerConn) {
+	peer.Close()
+	peer.WaitHandlers()
+	peerID := peer.ClusterPeerID()
+	service.backend.HandlePeerClosed(peerID)
+	// During shutdown the backend context is canceled and cluster connections
+	// are closing, so per-peer destroy RPCs cannot reliably complete. Closing
+	// master-slave connections triggers slave shutdown, which closes all virtual
+	// connections instead.
+	if service.ctx.Err() == nil {
+		if err := service.backend.DestroyVirtualConn(peerID); err != nil && service.ctx.Err() == nil {
+			peer.Logger().Warn("Failed to destroy peer virtual connections", "cluster_peer_id", peerID, "err", err)
+		}
+	}
+	service.mu.Lock()
+	delete(service.peers, peerID)
+	service.mu.Unlock()
 }
 
 func (service *Service) buildHelloMessage() (*wire.HelloCommand, error) {
@@ -309,8 +340,9 @@ func (service *Service) broadcast(send func(*PeerConn) error) error {
 // -- Outbound business API ---------------------------------------------------
 
 // BroadcastNewTip rejects a nil root tip, then schedules best-effort delivery to
-// active peers without waiting for encoding or writes. The root tip and its
-// referenced data must remain immutable after the call. Errors report a nil root
+// active peers with a lower advertised height, without waiting for encoding or
+// writes. The root tip and its referenced data must remain immutable after the
+// call. Errors report a nil root
 // tip or a closed service. Encoding and delivery failures are logged per peer
 // and are not returned to the caller.
 func (service *Service) BroadcastNewTip(rootTip *qkctypes.RootBlockHeader) error {
