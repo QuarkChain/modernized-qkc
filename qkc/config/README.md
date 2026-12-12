@@ -28,9 +28,6 @@ its own TOML. `StartLocalMining` defaults to `false`. Set it to `true` to
 start mining automatically on a node that uses `POW_SIMULATE`. For example,
 the master can mine locally while shard 100001 uses an external Ethash miner.
 
-If your master TOML has a top-level `StartLocalMining` entry, remove it and
-set `StartLocalMining = true` under `[Node]` on each node that should mine locally.
-
 `SimulatedBlockTime` sets the mean random delay in seconds added to a candidate
 block's timestamp. An omitted or zero value defaults to 10 seconds for the root
 and 3 seconds for a shard. You can change both settings on restart with the
