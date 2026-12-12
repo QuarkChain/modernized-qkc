@@ -64,12 +64,17 @@ func (b *Backend) rootHeadLoop(heads <-chan common.Hash, sub event.Subscription)
 			if b.ctx.Err() != nil {
 				return
 			}
-			// TODO(p2p): Track each peer's advertised root height from HELLO and
-			// NEW_TIP in the P2P layer, and skip announcements to peers at or
-			// above our height, matching pyquarkchain's send_updated_tip.
 			if err := b.p2pService.BroadcastNewTip(b.chain.RootTip()); err != nil && b.ctx.Err() == nil {
 				b.logger.Warn("Failed to broadcast root tip", "err", err)
 			}
 		}
 	}
+}
+
+func (b *Backend) CreateVirtualConn(clusterPeerID uint64) error {
+	return b.cluster.CreateVirtualConn(b.ctx, clusterPeerID)
+}
+
+func (b *Backend) DestroyVirtualConn(clusterPeerID uint64) error {
+	return b.cluster.DestroyVirtualConn(b.ctx, clusterPeerID)
 }

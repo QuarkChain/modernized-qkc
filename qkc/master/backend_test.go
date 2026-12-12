@@ -22,6 +22,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -105,11 +106,11 @@ func newTestConfig(t *testing.T, shard *testShard) (*config.MasterConfig, *slave
 	s, err := slavenet.NewService(slavenet.ServiceConfig{
 		ListenAddr: "127.0.0.1:0", LocalChainID: chain.ChainIDs[0],
 		ConfiguredChainIDs: chain.ChainIDs, Shutdown: func() {},
-	})
+	}, shard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(shard); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Stop() })
@@ -272,6 +273,9 @@ func TestBackendStartupAndReports(t *testing.T) {
 	waitBackendReady(t, b)
 	if !b.Ready() || shard.inits.Load() != 1 {
 		t.Fatal("missing shard initialization")
+	}
+	if err := b.powMiner.StartLocalMining(); err == nil {
+		t.Fatal("root miner accepted local mining with StartLocalMining disabled")
 	}
 	if stack.Server().DiscoveryV4() != nil || stack.Server().DiscoveryV5() != nil {
 		t.Fatal("master started discovery despite NoDiscovery")
@@ -858,6 +862,18 @@ func TestBackendRestartWithoutRootGenesis(t *testing.T) {
 	}
 }
 
+func TestStartLocalMiningRejectsStoredEthashRoot(t *testing.T) {
+	stack := newTestNode(t, "pebble")
+	cfg, _ := newTestConfig(t, new(testShard))
+	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
+	seedRoot(t, stack, cfg)
+	cfg.Genesis = nil
+	cfg.StartLocalMining = true
+	if _, err := New(stack, cfg, testDatabaseOptions()); err == nil || !strings.Contains(err.Error(), "StartLocalMining requires POW_SIMULATE") {
+		t.Fatalf("opening an Ethash root with StartLocalMining: %v", err)
+	}
+}
+
 func TestBackendRejectsGenesisMismatch(t *testing.T) {
 	for _, mismatch := range []string{"root block", "root rules", "shard genesis"} {
 		t.Run(mismatch, func(t *testing.T) {
@@ -947,7 +963,7 @@ func TestBackendInitClusterReturnsFailure(t *testing.T) {
 			cfg, _ := newTestConfig(t, new(testShard))
 			b := newTestBackend(t, stack, cfg)
 			client := failingInitializationClient{ClusterClient: b.cluster}
-			failure := error(context.DeadlineExceeded)
+			failure := context.DeadlineExceeded
 			if stage == "checkpoint rejection" {
 				failure = errors.New("checkpoint rejected")
 			}

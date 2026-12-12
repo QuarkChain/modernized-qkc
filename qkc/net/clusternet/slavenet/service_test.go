@@ -44,7 +44,7 @@ import (
 )
 
 var (
-	_ ShardBackend        = (*shard.Shard)(nil)
+	_ SlaveBackend        = (*serviceBackend)(nil)
 	_ shard.ClusterClient = (*Service)(nil)
 )
 
@@ -56,6 +56,18 @@ type serviceBackend struct {
 	deposits chan common.Hash
 	entered  chan struct{}
 	release  chan struct{}
+}
+
+type serviceShardBackend struct {
+	*shard.Shard
+}
+
+func (*serviceShardBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
+	return errors.New("unexpected HandleNewTip")
+}
+
+func (*serviceShardBackend) HandleNewTransactions(uint64, types.Transactions) error {
+	return errors.New("unexpected HandleNewTransactions")
 }
 
 func (*serviceBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
@@ -102,11 +114,11 @@ func newTestService(t *testing.T, id int64, backend *serviceBackend, shutdown fu
 	t.Helper()
 	// The owner schedules shutdown asynchronously; Service deduplicates failures.
 	requestShutdown := func() { go shutdown() }
-	s, err := NewService(ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(id), ConfiguredChainIDs: []*big.Int{big.NewInt(1), big.NewInt(2)}, Shutdown: requestShutdown})
+	s, err := NewService(ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(id), ConfiguredChainIDs: []*big.Int{big.NewInt(1), big.NewInt(2)}, Shutdown: requestShutdown}, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(backend); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Stop() })
@@ -577,11 +589,11 @@ func TestServiceStopWaitsForRejectedXshardHandlers(t *testing.T) {
 
 func TestServiceStopDoesNotRequestShutdown(t *testing.T) {
 	var calls atomic.Int32
-	s, err := NewService(ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(1), ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: func() { calls.Add(1) }})
+	s, err := NewService(ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(1), ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: func() { calls.Add(1) }}, &serviceBackend{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(&serviceBackend{}); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer s.Stop()
@@ -610,7 +622,7 @@ func TestServiceAcceptErrors(t *testing.T) {
 				ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(1),
 				ConfiguredChainIDs: []*big.Int{big.NewInt(1)},
 				Shutdown:           func() { shutdowns++ },
-			})
+			}, &serviceBackend{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -680,7 +692,11 @@ func TestServiceStopClosesPendingRPC(t *testing.T) {
 
 func TestServiceAssembly(t *testing.T) {
 	cfg := ServiceConfig{ListenAddr: "127.0.0.1:0", LocalChainID: big.NewInt(1), ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown}
-	s, err := NewService(cfg)
+	if _, err := NewService(cfg, nil); err == nil {
+		t.Fatal("constructed with nil backend")
+	}
+	backend := &serviceBackend{}
+	s, err := NewService(cfg, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -688,21 +704,21 @@ func TestServiceAssembly(t *testing.T) {
 	if s.Addr() != nil {
 		t.Fatal("constructor opened listener")
 	}
-	if err := s.Start(nil); err == nil {
-		t.Fatal("started with nil backend")
+	if s.backend != backend {
+		t.Fatal("constructor did not bind backend")
 	}
 	cfg.LocalChainID.SetInt64(99)
 	if s.cfg.LocalChainID.Int64() != 1 {
 		t.Fatal("configuration ID was not copied")
 	}
-	if err := s.Start(&serviceBackend{}); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(&serviceBackend{}); err == nil {
+	if err := s.Start(); err == nil {
 		t.Fatal("started twice")
 	}
 	s.Stop()
-	if err := s.Start(&serviceBackend{}); err == nil {
+	if err := s.Start(); err == nil {
 		t.Fatal("restarted stopped service")
 	}
 }
@@ -713,24 +729,24 @@ func TestServiceStartListenFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	s, err := NewService(ServiceConfig{ListenAddr: listener.Addr().String(), LocalChainID: big.NewInt(1), ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown})
+	backend := &serviceBackend{}
+	s, err := NewService(ServiceConfig{ListenAddr: listener.Addr().String(), LocalChainID: big.NewInt(1), ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown}, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Stop()
-	if err := s.Start(&serviceBackend{}); err == nil {
+	if err := s.Start(); err == nil {
 		t.Fatal("started on occupied address")
 	}
-	if s.backend != nil || s.Addr() != nil {
-		t.Fatal("failed start retained backend or listener")
+	if s.backend != backend || s.Addr() != nil {
+		t.Fatal("failed start changed backend or retained listener")
 	}
 	listener.Close()
-	backend := &serviceBackend{}
-	if err := s.Start(backend); err != nil {
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	if s.backend != backend {
-		t.Fatal("retry did not install backend")
+		t.Fatal("retry changed backend")
 	}
 }
 
@@ -874,10 +890,11 @@ func TestServiceFailureShutdown(t *testing.T) {
 func TestServiceWithShard(t *testing.T) {
 	chainID := big.NewInt(10001)
 	config := params.NewTestQuarkChainConfig(10001, 10001)
+	handler := &serviceShardBackend{}
 	s, err := NewService(ServiceConfig{
 		ListenAddr: "127.0.0.1:0", LocalChainID: chainID,
 		ConfiguredChainIDs: []*big.Int{chainID}, Shutdown: noopShutdown,
-	})
+	}, handler)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -908,7 +925,8 @@ func TestServiceWithShard(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Stop() })
-	if err := s.Start(backend); err != nil {
+	handler.Shard = backend
+	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	remote := serviceMaster(t, s, nil)

@@ -303,6 +303,39 @@ func (s *Service) connection(chainID *big.Int) *SlaveConn {
 
 // -- Business calls into communication (master.ClusterClient) -----------------
 
+// CreateVirtualConn creates the peer route on every slave and waits for all ACKs.
+// Each slave is requested once; failures are joined without retry or rollback.
+// The caller must serialize creation and destruction for each peer ID,
+// reserve the ID and stop forwarding before destroying it.
+// A canceled RPC may still finish on the slave.
+func (s *Service) CreateVirtualConn(ctx context.Context, clusterPeerID uint64) error {
+	if !s.IsActive() {
+		return errors.New("master service is not ready")
+	}
+	if clusterPeerID == 0 {
+		return errors.New("cluster peer ID must not be zero")
+	}
+	return s.broadcastToSlaves(func(sc *SlaveConn) error {
+		return sc.SendCreateVirtualConn(ctx, clusterPeerID)
+	})
+}
+
+// DestroyVirtualConn removes the peer route on every slave, including unknown
+// peers, and waits for all ACKs. The caller must serialize commands for each peer
+// ID and drain peer forwarding before calling this method.
+// A canceled RPC may still finish on the slave and race with a later create.
+func (s *Service) DestroyVirtualConn(ctx context.Context, clusterPeerID uint64) error {
+	if !s.IsActive() {
+		return errors.New("master service is not ready")
+	}
+	if clusterPeerID == 0 {
+		return errors.New("cluster peer ID must not be zero")
+	}
+	return s.broadcastToSlaves(func(sc *SlaveConn) error {
+		return sc.SendDestroyVirtualConn(ctx, clusterPeerID)
+	})
+}
+
 // broadcastToSlaves sends to every slave concurrently and joins all failures.
 func (s *Service) broadcastToSlaves(send func(*SlaveConn) error) error {
 	conns := s.connections()

@@ -172,7 +172,7 @@ func initM1Shards(backends []*eth.Ethereum) (*qkctypes.RootBlock, error) {
 		Difficulty: *uint256.NewInt(1), TotalDifficulty: *uint256.NewInt(1),
 	}, headers, nil)
 	for _, backend := range backends {
-		if err := backend.Shard().Init(root); err != nil {
+		if err := backend.Init(root); err != nil {
 			return nil, err
 		}
 	}
