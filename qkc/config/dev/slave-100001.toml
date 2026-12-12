@@ -9,6 +9,7 @@ DataDir = ""
 PrivateHost = "127.0.0.1"
 PrivatePort = 38000
 CoinbaseAddress = "0x2222222222222222222222222222222222222222"
+SimulatedBlockTime = 3
 IPCPath = "qkc-shard-100001.ipc"
 HTTPHost = "127.0.0.1"
 HTTPPort = 18545
