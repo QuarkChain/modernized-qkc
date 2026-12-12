@@ -1,4 +1,6 @@
 # Master configuration for cluster --dev.
+StartLocalMining = true
+
 [Node]
 DataDir = ""
 PrivateHost = "127.0.0.1"

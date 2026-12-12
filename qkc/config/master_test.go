@@ -99,9 +99,10 @@ func TestLoadMaster(t *testing.T) {
 
 func TestDevPreset(t *testing.T) {
 	type deployment struct {
-		Node node.Config
-		Eth  ethconfig.Config
-		Root struct {
+		Node             node.Config
+		Eth              ethconfig.Config
+		StartLocalMining bool
+		Root             struct {
 			NetworkID    uint64
 			ShardConfigs []string
 			Genesis      *rootGenesisTOML
@@ -124,6 +125,7 @@ func TestDevPreset(t *testing.T) {
 		want.Node.P2P.NoDial = true
 		want.Node.P2P.NoDiscovery = true
 		if file == "master.toml" {
+			want.StartLocalMining = true
 			want.Root.Genesis.Config.ConsensusType = params.ConsensusSimulate
 		} else {
 			want.Eth.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
@@ -217,6 +219,7 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		name, file, old, new, want string
 	}{
 		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
+		{"simulated mining with Ethash slave", masterFile, "[Node]", "StartLocalMining = true\n\n[Node]", "StartLocalMining requires POW_SIMULATE"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
 		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},
 		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},

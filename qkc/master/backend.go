@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/masternet"
 	"github.com/ethereum/go-ethereum/qkc/net/p2pnet"
@@ -59,6 +60,8 @@ type Backend struct {
 	p2pService   *p2pnet.Service
 	p2pDiscovery *p2pnet.Discovery
 	chain        *root.RootChain
+	powMiner     *mining.PoWMiner
+	mineLocally  bool
 	engine       poswroot.RootEngine
 	db           ethdb.Database
 	logger       log.Logger
@@ -93,7 +96,10 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	stack.Server().Config.DiscoveryV4 = false
 	stack.Server().Config.DiscoveryV5 = true
 	ctx, cancel := context.WithCancel(context.Background())
-	b := &Backend{stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger}
+	b := &Backend{
+		stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger,
+		mineLocally: cfg.StartLocalMining,
+	}
 	defer func() {
 		if err != nil {
 			// No lifecycle or background tasks have been registered yet.
@@ -131,6 +137,12 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("setup root genesis: %w", err)
 	}
+	// Local mining currently uses simulated search: its random nonce and zero
+	// mix hash cannot satisfy Ethash. Check the rules recovered from the root DB.
+	// TODO(mining): Select nonce searches for other PoW consensus types.
+	if cfg.StartLocalMining && rules.ConsensusType != params.ConsensusSimulate {
+		return nil, fmt.Errorf("StartLocalMining requires POW_SIMULATE, root uses %s", rules.ConsensusType)
+	}
 	if rules.ConsensusType == params.ConsensusSimulate {
 		b.engine, err = poswroot.NewSimulate(rules)
 	} else {
@@ -161,6 +173,11 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if err != nil {
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
+	minerConfig := mining.PoWMinerConfig{Coinbase: cfg.Node.CoinbaseAddress}
+	if cfg.StartLocalMining {
+		minerConfig.Search = mining.NewSimulatedSearch(mining.DefaultRootBlockTime)
+	}
+	b.powMiner = mining.NewPoWMiner(b.chain, minerConfig)
 	b.synchronizer, err = NewSynchronizer(ctx, rules.ChainIDs, b.p2pService, b.cluster, b.chain)
 	if err != nil {
 		return nil, err
@@ -263,6 +280,9 @@ func (b *Backend) Start() (err error) {
 	b.tasks.Add(1)
 	go b.rootHeadLoop(heads, sub)
 	b.p2pDiscovery.SetupDiscovery(b.stack.Server())
+	if b.mineLocally {
+		return b.powMiner.StartLocalMining()
+	}
 	return nil
 }
 
@@ -284,6 +304,7 @@ func (b *Backend) Stop() error {
 		peerErr := b.p2pService.Close()
 		b.synchronizer.Close()
 		b.tasks.Wait()
+		b.powMiner.StopLocalMining()
 		b.chain.Close()
 		b.stopErr = errors.Join(clusterErr, peerErr, b.engine.Close())
 	})

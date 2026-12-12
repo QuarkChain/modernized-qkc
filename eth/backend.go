@@ -113,6 +113,7 @@ type Ethereum struct {
 
 	shard         *shard.Shard
 	powMiner      *mining.PoWMiner
+	mineLocally   bool
 	clusterClient clusterClient
 
 	miningRPCs       sync.WaitGroup
@@ -213,6 +214,12 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 	chainConfig, genesisHash, err := core.LoadChainConfig(chainDb, config.Genesis)
 	if err != nil {
 		return nil, err
+	}
+	// The local search currently generates simulated seals rather than real PoW.
+	// Reject non-simulated chains before enabling that search.
+	// TODO(mining): Select nonce searches for other PoW consensus types.
+	if stack.Config().StartLocalMining && (chainConfig.QuarkChain == nil || chainConfig.QuarkChain.ConsensusType != params.ConsensusSimulate) {
+		return nil, errors.New("local simulated mining requires POW_SIMULATE")
 	}
 	// QKC does not use geth sync: the handler and downloader are never started.
 	// Pin FullSync only to skip snap-specific setup checks (the default is SnapSync).
@@ -440,7 +447,12 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 		if err != nil {
 			return nil, err
 		}
-		eth.powMiner = mining.NewPoWMiner(eth.shard, mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress})
+		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
+		eth.mineLocally = stack.Config().StartLocalMining
+		if eth.mineLocally {
+			minerConfig.Search = mining.NewSimulatedSearch(mining.DefaultShardBlockTime)
+		}
+		eth.powMiner = mining.NewPoWMiner(eth.shard, minerConfig)
 	}
 
 	eth.APIBackend = &EthAPIBackend{stack.Config().ExtRPCEnabled(), stack.Config().AllowUnprotectedTxs, eth, nil}
