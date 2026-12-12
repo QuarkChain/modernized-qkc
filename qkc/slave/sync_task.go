@@ -28,21 +28,11 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/qkc"
+	"github.com/ethereum/go-ethereum/qkc/shard"
 )
 
 // shardSyncBlockAttempts bounds requests per block batch, including the initial request.
 const shardSyncBlockAttempts = 3
-
-// peerConn is implemented by a shard's existing virtual peer connection.
-// Responses transfer ownership to the task; the client must honor cancellation.
-type peerConn interface {
-	// ClusterPeerID identifies the external peer carried by the virtual connection.
-	ClusterPeerID() uint64
-	// SendGetShardHeaders returns a hash-anchored path toward genesis for this task.
-	SendGetShardHeaders(context.Context, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error)
-	// SendGetShardBlocks may return a partial or unordered subset of the requested hashes.
-	SendGetShardBlocks(context.Context, []common.Hash) ([]*types.Block, error)
-}
 
 // syncBackend exposes the shard's stored history and existing import pipeline.
 type syncBackend interface {
@@ -73,7 +63,8 @@ var _ verifier = (*poswshard.PoSW)(nil)
 // connection closure, and retrying after root updates belong to the owner.
 type SyncTask struct {
 	target       *types.Header
-	peer         peerConn
+	client       shard.ClusterClient
+	peerID       uint64
 	chain        syncBackend
 	verifier     verifier
 	maxStaleness uint64 // Bounds each header request's starting parent height below the initial tip.
@@ -81,7 +72,7 @@ type SyncTask struct {
 	diffDivider  uint64 // Zero disables the PoSW discount.
 }
 
-// NewSyncTask snapshots the target and chain ID. The peer, backend and any
+// NewSyncTask snapshots the target and chain ID. The client, backend and any
 // non-nil verifier are borrowed and must stay available until Run returns.
 // A nil verifier selects simulation; block import still performs its own validation.
 // The caller supplies the shard's fork window and a zero diffDivider when staking
@@ -93,9 +84,9 @@ type SyncTask struct {
 // Valid shard ancestors can only reference that root or its ancestors, which must
 // also exist locally. Remove this constructor when the shard Synchronizer is
 // introduced in the next PR.
-func NewSyncTask(target *types.Header, peer peerConn, chain syncBackend, verifier verifier, chainID *big.Int, diffDivider, maxStaleness uint64) (*SyncTask, error) {
-	if peer == nil || peer.ClusterPeerID() == 0 || chain == nil {
-		return nil, errors.New("missing shard sync peer or chain")
+func NewSyncTask(target *types.Header, peerID uint64, client shard.ClusterClient, chain syncBackend, verifier verifier, chainID *big.Int, diffDivider, maxStaleness uint64) (*SyncTask, error) {
+	if client == nil || peerID == 0 || chain == nil {
+		return nil, errors.New("missing shard sync client, peer ID or chain")
 	}
 	if maxStaleness == 0 {
 		return nil, errors.New("shard sync requires a positive staleness limit")
@@ -104,7 +95,8 @@ func NewSyncTask(target *types.Header, peer peerConn, chain syncBackend, verifie
 		return nil, errors.New("shard sync requires a positive chain ID")
 	}
 	t := &SyncTask{
-		peer:         peer,
+		client:       client,
+		peerID:       peerID,
 		chain:        chain,
 		verifier:     verifier,
 		maxStaleness: maxStaleness,
@@ -191,7 +183,7 @@ func (t *SyncTask) findHeaders(ctx context.Context) ([]*types.Header, error) {
 		// Bound each new request by the initial local tip. An accepted batch may
 		// still connect to a stored ancestor below the floor.
 		if last.Number.Cmp(floor) <= 0 {
-			log.Warn("Aborting shard sync below fork staleness limit", "chain", t.chainID, "peer", t.peer.ClusterPeerID(), "height", last.Number, "floor", floor)
+			log.Warn("Aborting shard sync below fork staleness limit", "chain", t.chainID, "peer", t.peerID, "height", last.Number, "floor", floor)
 			return nil, nil
 		}
 		headers, err := t.downloadHeaders(ctx, last)
@@ -281,7 +273,7 @@ func (t *SyncTask) downloadHeaders(ctx context.Context, anchor *types.Header) ([
 	limit := uint32(min(uint64(qkc.ShardBlockHeaderListLimit), anchor.Number.Uint64()))
 	requestCtx, cancel := context.WithTimeout(ctx, qkc.SyncTimeout)
 	defer cancel()
-	headers, err := t.peer.SendGetShardHeaders(requestCtx, anchor.ParentHash, nil, limit, 0, true)
+	headers, err := t.client.SendGetShardHeaders(requestCtx, t.peerID, anchor.ParentHash, nil, limit, 0, true)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -325,7 +317,7 @@ func (t *SyncTask) downloadBlocks(ctx context.Context, headers []*types.Header) 
 			hashes = append(hashes, hash)
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, qkc.SyncTimeout)
-		received, err := t.peer.SendGetShardBlocks(requestCtx, hashes)
+		received, err := t.client.SendGetShardBlocks(requestCtx, t.peerID, hashes)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
