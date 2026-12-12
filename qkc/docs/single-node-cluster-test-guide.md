@@ -145,57 +145,32 @@ and its subtables from the master TOML before restarting. Keep
 `[Eth.Genesis]` in both slave TOMLs so the master can check their genesis
 data against its stored root genesis block (R0).
 
-## Test external Ethash mining with the Milestone 1 driver (legacy workflow)
+## Test external Ethash mining on shard 100001
 
-**TODO** Replace the standalone `m1` workflow with an external Ethash mining
-test that runs against a cluster with a real QKC master.
-
-Stop any cluster using the same ports before starting the standalone `m1`
-driver. By default it loads `qkc/config/devnet/slave-100001.toml`, uses that
-shard's data directory and builds an offline R0 from its genesis header. All
-selected shards must be at genesis. To keep an existing devnet database,
-pass `build/bin/qkc m1 --config` a copy of the slave TOML with a fresh
-`Node.DataDir`. When selecting files explicitly, pass one `--config` per shard.
-The optional devnet shard 100002 uses `POW_SIMULATE`. The driver leaves
-local seal search disabled.
+Stop the `--dev` cluster first because both presets use the same RPC ports.
+Start the [devnet cluster](../config/devnet/master.toml) with the master and
+both shards. Shard 100001 uses `POW_ETHASH` and accepts external mining work.
 
 ```sh
-make qkc
-build/bin/qkc m1
+make cluster qkc
+build/bin/cluster --config qkc/config/devnet/master.toml
 ```
 
-In a second terminal, run the CPU test client to mine one low-difficulty Ethash
-block. It fetches work, searches for a nonce using light Ethash, and submits the
-seal. It prints the work, seal and acceptance, then exits.
+Wait for `Cluster ready`. In a second terminal, check the shard height, mine
+one block with the CPU test client, then check the height again.
 
 ```sh
-build/bin/qkc mine --rpc http://127.0.0.1:18545 --coinbase 0x222222222222222222222222222222222222222A
+cast block-number --rpc-url http://127.0.0.1:18545
+build/bin/qkc mine --rpc http://127.0.0.1:18545
+cast block-number --rpc-url http://127.0.0.1:18545
 ```
 
-Advance the offline root manually. One call relays deposits between the
-started shards, confirms up to `MaxBlocksPerRootBlock` pending headers per
-shard and returns the root tip. If there are no pending headers, it returns
-the same tip. The command accepts the HTTP endpoint of any shard in the same
-`m1` process.
+The client should print `accepted: number=N`, and the second height should
+equal `N`, one higher than the first. On a fresh devnet the height goes from
+0 to 1.
 
-```sh
-build/bin/qkc m1 root --rpc http://127.0.0.1:18545
-```
-
-To request work directly from the shard's `qkc` RPC namespace, supply a coinbase
-address.
-
-```sh
-cast rpc qkc_getWork 0x222222222222222222222222222222222222222A --rpc-url http://127.0.0.1:18545
-```
-
-The result contains `sealHash` and three 0x-prefixed hexadecimal fields
-`number`, `difficulty` and `time`. Use the epoch selected by `number` and the
-effective PoSW `difficulty` to compute an Ethash seal over `sealHash`. Submit
-the work hash, 8-byte hex nonce and 32-byte hex mix hash in that order.
-
-```json
-{"jsonrpc":"2.0","id":1,"method":"qkc_submitWork","params":["<sealHash>","<0x-prefixed nonce>","<0x-prefixed mix hash>"]}
-```
-
-Press Ctrl-C in the `m1` terminal to close the nodes.
+The root chain stays at R0 in this single-node devnet. `StartLocalMining`
+requires every shard to use `POW_SIMULATE`, and the master does not yet
+expose `root_getWork` or `root_submitWork` for external root mining.
+The new shard block therefore remains unconfirmed. On restart, the shard
+returns to the height confirmed by R0 (height 0).
