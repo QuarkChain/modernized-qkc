@@ -79,6 +79,42 @@ peer handshake requires matching `Root.NetworkID` and root genesis hashes (R0).
 For bootnode setup and the command to retrieve its ENR, see
 [External P2P Networking](#external-p2p-networking).
 
+### Root external mining
+
+Set `RemoteMining = true` under `[Root]` in the master TOML and restart the
+cluster. The setting defaults to `false` and is independent of
+`Node.StartLocalMining`. The master opens its `root` RPC endpoint after
+cluster initialization. Clients that can reach a mining endpoint
+can choose a reward address and submit work. For a private pool, restrict access
+to the endpoint at the network boundary.
+
+```sh
+make qkc
+build/bin/qkc mine --root --rpc http://127.0.0.1:18391
+build/bin/qkc mine --root --rpc http://127.0.0.1:18391 --loop
+```
+
+The first command mines one root block. The second polls for new work and
+mines until interrupted. Add `--coinbase` to override `Node.CoinbaseAddress`.
+For discounted PoSW work, pass the registered signer's encrypted key file with
+`--signer-keystore`. The client prompts for its password unless
+`--signer-password-file` is provided. The master receives the signature over
+the raw `sealHash`. Use a fresh deployment with `POW_ETHASH` for a devnet run
+that verifies the seal. The sample master genesis uses `POW_SIMULATE`.
+
+| RPC | Parameters and result |
+| --- | --- |
+| `root_getWork` | `[coinbase?]` returns `sealHash`, `number`, base `difficulty`, `time`, and `diffDivider` when a PoSW discount is available. Numbers are hex quantities. An omitted or `null` coinbase uses the configured recipient. |
+| `root_submitWork` | `[sealHash, nonce, mixHash, signature?]` takes 32-byte hashes, an 8-byte nonce, and an optional 65-byte signature as hex strings. Returns `true` after local import and acknowledgements from all configured shards. |
+
+Mine at the base difficulty for unsigned work. An authorized signer can use
+`max(1, difficulty / diffDivider)` when a divider is present. Fetch and submit
+work on the same master instance because candidates are cached in memory.
+JSON-RPC error `-32020` means the chain is unavailable or the work is stale
+or unknown. The continuous client fetches work again on this error. Shard
+delivery can fail after the root block was stored locally. In that case the
+master reports the error and recovers from the persisted root on restart.
+
 ## Slave configuration
 
 Slave TOMLs use geth's native `[Node]`, `[Eth]` and `[Eth.Genesis]` sections.

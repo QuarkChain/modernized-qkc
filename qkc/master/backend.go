@@ -62,6 +62,8 @@ type Backend struct {
 	chain        *root.RootChain
 	powMiner     *mining.PoWMiner
 	mineLocally  bool
+	remoteMining bool
+	miningMu     sync.Mutex // serializes mining RPC admission with Stop
 	engine       poswroot.RootEngine
 	db           ethdb.Database
 	logger       log.Logger
@@ -98,7 +100,8 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Backend{
 		stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger,
-		mineLocally: cfg.Node.StartLocalMining,
+		mineLocally:  cfg.Node.StartLocalMining,
+		remoteMining: cfg.RemoteMining,
 	}
 	defer func() {
 		if err != nil {
@@ -298,7 +301,9 @@ func (b *Backend) Done() <-chan struct{} { return b.ctx.Done() }
 // database. Repeated or concurrent Stop calls share one cleanup result.
 func (b *Backend) Stop() error {
 	b.stopOnce.Do(func() {
+		b.miningMu.Lock()
 		b.cancel()
+		b.miningMu.Unlock()
 		b.p2pDiscovery.Close()
 		clusterErr := b.cluster.Stop()
 		peerErr := b.p2pService.Close()
@@ -322,9 +327,13 @@ func (b *Backend) requestShutdown() {
 func (b *Backend) RootChain() *root.RootChain  { return b.chain }
 func (b *Backend) Engine() poswroot.RootEngine { return b.engine }
 
-// APIs exposes the read-only root RPC service for node to register and host.
+// APIs exposes root queries and, when enabled, remote mining.
 func (b *Backend) APIs() []rpc.API {
-	return []rpc.API{{Namespace: "root", Service: &API{backend: b.APIBackend}}}
+	apis := []rpc.API{{Namespace: "root", Service: &API{backend: b.APIBackend}}}
+	if b.remoteMining {
+		apis = append(apis, rpc.API{Namespace: "root", Service: &miningAPI{backend: b.APIBackend}})
+	}
+	return apis
 }
 
 // Protocols supplies the qkc/1 protocol registered by New before node.Start.
