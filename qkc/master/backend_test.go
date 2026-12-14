@@ -868,7 +868,7 @@ func TestStartLocalMiningRejectsStoredEthashRoot(t *testing.T) {
 	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
 	seedRoot(t, stack, cfg)
 	cfg.Genesis = nil
-	cfg.StartLocalMining = true
+	cfg.Node.StartLocalMining = true
 	if _, err := New(stack, cfg, testDatabaseOptions()); err == nil || !strings.Contains(err.Error(), "StartLocalMining requires POW_SIMULATE") {
 		t.Fatalf("opening an Ethash root with StartLocalMining: %v", err)
 	}

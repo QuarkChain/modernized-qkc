@@ -62,7 +62,8 @@ func writeMasterDeployment(t *testing.T, filename string, edit func(string) stri
 func TestLoadMaster(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
 		s = strings.Replace(s, `"slave-100001.toml", "slave-100002.toml"`, `"slave-100002.toml", "slave-100001.toml"`, 1)
-		s = strings.Replace(s, "[Node]", "[Node]\nSimulatedBlockTime = 17", 1)
+		// The simulated root can mine locally even with an external Ethash miner on shard 100001.
+		s = strings.Replace(s, "[Node]", "[Node]\nStartLocalMining = true\nSimulatedBlockTime = 17", 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
 		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
 	})
@@ -78,6 +79,9 @@ func TestLoadMaster(t *testing.T) {
 	}
 	if cfg.NetworkID != 2 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
 		t.Fatal("incorrect network or genesis/runtime coinbase")
+	}
+	if !cfg.Node.StartLocalMining {
+		t.Fatal("local mining disabled on the simulated root")
 	}
 	if got := cfg.Node.SimulatedBlockTimeOrDefault(mining.DefaultSimulatedRootBlockTime); got != 17*time.Second {
 		t.Fatalf("root simulated block time = %v, want 17s", got)
@@ -105,10 +109,9 @@ func TestLoadMaster(t *testing.T) {
 
 func TestDevPreset(t *testing.T) {
 	type deployment struct {
-		Node             node.Config
-		Eth              ethconfig.Config
-		StartLocalMining bool
-		Root             struct {
+		Node node.Config
+		Eth  ethconfig.Config
+		Root struct {
 			NetworkID    uint64
 			ShardConfigs []string
 			Genesis      *rootGenesisTOML
@@ -126,12 +129,12 @@ func TestDevPreset(t *testing.T) {
 	for _, file := range append([]string{"master.toml"}, master.Root.ShardConfigs...) {
 		want, got := read("devnet", file), read("dev", file)
 		want.Node.DataDir = ""
+		want.Node.StartLocalMining = true
 		want.Node.P2P.ListenAddr = ""
 		want.Node.P2P.MaxPeers = 0
 		want.Node.P2P.NoDial = true
 		want.Node.P2P.NoDiscovery = true
 		if file == "master.toml" {
-			want.StartLocalMining = true
 			want.Node.SimulatedBlockTime = 10
 			want.Root.Genesis.Config.ConsensusType = params.ConsensusSimulate
 		} else {
@@ -227,7 +230,6 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		name, file, old, new, want string
 	}{
 		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
-		{"simulated mining with Ethash slave", masterFile, "[Node]", "StartLocalMining = true\n\n[Node]", "StartLocalMining requires POW_SIMULATE"},
 		{"negative root simulated block time", masterFile, "[Node]", "[Node]\nSimulatedBlockTime = -1", "SimulatedBlockTime"},
 		{"oversized shard simulated block time", slaveFile, "[Node]", "[Node]\nSimulatedBlockTime = 4294967296", "SimulatedBlockTime"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},

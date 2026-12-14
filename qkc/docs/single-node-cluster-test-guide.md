@@ -147,13 +147,21 @@ data against its stored root genesis block (R0).
 
 ## Test external Ethash mining on shard 100001
 
-Stop the `--dev` cluster first because both presets use the same RPC ports.
-Start the [devnet cluster](../config/devnet/master.toml) with the master and
-both shards. Shard 100001 uses `POW_ETHASH` and accepts external mining work.
+If the cluster is running, stop it first. Use the default in-memory `dev`
+preset for this test. Switching from `POW_SIMULATE` to `POW_ETHASH` requires
+a fresh shard database.
+
+Change two settings in [qkc/config/dev/slave-100001.toml](../config/dev/slave-100001.toml).
+Leave the master and shard 100002 mining locally with `POW_SIMULATE`.
+
+| TOML section | Setting | Default | For this test |
+| --- | --- | --- | --- |
+| `[Node]` | `StartLocalMining` | `true` | `false` |
+| `[Eth.Genesis.Config.QuarkChain]` | `ConsensusType` | `"POW_SIMULATE"` | `"POW_ETHASH"` |
 
 ```sh
 make cluster qkc
-build/bin/cluster --config qkc/config/devnet/master.toml
+build/bin/cluster --dev
 ```
 
 Wait for `Cluster ready`. In a second terminal, check the shard height, mine
@@ -165,12 +173,9 @@ build/bin/qkc mine --rpc http://127.0.0.1:18545
 cast block-number --rpc-url http://127.0.0.1:18545
 ```
 
-The client should print `accepted: number=N`, and the second height should
-equal `N`, one higher than the first. On a fresh devnet the height goes from
-0 to 1.
+The client should print `accepted: number=1` and the shard height should rise
+from 0 to 1. In the launch terminal, wait for a `[ROOT]` log entry with
+`100001:[1]` in `shardHeights`. This means the root chain has confirmed the
+shard block.
 
-The root chain stays at R0 in this single-node devnet. `StartLocalMining`
-requires every shard to use `POW_SIMULATE`, and the master does not yet
-expose `root_getWork` or `root_submitWork` for external root mining.
-The new shard block therefore remains unconfirmed. On restart, the shard
-returns to the height confirmed by R0 (height 0).
+Stop the cluster and restore both settings to their defaults after the test.
