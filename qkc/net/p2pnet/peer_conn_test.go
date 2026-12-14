@@ -178,15 +178,29 @@ func TestPeerConnQueueLimitsDisconnectPeer(t *testing.T) {
 				frame := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpNewTransactions)}
 				count := maxQueuedPeerFrames
 				if limit == "bytes" {
-					frame.Payload = make([]byte, min(wire.MaxP2PPayloadLen, maxQueuedPeerBytes/2))
-					count = maxQueuedPeerBytes / (wire.P2PFrameHeaderSize + len(frame.Payload))
+					// Allow one maximum-size response per shard during an eight-shard sync.
+					frame.Opcode = byte(wire.CommandOpGetShardBlocksResponse)
+					frame.Payload = make([]byte, wire.MaxP2PPayloadLen)
+					count = 8
 				}
-				for range count {
+				for i := range count {
 					if err := peer.EnqueueFrame(frame); err != nil {
-						t.Fatal(err)
+						t.Fatalf("enqueue frame %d: %v", i+1, err)
 					}
 				}
 				synctest.Wait()
+				if limit == "bytes" {
+					// Fill the remaining 8 MiB while the first response is still in flight.
+					broadcast := &wire.P2PFrame{
+						ChainID: big.NewInt(3),
+						Opcode:  byte(wire.CommandOpNewTransactions),
+						Payload: frame.Payload[:8*1024*1024-wire.P2PFrameHeaderSize],
+					}
+					if err := peer.EnqueueFrame(broadcast); err != nil {
+						t.Fatalf("broadcast at byte limit: %v", err)
+					}
+					frame = &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpNewTip)}
+				}
 				if err := peer.EnqueueFrame(frame); !errors.Is(err, errPeerQueueFull) {
 					t.Fatalf("overflow returned %v", err)
 				}

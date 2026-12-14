@@ -34,17 +34,13 @@ import (
 )
 
 const (
-	// maxQueuedPeerFrames caps queued and in-flight frames per external peer. Each external
-	// peer can interact with up to 8 slave shards (via master forwarding and
-	// per-peer virtual links over the 8 master-slave channels), so 8 slaves can
-	// fan into one peer queue concurrently.
-	maxQueuedPeerFrames = 64
+	// Both limits include the frame being written. Allow bursts of tip and
+	// transaction broadcasts while a large shard response is in flight.
+	maxQueuedPeerFrames = 512
 
-	// maxQueuedPeerBytes caps queued and in-flight frame bytes, including headers,
-	// before compression. MaxP2PFrameSize is about 14 MiB, 32 MiB accommodates two
-	// maximum-size frames per peer before disconnecting a slow peer, bounding
-	// frame backlog across up to 45 peers.
-	maxQueuedPeerBytes = 32 * 1024 * 1024
+	// Budget one maximum-size response per shard for an eight-shard sync,
+	// plus 8 MiB for other traffic. Sizes include headers before compression.
+	maxQueuedPeerBytes = 8*wire.MaxP2PFrameSize + 8*1024*1024
 )
 
 var errPeerQueueFull = errors.New("peer send queue full")
