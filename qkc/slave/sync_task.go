@@ -62,6 +62,7 @@ var _ verifier = (*poswshard.PoSW)(nil)
 // components for the entire Run call and runs this task exclusively. Scheduling,
 // connection closure, and retrying after root updates belong to the owner.
 type SyncTask struct {
+	lifetimeCtx  context.Context // Canceled by the owner on shutdown, not on peer disconnect.
 	target       *types.Header
 	client       shard.ClusterClient
 	peerID       uint64
@@ -74,6 +75,7 @@ type SyncTask struct {
 
 // NewSyncTask snapshots the target and chain ID. The client, backend and any
 // non-nil verifier are borrowed and must stay available until Run returns.
+// lifetimeCtx controls in-progress delivery and reporting independently of the peer.
 // A nil verifier selects simulation; block import still performs its own validation.
 // The caller supplies the shard's fork window and a zero diffDivider when staking
 // is disabled; a positive divider enables the optimistic PoSW discount.
@@ -84,7 +86,7 @@ type SyncTask struct {
 // Valid shard ancestors can only reference that root or its ancestors, which must
 // also exist locally. Remove this constructor when the shard Synchronizer is
 // introduced in the next PR.
-func NewSyncTask(target *types.Header, peerID uint64, client shard.ClusterClient, chain syncBackend, verifier verifier, chainID *big.Int, diffDivider, maxStaleness uint64) (*SyncTask, error) {
+func NewSyncTask(lifetimeCtx context.Context, target *types.Header, peerID uint64, client shard.ClusterClient, chain syncBackend, verifier verifier, chainID *big.Int, diffDivider, maxStaleness uint64) (*SyncTask, error) {
 	if client == nil || peerID == 0 || chain == nil {
 		return nil, errors.New("missing shard sync client, peer ID or chain")
 	}
@@ -95,6 +97,7 @@ func NewSyncTask(target *types.Header, peerID uint64, client shard.ClusterClient
 		return nil, errors.New("shard sync requires a positive chain ID")
 	}
 	t := &SyncTask{
+		lifetimeCtx:  lifetimeCtx,
 		client:       client,
 		peerID:       peerID,
 		chain:        chain,
@@ -155,8 +158,9 @@ func (t *SyncTask) Run(ctx context.Context) error {
 			}
 			// The shard owns full execution, actual PoSW eligibility, cross-shard
 			// delivery and master reporting.
-			// Match Python: SyncTimeout bounds downloads, not this import call.
-			if err := t.chain.AddShardBlock(ctx, block); err != nil {
+			// Peer cancellation stops the next block; only shutdown cancels this
+			// block's delivery and reporting through the owner's lifetime context.
+			if err := t.chain.AddShardBlock(t.lifetimeCtx, block); err != nil {
 				return fmt.Errorf("import shard block %x: %w", block.Hash(), err)
 			}
 		}
