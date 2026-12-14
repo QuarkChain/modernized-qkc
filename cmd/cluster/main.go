@@ -82,8 +82,7 @@ func newApp() *cli.App {
 	}
 	app.Action = func(ctx *cli.Context) error {
 		path := ctx.Path("config")
-		dev := ctx.Bool("dev")
-		if dev {
+		if ctx.Bool("dev") {
 			if ctx.IsSet("config") {
 				return errors.New("--dev and --config are mutually exclusive")
 			}
@@ -98,12 +97,12 @@ func newApp() *cli.App {
 		}
 		signalCtx, stop := signal.NotifyContext(ctx.Context, os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return runCluster(signalCtx, cfg, dev)
+		return runCluster(signalCtx, cfg)
 	}
 	return app
 }
 
-func runCluster(parent context.Context, cfg *config.MasterConfig, dev bool) error {
+func runCluster(parent context.Context, cfg *config.MasterConfig) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	processes, err := startSlaves(ctx, cfg)
 	var children sync.WaitGroup
@@ -117,7 +116,7 @@ func runCluster(parent context.Context, cfg *config.MasterConfig, dev bool) erro
 		})
 	}
 	if err == nil && ctx.Err() == nil {
-		err = runMaster(ctx, cfg, dev)
+		err = runMaster(ctx, cfg)
 	}
 	// Record shutdown before signaling any slaves that are still running.
 	cancel(nil)
@@ -185,7 +184,7 @@ func checkSlaveEndpoints(ctx context.Context, slaves []config.SlaveConfig) error
 	return nil
 }
 
-func runMaster(ctx context.Context, cfg *config.MasterConfig, dev bool) (err error) {
+func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
 	stack, err := node.New(&cfg.Node)
 	if err != nil {
 		return fmt.Errorf("create master node: %w", err)
@@ -219,9 +218,6 @@ func runMaster(ctx context.Context, cfg *config.MasterConfig, dev bool) (err err
 		return fmt.Errorf("start master: %w", err)
 	}
 	started = true
-	if dev {
-		fmt.Print(devAccounts(cfg.Slaves))
-	}
 	log.Info("Cluster ready")
 	select {
 	case <-ctx.Done():

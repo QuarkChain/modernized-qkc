@@ -90,8 +90,8 @@ func TestDevAccounts(t *testing.T) {
 	if err := app.Run([]string{"cluster", "dev-accounts"}); err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != devAccounts(cfg.Slaves) {
-		t.Fatalf("cluster dev-accounts output differs from --dev startup:\n%s", out.String())
+	if got, want := out.String(), devAccounts(cfg.Slaves); got != want {
+		t.Fatalf("cluster dev-accounts printed:\n%s\nwant:\n%s", got, want)
 	}
 
 	// Distinguish the shards and check that a single base unit is preserved.
