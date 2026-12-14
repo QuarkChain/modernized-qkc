@@ -63,7 +63,7 @@ func TestLoadMaster(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
 		s = strings.Replace(s, `"slave-100001.toml", "slave-100002.toml"`, `"slave-100002.toml", "slave-100001.toml"`, 1)
 		// The simulated root can mine locally even with an external Ethash miner on shard 100001.
-		s = strings.Replace(s, "[Node]", "[Node]\nStartLocalMining = true\nSimulatedBlockTime = 17", 1)
+		s = strings.Replace(s, "RemoteMining = true", "StartLocalMining = true\nSimulatedBlockTime = 17", 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
 		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
 	})
@@ -108,10 +108,7 @@ func TestLoadMaster(t *testing.T) {
 }
 
 func TestLoadMasterRemoteMining(t *testing.T) {
-	path := writeMasterDeployment(t, "master.toml", func(s string) string {
-		return strings.Replace(s, "[Node]\n", "[Node]\nRemoteMining = true\n", 1)
-	})
-	cfg, err := LoadMaster(path)
+	cfg, err := LoadMaster(filepath.Join("devnet", "master.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}

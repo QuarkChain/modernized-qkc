@@ -37,7 +37,8 @@ same data directory.
 
 Set `RemoteMining = true` under `[Node]` in each node's TOML where external
 miners should be able to request and submit work. The setting defaults to `false`
-and is independent of `StartLocalMining`. Both presets enable it on the shards only.
+and is independent of `StartLocalMining`. Both presets enable it on the master
+and all shards.
 
 | Node | Namespace | Mining methods |
 | --- | --- | --- |
@@ -45,7 +46,9 @@ and is independent of `StartLocalMining`. Both presets enable it on the shards o
 | Shard | `qkc` | `qkc_getWork`, `qkc_submitWork` |
 
 Clients that can reach a mining endpoint can choose a reward address and
-submit work.
+submit work. See the local Ethash tests for
+[shard 100001](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-shard-100001)
+and the [root chain](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain).
 
 ## Master configuration
 
@@ -95,35 +98,23 @@ For bootnode setup and the command to retrieve its ENR, see
 
 ### Root external mining
 
-Enable [external mining](#external-mining) in the master TOML.
 The master opens its `root` RPC endpoint after cluster initialization.
-
-```sh
-make qkc
-build/bin/qkc mine --root --rpc http://127.0.0.1:18391
-build/bin/qkc mine --root --rpc http://127.0.0.1:18391 --loop
-```
-
-The first command mines one root block. The second polls for new work and
-mines until interrupted. Add `--coinbase` to override `Node.CoinbaseAddress`.
-For discounted PoSW work, pass the registered signer's encrypted key file with
-`--signer-keystore`. The client prompts for its password unless
-`--signer-password-file` is provided. The master receives the signature over
-the raw `sealHash`. Use a fresh deployment with `POW_ETHASH` for a devnet run
-that verifies the seal. The sample master genesis uses `POW_SIMULATE`.
+With [external mining](#external-mining) enabled, it exposes these methods.
 
 | RPC | Parameters and result |
 | --- | --- |
 | `root_getWork` | `[coinbase?]` returns `sealHash`, `number`, base `difficulty`, `time`, and `diffDivider` when a PoSW discount is available. Numbers are hex quantities. An omitted or `null` coinbase uses the configured recipient. |
 | `root_submitWork` | `[sealHash, nonce, mixHash, signature?]` takes 32-byte hashes, an 8-byte nonce, and an optional 65-byte signature as hex strings. Returns `true` after local import and acknowledgements from all configured shards. |
 
-Mine at the base difficulty for unsigned work. An authorized signer can use
-`max(1, difficulty / diffDivider)` when a divider is present. Fetch and submit
-work on the same master instance because candidates are cached in memory.
+Unsigned work uses the base difficulty. An authorized signer can sign the raw
+`sealHash` and use `max(1, difficulty / diffDivider)` when a divider is present.
+The CPU client accepts `--coinbase` to override the recipient and
+`--signer-keystore` for the registered PoSW signer's encrypted key file.
+It prompts for the password unless you supply `--signer-password-file`.
+
+Fetch and submit work on the same master because it caches candidates in memory.
 JSON-RPC error `-32020` means the chain is unavailable or the work is stale
-or unknown. The continuous client fetches work again on this error. Shard
-delivery can fail after the root block was stored locally. In that case the
-master reports the error and recovers from the persisted root on restart.
+or unknown. The continuous client fetches work again on this error.
 
 ## Slave configuration
 

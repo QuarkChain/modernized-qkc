@@ -180,3 +180,30 @@ from 0 to 1. In the launch terminal, wait for a `[ROOT]` log entry with
 shard block.
 
 Stop the cluster and restore both settings to their defaults after the test.
+
+## Test external Ethash mining on the root chain
+
+Stop the cluster and use the default in-memory `dev` preset. Edit only
+[qkc/config/dev/master.toml](../config/dev/master.toml).
+
+1. Under `[Node]`, set `StartLocalMining = false`.
+2. Under `[Root.Genesis.Config]`, set `ConsensusType = "POW_ETHASH"`.
+
+Start the cluster in the first terminal.
+
+```sh
+make cluster qkc
+build/bin/cluster --dev
+```
+
+Wait for `Cluster ready`, then mine one root block in a second terminal.
+
+```sh
+build/bin/qkc mine --root
+```
+
+The client should print `accepted: number=1`. To keep mining, run
+`build/bin/qkc mine --root --loop` and press Ctrl-C to stop the miner.
+
+After the test, stop the cluster and restore
+`StartLocalMining = true` and `ConsensusType = "POW_SIMULATE"`.
