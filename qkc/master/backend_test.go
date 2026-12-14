@@ -22,6 +22,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -272,6 +273,9 @@ func TestBackendStartupAndReports(t *testing.T) {
 	waitBackendReady(t, b)
 	if !b.Ready() || shard.inits.Load() != 1 {
 		t.Fatal("missing shard initialization")
+	}
+	if err := b.powMiner.StartLocalMining(); err == nil {
+		t.Fatal("root miner accepted local mining with StartLocalMining disabled")
 	}
 	if stack.Server().DiscoveryV4() != nil || stack.Server().DiscoveryV5() != nil {
 		t.Fatal("master started discovery despite NoDiscovery")
@@ -858,6 +862,18 @@ func TestBackendRestartWithoutRootGenesis(t *testing.T) {
 	}
 }
 
+func TestStartLocalMiningRejectsStoredEthashRoot(t *testing.T) {
+	stack := newTestNode(t, "pebble")
+	cfg, _ := newTestConfig(t, new(testShard))
+	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
+	seedRoot(t, stack, cfg)
+	cfg.Genesis = nil
+	cfg.Node.StartLocalMining = true
+	if _, err := New(stack, cfg, testDatabaseOptions()); err == nil || !strings.Contains(err.Error(), "StartLocalMining requires POW_SIMULATE") {
+		t.Fatalf("opening an Ethash root with StartLocalMining: %v", err)
+	}
+}
+
 func TestBackendRejectsGenesisMismatch(t *testing.T) {
 	for _, mismatch := range []string{"root block", "root rules", "shard genesis"} {
 		t.Run(mismatch, func(t *testing.T) {
@@ -1074,6 +1090,7 @@ func TestBackendP2PDiscoveryOverGeth(t *testing.T) {
 
 	tip := qkctypes.CopyRootBlockHeader(backend.RootTip())
 	tip.Number++
+	tip.TotalDifficulty.Add(&tip.TotalDifficulty, &tip.Difficulty)
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 broadcast:

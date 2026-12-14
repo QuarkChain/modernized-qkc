@@ -25,11 +25,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 )
 
 var customGenesisTests = []struct {
@@ -118,12 +120,16 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 		t.Fatal("example is missing ExtraData")
 	}
 	for _, test := range []struct {
-		name string
-		from string
-		to   string
-		want string
+		name      string
+		from      string
+		to        string
+		want      string
+		blockTime time.Duration
 	}{
 		{name: "ethash"},
+		{name: "custom shard simulated block time", from: "[Node]", to: "[Node]\nSimulatedBlockTime = 7", blockTime: 7 * time.Second},
+		{name: "default shard simulated block time", blockTime: 3 * time.Second},
+		{name: "zero selects default shard simulated block time", from: "[Node]", to: "[Node]\nSimulatedBlockTime = 0", blockTime: 3 * time.Second},
 		{name: "simulate", from: "POW_ETHASH", to: "POW_SIMULATE"},
 		{name: "omitted balance", from: `Balance = "1000000000000000000000000"`},
 		{name: "consensus", from: "POW_ETHASH", to: "NONE", want: "invalid ConsensusType"},
@@ -166,6 +172,9 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 			if test.want == "" {
 				if err != nil {
 					t.Fatal(err)
+				}
+				if got := cfg.Node.SimulatedBlockTimeOrDefault(mining.DefaultSimulatedShardBlockTime); test.blockTime != 0 && got != test.blockTime {
+					t.Fatalf("shard simulated block time = %v, want %v", got, test.blockTime)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), file) {
 				t.Fatalf("loadConfig: got %v, want %q with the config filename", err, test.want)
@@ -323,6 +332,7 @@ func TestShardGenesis(t *testing.T) {
 	}{
 		{name: "initialize", config: inline},
 		{name: "restart", config: inline},
+		{name: "local mining on Ethash shard", config: strings.Replace(inline, "[Node]", "[Node]\nStartLocalMining = true", 1), err: "local simulated mining requires POW_SIMULATE"},
 		{name: "different genesis", config: strings.Replace(inline, "Timestamp = 0", "Timestamp = 1", 1), err: "database contains incompatible genesis"},
 		{name: "different rules", config: strings.Replace(inline, "MaxBlocksPerRootBlock = 18", "MaxBlocksPerRootBlock = 19", 1), err: "quarkchain config differs from stored config"},
 		{name: "different consensus", config: strings.Replace(inline, "POW_ETHASH", "POW_SIMULATE", 1), err: "quarkchain config differs from stored config"},

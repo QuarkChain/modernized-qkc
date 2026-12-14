@@ -149,11 +149,10 @@ func LoadMaster(file string) (*MasterConfig, error) {
 			return nil, fmt.Errorf("%s: slave %q: %w", file, ref, err)
 		}
 		info := slave.Info
-		q := slave.Genesis.Config.QuarkChain
 		if shared == nil {
-			shared = q
-			cfg.Slaves = make([]SlaveConfig, len(q.ChainIDs))
-			for i, id := range q.ChainIDs {
+			shared = slave.Genesis.Config.QuarkChain
+			cfg.Slaves = make([]SlaveConfig, len(shared.ChainIDs))
+			for i, id := range shared.ChainIDs {
 				indices[id.String()] = i
 			}
 		}

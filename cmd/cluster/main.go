@@ -42,7 +42,8 @@ import (
 )
 
 func main() {
-	log.SetDefault(log.NewLogger(log.NewTerminalHandlerWithLevel(os.Stderr, log.LevelInfo, false)))
+	handler := log.NewTerminalHandlerWithLevel(os.Stderr, log.LevelInfo, false)
+	log.SetDefault(log.NewLogger(handler.WithLabel("ROOT")))
 	if err := newApp().Run(os.Args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -80,7 +81,7 @@ func newApp() *cli.App {
 
 func runCluster(parent context.Context, cfg *config.MasterConfig) error {
 	ctx, cancel := context.WithCancelCause(parent)
-	processes, err := startSlaves(ctx, cfg.Slaves)
+	processes, err := startSlaves(ctx, cfg)
 	var children sync.WaitGroup
 	for _, child := range processes {
 		children.Go(func() {
@@ -110,7 +111,7 @@ func runCluster(parent context.Context, cfg *config.MasterConfig) error {
 }
 
 // startSlaves returns every process it started, even if a later slave fails to start.
-func startSlaves(ctx context.Context, slaves []config.SlaveConfig) ([]*exec.Cmd, error) {
+func startSlaves(ctx context.Context, cfg *config.MasterConfig) ([]*exec.Cmd, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("locate cluster executable: %w", err)
@@ -119,7 +120,7 @@ func startSlaves(ctx context.Context, slaves []config.SlaveConfig) ([]*exec.Cmd,
 	if err != nil {
 		return nil, fmt.Errorf("locate geth alongside cluster (run make cluster): %w", err)
 	}
-	if err := checkSlaveEndpoints(ctx, slaves); err != nil && ctx.Err() == nil {
+	if err := checkSlaveEndpoints(ctx, cfg.Slaves); err != nil && ctx.Err() == nil {
 		return nil, err
 	}
 	// geth applies GETH_* flags after loading TOML. Each slave must use the
@@ -129,12 +130,12 @@ func startSlaves(ctx context.Context, slaves []config.SlaveConfig) ([]*exec.Cmd,
 		return strings.HasPrefix(strings.ToUpper(key), "GETH_")
 	})
 	var processes []*exec.Cmd
-	for _, slave := range slaves {
+	for _, slave := range cfg.Slaves {
 		if ctx.Err() != nil {
 			break
 		}
 		id := slave.Info.ChainID.String()
-		child := exec.Command(geth, "--config", slave.Path)
+		child := exec.Command(geth, "--config", slave.Path, "--log.label", id)
 		child.Env, child.Stdout, child.Stderr = env, os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
 			return processes, fmt.Errorf("start slave %s: %w", id, err)
