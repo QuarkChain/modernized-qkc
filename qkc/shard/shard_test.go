@@ -767,6 +767,7 @@ func TestShardQueryResponseBudgets(t *testing.T) {
 // TestSyncShardBlocksRecovery checks local-body reuse and skips the committed
 // first block. Partial and reversed replies are restored to import order, and
 // each remaining block is reported only after its deposits are acknowledged.
+// Root-driven backfill must not broadcast shard tips, even when the head changes.
 func TestSyncShardBlocksRecovery(t *testing.T) {
 	env := newTestEnv(t)
 	blocks := env.makeBlocks(env.genesis, qkc.ShardBlockBatchSize+2, env.rootGenesis, 1)
@@ -783,6 +784,10 @@ func TestSyncShardBlocksRecovery(t *testing.T) {
 	var reported []common.Hash
 	delivered := make(map[common.Hash]bool)
 	client := &backendClusterClient{
+		tip: func(*qkctypes.RootBlockHeader, *types.Header) error {
+			t.Fatal("root-driven backfill broadcast a shard tip")
+			return nil
+		},
 		download: func(ctx context.Context, peer uint64, missing []common.Hash) ([]*types.Block, error) {
 			if peer != 42 || len(missing) > qkc.ShardBlockBatchSize || slices.Contains(missing, blocks[0].Hash()) {
 				t.Fatal("wrong peer, oversized request or redownloaded local block")
@@ -1058,4 +1063,26 @@ func TestShardTipBroadcasts(t *testing.T) {
 	if len(heads) != wantAnnouncements+1 || heads[wantAnnouncements] != nextBlock.Hash() || roots[wantAnnouncements] != nextRoot.Hash() {
 		t.Fatal("shard head change did not announce the latest shard tip with its root")
 	}
+	t.Run("head advances during reporting", func(t *testing.T) {
+		env := newTestEnv(t)
+		blocks := env.makeBlocks(env.genesis, 2, env.rootGenesis, 1)
+		s := &Shard{chain: env.sc, clusterClient: &backendClusterClient{
+			broadcast: func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error { return nil },
+			report: func(context.Context, *types.Header, *uint256.Int) error {
+				// Simulate another import advancing the head while this report is pending.
+				env.insert(blocks[1])
+				return nil
+			},
+			tip: func(*qkctypes.RootBlockHeader, *types.Header) error {
+				t.Error("import broadcast a tip after its block was replaced as head")
+				return nil
+			},
+		}}
+		if err := s.AddShardBlock(t.Context(), blocks[0]); err != nil {
+			t.Fatal(err)
+		}
+		if s.CurrentBlock().Hash() != blocks[1].Hash() {
+			t.Fatal("head did not advance during reporting")
+		}
+	})
 }

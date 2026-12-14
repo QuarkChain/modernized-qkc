@@ -195,8 +195,8 @@ func (s *Shard) BroadcastXShardTxList(ctx context.Context, blockHash common.Hash
 // paths are:
 //
 //  1. After an error, the caller calls AddShardBlock again with the same block.
-//  2. Once root sync is added, it can call AddShardBlock for the shard blocks
-//     needed before importing a root block.
+//  2. Root sync retries the same pipeline for shard blocks needed before
+//     importing a root block, without broadcasting shard tips.
 //
 // Retry results by failed stage:
 //
@@ -221,6 +221,12 @@ func (s *Shard) BroadcastXShardTxList(ctx context.Context, blockHash common.Hash
 // unconfirmed range in a background loop, including failed mined blocks and
 // single-cluster setups where root-sync recovery cannot trigger a retry.
 func (s *Shard) AddShardBlock(ctx context.Context, block *types.Block) error {
+	return s.addShardBlock(ctx, block, true)
+}
+
+// addShardBlock shares the import and delivery pipeline. Root-driven backfill
+// disables tip broadcasts, matching pyquarkchain's add_block_list_for_sync.
+func (s *Shard) addShardBlock(ctx context.Context, block *types.Block, broadcastTip bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -275,8 +281,9 @@ func (s *Shard) AddShardBlock(ctx context.Context, block *types.Block) error {
 		log.Error("Failed to commit shard block delivery", "chain", s.chain.chain.Config().ChainID, "block", block.Hash(), "err", err)
 		return fmt.Errorf("commit block %x delivery: %w", block.Hash(), err)
 	}
-	// Broadcast the latest shard tip if the head changed during block processing.
-	if previousHead != s.CurrentBlock().Hash() {
+	// Broadcast the tip only if this block became the current head.
+	head := s.CurrentBlock().Hash()
+	if broadcastTip && previousHead != head && head == block.Hash() {
 		s.broadcastNewTip()
 	}
 	return nil
@@ -413,7 +420,7 @@ func (s *Shard) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) {
 }
 
 // SyncShardBlocks satisfies a root dependency in the caller's hash order,
-// reusing stored blocks and completing any unfinished delivery via AddShardBlock.
+// reusing stored blocks and completing any unfinished delivery without tip broadcasts.
 // The caller owns cancellation and must wait for this call before releasing
 // shard resources.
 func (s *Shard) SyncShardBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) error {
@@ -432,10 +439,10 @@ func (s *Shard) SyncShardBlocks(ctx context.Context, hashes []common.Hash, peerI
 			return err
 		}
 		for _, block := range blocks {
-			// Committed means delivery and header reporting already succeeded, so
-			// AddShardBlock skips import, delivery and reporting for those blocks.
-			// If master still lacks their reports, the cluster state is inconsistent.
-			if err := s.AddShardBlock(ctx, block); err != nil {
+			// A block may become committed after master checks for missing shard headers.
+			// Committed blocks are skipped because cross-shard delivery and
+			// header reporting have already succeeded.
+			if err := s.addShardBlock(ctx, block, false); err != nil {
 				return fmt.Errorf("sync shard block %x: %w", block.Hash(), err)
 			}
 		}
