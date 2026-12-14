@@ -366,6 +366,43 @@ func TestSynchronizerCancelConnection(t *testing.T) {
 	})
 }
 
+// TestSynchronizerPeerCancellationFinishesImport lets an in-progress report
+// complete after peer cancellation, then stops before importing the next block.
+func TestSynchronizerPeerCancellationFinishesImport(t *testing.T) {
+	testSynchronizer(t, func(t *testing.T) {
+		_, env, source, _, blocks := newTaskTest(t, 2)
+		s := newTestSynchronizer(t, env)
+		peer := newSynchronizerPeer(s, source, 1)
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		env.client.report = func(ctx context.Context, _ *types.Header, _ *uint256.Int) error {
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		enqueue(t, s, peer, blocks[2])
+		if err := s.Start(); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		peer.Close()
+		s.CancelPeerSync(peer.id)
+		synctest.Wait()
+		if !s.IsSyncing() {
+			t.Fatal("peer cancellation interrupted the current report")
+		}
+		unblock()
+		synctest.Wait()
+		if s.IsSyncing() || !env.committed(t, blocks[1].Hash()) || len(env.client.reported) != 1 || env.shard.GetShardBlock(blocks[2].Hash()) != nil {
+			t.Fatal("canceled task lost the current commit or started another block")
+		}
+	})
+}
+
 // TestSynchronizerCloseWaitsForImport waits for in-progress delivery, rejects
 // new work, and preserves the completed block's persistent delivery marker.
 func TestSynchronizerCloseWaitsForImport(t *testing.T) {
@@ -402,9 +439,9 @@ func TestSynchronizerCloseWaitsForImport(t *testing.T) {
 }
 
 // TestSynchronizerCloseCancelsTasks covers shutdown before Start, while idle,
-// and during a download, discarding pending work without closing the peer.
+// during a download or during reporting, discarding work without closing the peer.
 func TestSynchronizerCloseCancelsTasks(t *testing.T) {
-	for _, mode := range []string{"before start", "idle", "active"} {
+	for _, mode := range []string{"before start", "idle", "active", "reporting"} {
 		t.Run(mode, func(t *testing.T) {
 			testSynchronizer(t, func(t *testing.T) {
 				_, env, source, _, blocks := newTaskTest(t, 1)
@@ -413,6 +450,13 @@ func TestSynchronizerCloseCancelsTasks(t *testing.T) {
 				peer.download = func(ctx context.Context, _ []common.Hash) ([]*types.Block, error) {
 					<-ctx.Done()
 					return nil, ctx.Err()
+				}
+				if mode == "reporting" {
+					peer.download = nil
+					env.client.report = func(ctx context.Context, _ *types.Header, _ *uint256.Int) error {
+						<-ctx.Done()
+						return ctx.Err()
+					}
 				}
 				if mode != "idle" {
 					enqueue(t, s, peer, blocks[1])
@@ -427,6 +471,9 @@ func TestSynchronizerCloseCancelsTasks(t *testing.T) {
 				synctest.Wait()
 				if s.IsSyncing() || s.Start() == nil || s.AddTask(blocks[1].Header(), peer.id) == nil {
 					t.Fatal("closed synchronizer accepted work or retained tasks")
+				}
+				if mode == "reporting" && (env.shard.GetShardBlock(blocks[1].Hash()) == nil || env.committed(t, blocks[1].Hash())) {
+					t.Fatal("shutdown lost the stored block or committed a canceled report")
 				}
 				select {
 				case <-peer.closed:

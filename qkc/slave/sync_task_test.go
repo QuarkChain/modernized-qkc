@@ -269,7 +269,7 @@ func newTaskTest(t *testing.T, count int) (*SyncTask, *taskEnv, *taskPeer, *task
 		peer.blocks[block.Hash()] = block
 	}
 	verifier := new(taskVerifier)
-	task := &SyncTask{target: blocks[len(blocks)-1].Header(), peerID: 42, client: peer, chain: env.shard, verifier: verifier, chainID: env.chain.Config().ChainID, maxStaleness: 1000}
+	task := &SyncTask{lifetimeCtx: t.Context(), target: blocks[len(blocks)-1].Header(), peerID: 42, client: peer, chain: env.shard, verifier: verifier, chainID: env.chain.Config().ChainID, maxStaleness: 1000}
 	return task, env, peer, verifier, blocks
 }
 
@@ -582,7 +582,7 @@ func TestSyncTaskStalenessBoundary(t *testing.T) {
 			for _, block := range append(blocks, fork...) {
 				peer.blocks[block.Hash()] = block
 			}
-			task := &SyncTask{target: fork[len(fork)-1].Header(), peerID: 42, client: peer, chain: env.shard, chainID: env.chain.Config().ChainID, maxStaleness: 10}
+			task := &SyncTask{lifetimeCtx: t.Context(), target: fork[len(fork)-1].Header(), peerID: 42, client: peer, chain: env.shard, chainID: env.chain.Config().ChainID, maxStaleness: 10}
 			if err := task.Run(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -824,17 +824,44 @@ func TestSyncTaskDeliveryUsesCallerLifetime(t *testing.T) {
 }
 
 // TestSyncTaskCancellationPreservesImports stops before the next import while
-// retaining a block whose import and delivery completed as cancellation arrived.
+// finishing the current block on peer cancellation. Shutdown can still cancel
+// delivery or reporting through the owner's lifetime context.
 func TestSyncTaskCancellationPreservesImports(t *testing.T) {
-	task, env, _, _, blocks := newTaskTest(t, 3)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	env.client.report = func(context.Context, *types.Header, *uint256.Int) error {
-		cancel()
-		return nil
-	}
-	if err := task.Run(ctx); !errors.Is(err, context.Canceled) || len(env.client.reported) != 1 || !env.committed(t, blocks[1].Hash()) {
-		t.Fatalf("imports %d, error %v", len(env.client.reported), err)
+	for _, stage := range []string{"delivery", "reporting"} {
+		for _, mode := range []string{"peer disconnect", "shutdown"} {
+			t.Run(stage+"/"+mode, func(t *testing.T) {
+				task, env, _, _, blocks := newTaskTest(t, 3)
+				lifetimeCtx, cancelLifetime := context.WithCancel(t.Context())
+				defer cancelLifetime()
+				task.lifetimeCtx = lifetimeCtx
+				ctx, cancelTask := context.WithCancel(lifetimeCtx)
+				defer cancelTask()
+				cancel := cancelTask
+				if mode == "shutdown" {
+					cancel = cancelLifetime
+				}
+				if stage == "delivery" {
+					env.client.broadcast = func(ctx context.Context, _ *big.Int, _ common.Hash, _ []*types.DepositTx) error {
+						cancel()
+						return ctx.Err()
+					}
+				} else {
+					env.client.report = func(ctx context.Context, _ *types.Header, _ *uint256.Int) error {
+						cancel()
+						return ctx.Err()
+					}
+				}
+				if err := task.Run(ctx); !errors.Is(err, context.Canceled) {
+					t.Fatalf("task did not observe cancellation: %v", err)
+				}
+				if env.shard.GetShardBlock(blocks[1].Hash()) == nil || env.committed(t, blocks[1].Hash()) != (mode == "peer disconnect") {
+					t.Fatal("current block was lost or has the wrong commit status")
+				}
+				if env.shard.GetShardBlock(blocks[2].Hash()) != nil {
+					t.Fatal("task started another import after cancellation")
+				}
+			})
+		}
 	}
 }
 
@@ -876,7 +903,7 @@ func TestSyncTaskPrecheckDoesNotGrantPoSWEligibility(t *testing.T) {
 		t.Fatal("could not find a seal that requires the staking discount")
 	}
 	peer := &taskPeer{peerID: 42, blocks: map[common.Hash]*types.Block{sealed.Hash(): sealed}}
-	task := &SyncTask{target: sealed.Header(), peerID: 42, client: peer, chain: env.shard, verifier: env.engine, chainID: config.ChainID, diffDivider: posw.DiffDivider, maxStaleness: 100}
+	task := &SyncTask{lifetimeCtx: t.Context(), target: sealed.Header(), peerID: 42, client: peer, chain: env.shard, verifier: env.engine, chainID: config.ChainID, diffDivider: posw.DiffDivider, maxStaleness: 100}
 	err = task.Run(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "invalid Ethash proof of work") || len(peer.blockQueries) != 1 || env.shard.GetShardHeader(sealed.Hash()) != nil || env.committed(t, sealed.Hash()) {
 		t.Fatalf("optimistic precheck bypassed full PoSW validation: %v", err)

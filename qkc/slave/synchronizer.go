@@ -194,7 +194,8 @@ func (s *Synchronizer) popTask() *SyncTask {
 		s.queue = nil
 	}
 	return &SyncTask{
-		target: target.header, peerID: target.peerID, client: s.client, chain: s.chain, verifier: s.verifier,
+		lifetimeCtx: s.ctx,
+		target:      target.header, peerID: target.peerID, client: s.client, chain: s.chain, verifier: s.verifier,
 		chainID: s.chainID, diffDivider: s.diffDivider, maxStaleness: s.maxStaleness,
 	}
 }
@@ -242,7 +243,8 @@ func (s *Synchronizer) loop() {
 }
 
 // CancelPeerSync removes this peer's queued work and cancels its running task.
-// An import already in progress is allowed to finish.
+// An import already in progress, including delivery and reporting, is allowed to
+// finish unless Close cancels the synchronizer's lifetime context.
 func (s *Synchronizer) CancelPeerSync(peerID uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
