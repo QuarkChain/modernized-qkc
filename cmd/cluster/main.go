@@ -20,8 +20,10 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -33,9 +35,12 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/ethereum/go-ethereum/cmd/utils"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/internal/flags"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
 	"github.com/ethereum/go-ethereum/qkc/master"
 	"github.com/urfave/cli/v2"
@@ -51,11 +56,29 @@ func main() {
 }
 
 func newApp() *cli.App {
+	const devConfig = "qkc/config/dev/master.toml"
 	app := flags.NewApp("Start a local QuarkChain master node and its slaves")
 	app.Name = "cluster"
 	app.Flags = []cli.Flag{
-		&cli.BoolFlag{Name: "dev", Usage: "Use qkc/config/dev/master.toml"},
+		&cli.BoolFlag{Name: "dev", Usage: "Use " + devConfig},
 		&cli.PathFlag{Name: "config", Usage: "Master TOML configuration file"},
+	}
+	app.Commands = []*cli.Command{
+		{
+			Name:  "dev-accounts",
+			Usage: "Show dev accounts, genesis balances and public test keys without starting the cluster",
+			Action: func(ctx *cli.Context) error {
+				if ctx.NArg() != 0 || ctx.IsSet("config") {
+					return errors.New("usage: cluster dev-accounts")
+				}
+				cfg, err := config.LoadMaster(devConfig)
+				if err != nil {
+					return fmt.Errorf("load cluster config: %w", err)
+				}
+				_, err = fmt.Fprint(ctx.App.Writer, devAccounts(cfg.Slaves))
+				return err
+			},
+		},
 	}
 	app.Action = func(ctx *cli.Context) error {
 		path := ctx.Path("config")
@@ -63,7 +86,7 @@ func newApp() *cli.App {
 			if ctx.IsSet("config") {
 				return errors.New("--dev and --config are mutually exclusive")
 			}
-			path = "qkc/config/dev/master.toml"
+			path = devConfig
 		}
 		if ctx.NArg() != 0 || path == "" {
 			return errors.New("specify --dev or --config <master.toml>")
@@ -204,4 +227,28 @@ func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
 		return errors.New("master node stopped unexpectedly")
 	}
 	return nil
+}
+
+// devAccounts lists only the public test keys documented in qkc/config/README.md.
+func devAccounts(slaves []config.SlaveConfig) string {
+	keys := []*ecdsa.PrivateKey{utils.DeveloperKey, crypto.ToECDSAUnsafe([]byte{2})}
+	var out strings.Builder
+	out.WriteString("\nAvailable Accounts\n==================\n")
+	for _, slave := range slaves {
+		fmt.Fprintf(&out, "\nShard %s (genesis)\n", slave.Info.ChainID)
+		for i, key := range keys {
+			addr := crypto.PubkeyToAddress(key.PublicKey)
+			var qkc big.Rat
+			if balance := slave.Genesis.Alloc[addr].Balance; balance != nil {
+				qkc.SetFrac(balance, big.NewInt(params.Ether))
+			}
+			fmt.Fprintf(&out, "(%d) %s (%s QKC)\n", i, addr, qkc.FloatString(18))
+		}
+	}
+	out.WriteString("\nPrivate Keys\n==================\n\n")
+	for i, key := range keys {
+		fmt.Fprintf(&out, "(%d) 0x%x\n", i, crypto.FromECDSA(key))
+	}
+	out.WriteString("\n")
+	return out.String()
 }

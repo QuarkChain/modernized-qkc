@@ -40,7 +40,7 @@ import (
 func writeMasterDeployment(t *testing.T, filename string, edit func(string) string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"master.toml", "slave-100001.toml", "slave-100002.toml"} {
+	for _, name := range []string{"master.toml", "slave-110001.toml", "slave-110002.toml"} {
 		data, err := os.ReadFile(filepath.Join("devnet", name))
 		if err != nil {
 			t.Fatal(err)
@@ -61,8 +61,8 @@ func writeMasterDeployment(t *testing.T, filename string, edit func(string) stri
 
 func TestLoadMaster(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
-		s = strings.Replace(s, `"slave-100001.toml", "slave-100002.toml"`, `"slave-100002.toml", "slave-100001.toml"`, 1)
-		// The simulated root can mine locally even with an external Ethash miner on shard 100001.
+		s = strings.Replace(s, `"slave-110001.toml", "slave-110002.toml"`, `"slave-110002.toml", "slave-110001.toml"`, 1)
+		// The simulated root can mine locally even with an external Ethash miner on shard 110001.
 		s = strings.Replace(s, "[Node]", "[Node]\nStartLocalMining = true\nSimulatedBlockTime = 17", 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
 		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
@@ -77,7 +77,7 @@ func TestLoadMaster(t *testing.T) {
 	if endpoint := cfg.Node.HTTPEndpoint(); endpoint != "127.0.0.1:18391" {
 		t.Fatalf("unexpected master HTTP endpoint %q", endpoint)
 	}
-	if cfg.NetworkID != 2 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
+	if cfg.NetworkID != 110000 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
 		t.Fatal("incorrect network or genesis/runtime coinbase")
 	}
 	if !cfg.Node.StartLocalMining {
@@ -93,7 +93,7 @@ func TestLoadMaster(t *testing.T) {
 	if len(cfg.Slaves) != 2 {
 		t.Fatalf("got %d slaves", len(cfg.Slaves))
 	}
-	for i, id := range []int64{100001, 100002} {
+	for i, id := range []int64{110001, 110002} {
 		slave := cfg.Slaves[i]
 		wantPath := filepath.Join(filepath.Dir(path), "slave-"+strconv.FormatInt(id, 10)+".toml")
 		if slave.Path != wantPath {
@@ -224,12 +224,12 @@ func TestLoadMasterPrivateEndpoint(t *testing.T) {
 }
 
 func TestInvalidMasterDeployment(t *testing.T) {
-	const slaveFile = "slave-100002.toml"
+	const slaveFile = "slave-110002.toml"
 	const masterFile = "master.toml"
 	for _, tc := range []struct {
 		name, file, old, new, want string
 	}{
-		{"zero master network", masterFile, "NetworkID = 2", "NetworkID = 0", "NetworkID must be positive"},
+		{"zero master network", masterFile, "NetworkID = 110000", "NetworkID = 0", "NetworkID must be positive"},
 		{"negative root simulated block time", masterFile, "[Node]", "[Node]\nSimulatedBlockTime = -1", "SimulatedBlockTime"},
 		{"oversized shard simulated block time", slaveFile, "[Node]", "[Node]\nSimulatedBlockTime = 4294967296", "SimulatedBlockTime"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
@@ -237,14 +237,14 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},
 		{"duplicate master and slave endpoint", masterFile, "PrivatePort = 18491", "PrivatePort = 38000", "duplicate private endpoint 127.0.0.1:38000"},
 		{"missing slave file", masterFile, slaveFile, "missing.toml", "missing.toml"},
-		{"missing member", masterFile, `, "slave-100002.toml"`, "", "missing slave config for chain ID 100002"},
-		{"duplicate member", masterFile, slaveFile, "slave-100001.toml", "duplicate shard chain ID"},
+		{"missing member", masterFile, `, "slave-110002.toml"`, "", "missing slave config for chain ID 110002"},
+		{"duplicate member", masterFile, slaveFile, "slave-110001.toml", "duplicate shard chain ID"},
 		{"fork override", slaveFile, "[Eth]", "[Eth]\nOverrideOsaka = 0", "local fork overrides"},
-		{"network", slaveFile, "NetworkId = 2", "NetworkId = 1", "differs from Root.NetworkID"},
+		{"network", slaveFile, "NetworkId = 110000", "NetworkId = 1", "differs from Root.NetworkID"},
 		{"private host", slaveFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "0.0.0.0"`, "PrivateHost"},
 		{"private port", slaveFile, "PrivatePort = 38001", "PrivatePort = 65536", "PrivatePort"},
 		{"duplicate endpoint", slaveFile, "PrivatePort = 38001", "PrivatePort = 38000", "duplicate private endpoint"},
-		{"chain IDs", slaveFile, `"100001", "100002"`, `"100001", "100002", "100003"`, "shard network rules differ"},
+		{"chain IDs", slaveFile, `"110001", "110002"`, `"110001", "110002", "110003"`, "shard network rules differ"},
 		{"tax", slaveFile, `RewardTaxRate = "0.5"`, `RewardTaxRate = "0.4"`, "shard network rules differ"},
 		{"block limit", slaveFile, "MaxBlocksPerRootBlock = 18", "MaxBlocksPerRootBlock = 19", "shard network rules differ"},
 		{"invalid shard genesis", slaveFile, "GasLimit = 12000000", "GasLimit = 10000", "invalid gas limit"},

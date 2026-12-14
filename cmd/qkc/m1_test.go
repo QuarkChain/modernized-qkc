@@ -44,11 +44,11 @@ func TestM1XShardTransfer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	control := &m1RootAPI{ctx: ctx}
-	// Start source shard A (100001) and destination shard B (100002) on a shared R0.
+	// Start source shard A (110001) and destination shard B (110002) on a shared R0.
 	var backends []*eth.Ethereum
 	var clients []*ethclient.Client
 	var endpoints []string
-	for _, id := range []int{100001, 100002} {
+	for _, id := range []int{110001, 110002} {
 		stack, backend, err := startM1Shard(m1TestConfig(t, id), rpc.API{Namespace: "m1", Service: control})
 		if err != nil {
 			t.Fatal(err)

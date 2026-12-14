@@ -38,7 +38,7 @@ func TestDevnetRootGenesisHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := common.HexToHash("0xf485305f0b97809fda06ee5ddffeb0444e1c9035b8de82bf5185bde191746646")
+	want := common.HexToHash("0x0c376ca9f0f12c2be642e84a53ae7ae32103dca35c20eccc1a98414c02cecfb9")
 	if genesis.Hash() != want {
 		t.Fatalf("devnet genesis hash %s, want %s", genesis.Hash(), want)
 	}
@@ -91,7 +91,7 @@ func TestBuildRootGenesisInvalid(t *testing.T) {
 		{"difficulty below minimum", "below MinimumDifficulty", func(c *config.MasterConfig) { c.Genesis.Difficulty = big.NewInt(1023) }},
 		{"shard count", "shard genesis count", func(c *config.MasterConfig) { c.Slaves = c.Slaves[:1] }},
 		{"shard order", "expected shard genesis for chain", func(c *config.MasterConfig) { slices.Reverse(c.Slaves) }},
-		{"late shard genesis", "shard 100002 genesis timestamp 1 is later than root genesis timestamp 0", func(c *config.MasterConfig) {
+		{"late shard genesis", "shard 110002 genesis timestamp 1 is later than root genesis timestamp 0", func(c *config.MasterConfig) {
 			c.Slaves[1].Genesis.Timestamp = c.Genesis.Timestamp + 1
 		}},
 		{"network rules", "network rules differ", func(c *config.MasterConfig) { c.Slaves[1].Genesis.Config.QuarkChain.MaxBlocksPerRootBlock++ }},

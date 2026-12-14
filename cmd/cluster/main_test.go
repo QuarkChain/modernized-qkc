@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -74,6 +75,49 @@ func init() {
 func TestMain(m *testing.M) {
 	if !reexec.Init() {
 		os.Exit(m.Run())
+	}
+}
+
+func TestDevAccounts(t *testing.T) {
+	t.Chdir("../..")
+	cfg, err := config.LoadMaster("qkc/config/dev/master.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	app := newApp()
+	app.Writer = &out
+	if err := app.Run([]string{"cluster", "dev-accounts"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), devAccounts(cfg.Slaves); got != want {
+		t.Fatalf("cluster dev-accounts printed:\n%s\nwant:\n%s", got, want)
+	}
+
+	// Distinguish the shards and check that a single base unit is preserved.
+	addr := common.HexToAddress("0x71562b71999873DB5b286dF957af199Ec94617F7")
+	cfg.Slaves[1].Genesis.Alloc[addr] = types.Account{Balance: big.NewInt(1)}
+	const want = `
+Available Accounts
+==================
+
+Shard 110001 (genesis)
+(0) 0x71562b71999873DB5b286dF957af199Ec94617F7 (1000000.000000000000000000 QKC)
+(1) 0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF (1000000.000000000000000000 QKC)
+
+Shard 110002 (genesis)
+(0) 0x71562b71999873DB5b286dF957af199Ec94617F7 (0.000000000000000001 QKC)
+(1) 0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF (1000000.000000000000000000 QKC)
+
+Private Keys
+==================
+
+(0) 0xb71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291
+(1) 0x0000000000000000000000000000000000000000000000000000000000000002
+
+`
+	if got := devAccounts(cfg.Slaves); got != want {
+		t.Fatalf("unexpected dev accounts:\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -142,8 +186,8 @@ func TestClusterDevnetRestart(t *testing.T) {
 	}
 	configs := []nodeConfig{
 		{"master.toml", "qkc-master.ipc", 18491, 18391},
-		{"slave-100001.toml", "qkc-shard-100001.ipc", 38000, 18545},
-		{"slave-100002.toml", "qkc-shard-100002.ipc", 38001, 18546},
+		{"slave-110001.toml", "qkc-shard-110001.ipc", 38000, 18545},
+		{"slave-110002.toml", "qkc-shard-110002.ipc", 38001, 18546},
 	}
 	ports := reserveClusterPorts(t, 2*len(configs)+1)
 	endpoints := make([]string, len(configs))
@@ -221,7 +265,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 		t.Fatalf("root genesis changed across restart: %s -> %s", genesis, restarted)
 	}
 	t.Run("any node exit stops the cluster", func(t *testing.T) {
-		for i, node := range []string{"slave-100001", "slave-100002"} {
+		for i, node := range []string{"slave-110001", "slave-110002"} {
 			t.Run(node, func(t *testing.T) {
 				checkCluster(t, executable, dir, endpoints, 1, func(_ *os.Process, pids []int) error {
 					return signalProcess(pids[i], os.Kill)
@@ -361,7 +405,7 @@ exec "$QKC_TEST_GETH" "$@"
 				time.Sleep(50 * time.Millisecond)
 			}
 		}
-		if isolatedSlave == 100002 {
+		if isolatedSlave == 110002 {
 			// The master dials in order. Accepting its second dial proves that the
 			// first slave is connected while the real second slave is still waiting.
 			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: ports[4]})
@@ -422,7 +466,7 @@ exec "$QKC_TEST_GETH" "$@"
 				var chainID hexutil.Uint64
 				err = client.CallContext(ctx, &chainID, "eth_chainId")
 				client.Close()
-				if err != nil || chainID != hexutil.Uint64(100001+i) {
+				if err != nil || chainID != hexutil.Uint64(110001+i) {
 					t.Fatalf("orphaned slave %d RPC: chain ID %d, error %v", pid, chainID, err)
 				}
 				if err := signalProcess(pid, syscall.SIGTERM); err != nil {
@@ -443,13 +487,13 @@ exec "$QKC_TEST_GETH" "$@"
 		}
 	}
 	t.Run("shutdown while waiting for a slave", func(t *testing.T) {
-		shutdownWhileWaiting(t, syscall.SIGTERM, 100001)
+		shutdownWhileWaiting(t, syscall.SIGTERM, 110001)
 	})
 	t.Run("interrupt with one connected slave", func(t *testing.T) {
-		shutdownWhileWaiting(t, syscall.SIGINT, 100002)
+		shutdownWhileWaiting(t, syscall.SIGINT, 110002)
 	})
 	t.Run("launcher killed before master connects", func(t *testing.T) {
-		shutdownWhileWaiting(t, syscall.SIGKILL, 100001)
+		shutdownWhileWaiting(t, syscall.SIGKILL, 110001)
 		checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 			return p.Signal(syscall.SIGTERM)
 		}, "--config", masterPath)
@@ -579,7 +623,7 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 
 	if slices.Contains(flags, "--dev") {
 		lines := strings.Split(logOutput(), "\n")
-		for i, name := range []string{"ROOT", "100001", "100002"} {
+		for i, name := range []string{"ROOT", "110001", "110002"} {
 			endpoint := endpoints[i]
 			if !slices.ContainsFunc(lines, func(line string) bool {
 				return strings.Contains(line, "] ["+name+"] HTTP server started") &&
@@ -613,12 +657,12 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 	for i, endpoint := range endpoints[1:] {
 		var network string
 		call(endpoint, "net_version", &network)
-		if network != "2" {
-			t.Fatalf("slave network = %q, want the configured network 2", network)
+		if network != "110000" {
+			t.Fatalf("slave network = %q, want the configured network 110000", network)
 		}
 		var chainID hexutil.Uint64
 		call(endpoint, "eth_chainId", &chainID)
-		if want := hexutil.Uint64(100001 + i); chainID != want {
+		if want := hexutil.Uint64(110001 + i); chainID != want {
 			t.Fatalf("slave at %s has chain ID %d, want %d", endpoint, chainID, want)
 		}
 		var genesis struct{ Hash common.Hash }
@@ -666,7 +710,7 @@ func waitForDevConfirmations(t *testing.T, endpoint string) {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	confirmed := make(map[string]bool)
-	for height := uint64(1); !confirmed["100001"] || !confirmed["100002"]; {
+	for height := uint64(1); !confirmed["110001"] || !confirmed["110002"]; {
 		var block *struct{ ShardBlockHeaders []*types.Header }
 		if err := client.CallContext(ctx, &block, "root_getBlockByNumber", hexutil.EncodeUint64(height)); err != nil {
 			t.Fatal(err)
@@ -698,7 +742,7 @@ func waitForSlaveDatadirs(t *testing.T, dir string) error {
 	defer cancel()
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
-	for _, slave := range []string{"shard-100001", "shard-100002"} {
+	for _, slave := range []string{"shard-110001", "shard-110002"} {
 		cfg := &node.Config{Name: "geth", DataDir: filepath.Join(dir, "qkc-data", "devnet", slave)}
 		for {
 			stack, err := node.New(cfg)
