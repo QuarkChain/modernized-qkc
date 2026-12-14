@@ -122,6 +122,9 @@ func (t *SyncTask) Run(ctx context.Context) error {
 	// When root sync needs this block before importing a root, it retries
 	// AddShardBlock to finish cross-shard delivery and reporting to master.
 	if t.chain.GetShardHeader(t.target.Hash()) != nil {
+		// TODO(sync): Consider calling AddShardBlock for stored but uncommitted
+		// targets to retry cross-shard delivery and master reporting. Coordinate
+		// with in-flight processing to avoid duplicate delivery and reporting.
 		return nil
 	}
 	headers, err := t.findHeaders(ctx)
@@ -203,6 +206,8 @@ func (t *SyncTask) findHeaders(ctx context.Context) ([]*types.Header, error) {
 			// This return skips the batch-tail root precheck; AddShardBlock
 			// validates the collected path's roots during import.
 			if t.chain.GetShardHeader(header.Hash()) != nil {
+				// TODO(sync): Consider retrying cross-shard delivery and master reporting
+				// for stored but uncommitted ancestors.
 				return path, nil
 			}
 			path = append(path, header)
@@ -217,8 +222,7 @@ func (t *SyncTask) findHeaders(ctx context.Context) ([]*types.Header, error) {
 			return nil, fmt.Errorf("missing root block %s referenced by shard header %s", extra.PrevRootBlock, last.Hash())
 		}
 	}
-	// Even when the loop is skipped, anchor the advertised height to the local
-	// parent before Ethash allocates its epoch cache.
+	// A known parent hash does not guarantee consecutive heights.
 	if t.chain.GetShardHeader(last.ParentHash).Number.Uint64() != last.Number.Uint64()-1 {
 		return nil, errors.New("shard headers do not connect to requested parent")
 	}
