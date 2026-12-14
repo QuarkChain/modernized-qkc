@@ -39,9 +39,6 @@ Set `RemoteMining = true` under `[Node]` in each node's TOML where external
 miners should be able to request and submit work. The setting defaults to `false`
 and is independent of `StartLocalMining`. Both presets enable it on the shards only.
 
-For HTTP or WebSocket access, include the node's namespace in `HTTPModules`
-or `WSModules`.
-
 | Node | Namespace | Mining methods |
 | --- | --- | --- |
 | Master | `root` | `root_getWork`, `root_submitWork` |
