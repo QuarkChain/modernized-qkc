@@ -16,6 +16,11 @@
 
 package main
 
+// TEST ONLY.
+// This CPU miner fetches work and submits Ethash seals over RPC.
+// It mines one shard block by default, one root block with --root,
+// or root blocks continuously with --root --loop.
+
 import (
 	"context"
 	"crypto/ecdsa"
