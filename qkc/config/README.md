@@ -99,7 +99,8 @@ with the new allocation.
 
 Both presets preallocate 1,000,000 QKC (`1000000000000000000000000` base
 units) to each account on both shards. These private keys are public and for
-local development only.
+local development only. At startup, `cluster --dev` prints the genesis balances
+on each shard and the matching test keys. `cluster --config` skips this output.
 
 | Account | Address | Test private key |
 | --- | --- | --- |

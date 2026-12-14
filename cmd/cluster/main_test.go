@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -74,6 +75,38 @@ func init() {
 func TestMain(m *testing.M) {
 	if !reexec.Init() {
 		os.Exit(m.Run())
+	}
+}
+
+func TestDevAccounts(t *testing.T) {
+	cfg, err := config.LoadMaster("../../qkc/config/dev/master.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Distinguish the shards and check that a single base unit is preserved.
+	addr := common.HexToAddress("0x71562b71999873DB5b286dF957af199Ec94617F7")
+	cfg.Slaves[1].Genesis.Alloc[addr] = types.Account{Balance: big.NewInt(1)}
+	const want = `
+Available Accounts
+==================
+
+Shard 100001 (genesis)
+(0) 0x71562b71999873DB5b286dF957af199Ec94617F7 (1000000.000000000000000000 QKC)
+(1) 0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF (1000000.000000000000000000 QKC)
+
+Shard 100002 (genesis)
+(0) 0x71562b71999873DB5b286dF957af199Ec94617F7 (0.000000000000000001 QKC)
+(1) 0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF (1000000.000000000000000000 QKC)
+
+Private Keys
+==================
+
+(0) 0xb71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291
+(1) 0x0000000000000000000000000000000000000000000000000000000000000002
+
+`
+	if got := devAccounts(cfg.Slaves); got != want {
+		t.Fatalf("unexpected dev accounts:\n%s\nwant:\n%s", got, want)
 	}
 }
 

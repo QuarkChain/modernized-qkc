@@ -20,8 +20,10 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -33,9 +35,12 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/ethereum/go-ethereum/cmd/utils"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/internal/flags"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
 	"github.com/ethereum/go-ethereum/qkc/master"
 	"github.com/urfave/cli/v2"
@@ -59,7 +64,8 @@ func newApp() *cli.App {
 	}
 	app.Action = func(ctx *cli.Context) error {
 		path := ctx.Path("config")
-		if ctx.Bool("dev") {
+		dev := ctx.Bool("dev")
+		if dev {
 			if ctx.IsSet("config") {
 				return errors.New("--dev and --config are mutually exclusive")
 			}
@@ -74,12 +80,12 @@ func newApp() *cli.App {
 		}
 		signalCtx, stop := signal.NotifyContext(ctx.Context, os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return runCluster(signalCtx, cfg)
+		return runCluster(signalCtx, cfg, dev)
 	}
 	return app
 }
 
-func runCluster(parent context.Context, cfg *config.MasterConfig) error {
+func runCluster(parent context.Context, cfg *config.MasterConfig, dev bool) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	processes, err := startSlaves(ctx, cfg)
 	var children sync.WaitGroup
@@ -93,7 +99,7 @@ func runCluster(parent context.Context, cfg *config.MasterConfig) error {
 		})
 	}
 	if err == nil && ctx.Err() == nil {
-		err = runMaster(ctx, cfg)
+		err = runMaster(ctx, cfg, dev)
 	}
 	// Record shutdown before signaling any slaves that are still running.
 	cancel(nil)
@@ -161,7 +167,7 @@ func checkSlaveEndpoints(ctx context.Context, slaves []config.SlaveConfig) error
 	return nil
 }
 
-func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
+func runMaster(ctx context.Context, cfg *config.MasterConfig, dev bool) (err error) {
 	stack, err := node.New(&cfg.Node)
 	if err != nil {
 		return fmt.Errorf("create master node: %w", err)
@@ -195,6 +201,9 @@ func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
 		return fmt.Errorf("start master: %w", err)
 	}
 	started = true
+	if dev {
+		fmt.Print(devAccounts(cfg.Slaves))
+	}
 	log.Info("Cluster ready")
 	select {
 	case <-ctx.Done():
@@ -204,4 +213,28 @@ func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
 		return errors.New("master node stopped unexpectedly")
 	}
 	return nil
+}
+
+// devAccounts lists only the public test keys documented in qkc/config/README.md.
+func devAccounts(slaves []config.SlaveConfig) string {
+	keys := []*ecdsa.PrivateKey{utils.DeveloperKey, crypto.ToECDSAUnsafe([]byte{2})}
+	var out strings.Builder
+	out.WriteString("\nAvailable Accounts\n==================\n")
+	for _, slave := range slaves {
+		fmt.Fprintf(&out, "\nShard %s (genesis)\n", slave.Info.ChainID)
+		for i, key := range keys {
+			addr := crypto.PubkeyToAddress(key.PublicKey)
+			var qkc big.Rat
+			if balance := slave.Genesis.Alloc[addr].Balance; balance != nil {
+				qkc.SetFrac(balance, big.NewInt(params.Ether))
+			}
+			fmt.Fprintf(&out, "(%d) %s (%s QKC)\n", i, addr, qkc.FloatString(18))
+		}
+	}
+	out.WriteString("\nPrivate Keys\n==================\n\n")
+	for i, key := range keys {
+		fmt.Fprintf(&out, "(%d) 0x%x\n", i, crypto.FromECDSA(key))
+	}
+	out.WriteString("\n")
+	return out.String()
 }
