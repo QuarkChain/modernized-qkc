@@ -1109,6 +1109,7 @@ func TestBackendP2PDiscoveryOverGeth(t *testing.T) {
 
 	tip := qkctypes.CopyRootBlockHeader(backend.RootTip())
 	tip.Number++
+	tip.TotalDifficulty.Add(&tip.TotalDifficulty, &tip.Difficulty)
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 broadcast:
