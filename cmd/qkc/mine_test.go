@@ -38,7 +38,7 @@ import (
 	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
 	"github.com/ethereum/go-ethereum/node"
-	"github.com/ethereum/go-ethereum/qkc/master"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/naoina/toml"
 	"github.com/urfave/cli/v2"
@@ -53,9 +53,9 @@ type testRootMiningAPI struct {
 type unavailableWork struct{}
 
 func (unavailableWork) Error() string  { return "work unavailable" }
-func (unavailableWork) ErrorCode() int { return master.MiningWorkUnavailableCode }
+func (unavailableWork) ErrorCode() int { return mining.MiningWorkUnavailableCode }
 
-func (api *testRootMiningAPI) GetWork(coinbase *common.Address) (*master.MiningWork, error) {
+func (api *testRootMiningAPI) GetWork(coinbase *common.Address) (*mining.RPCMiningWork, error) {
 	if coinbase != nil {
 		return nil, fmt.Errorf("expected the server to choose the coinbase, got %v", *coinbase)
 	}
@@ -63,7 +63,7 @@ func (api *testRootMiningAPI) GetWork(coinbase *common.Address) (*master.MiningW
 	if round >= 3 {
 		return nil, unavailableWork{}
 	}
-	return &master.MiningWork{
+	return &mining.RPCMiningWork{
 		SealHash:    common.Hash{byte(round + 1)},
 		Number:      hexutil.Uint64(round + 1),
 		Difficulty:  (*hexutil.Big)(big.NewInt(100)),
