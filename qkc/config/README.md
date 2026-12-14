@@ -98,8 +98,7 @@ For bootnode setup and the command to retrieve its ENR, see
 
 ### Root external mining
 
-Enable [external mining](#external-mining) in the master TOML. If your
-configuration has `RemoteMining` under `[Root]`, move it to `[Node]`.
+Enable [external mining](#external-mining) in the master TOML.
 The master opens its `root` RPC endpoint after cluster initialization.
 
 ```sh
