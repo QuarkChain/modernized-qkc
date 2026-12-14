@@ -71,8 +71,8 @@ peer handshake requires matching `Root.NetworkID` and root genesis hashes (R0).
 
 | Setting | Meaning |
 | --- | --- |
-| `NoDiscovery` | `false` enables discv5 discovery. Both supplied master presets set it to `true`, which disables discovery. |
-| `DiscoveryV4`, `DiscoveryV5` | The master ignores these flags and uses discv5 whenever discovery is enabled. |
+| `NoDiscovery` | Set to `false` to enable peer discovery or `true` to disable it. |
+| `DiscoveryV4`, `DiscoveryV5` | Ignored. The master always uses discv5 when discovery is enabled. |
 | `BootstrapNodesV5` | List of bootnode ENRs, for example `["enr:<bootnode-record>"]`. The initial bootnode can use `[]`. |
 | `NAT` | `"extip:<bootnode-ip>"` advertises a specific reachable IP address. |
 
