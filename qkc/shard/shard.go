@@ -47,9 +47,6 @@ var _ mining.MinerBackend = (*Shard)(nil)
 // the RPC adapter must preserve this distinction without closing MasterConn.
 var ErrSyncPeer = errors.New("shard sync peer failure")
 
-// syncBlockAttempts bounds requests per batch, including the initial request.
-const syncBlockAttempts = 3
-
 // Shard imports blocks, sends cross-shard lists and reports headers to master.
 // ShardChain handles chain rules, root confirmations, and head selection.
 //
@@ -222,6 +219,12 @@ func (s *Shard) BroadcastXShardTxList(ctx context.Context, blockHash common.Hash
 // single-cluster setups where root-sync recovery cannot trigger a retry.
 func (s *Shard) AddShardBlock(ctx context.Context, block *types.Block) error {
 	return s.addShardBlock(ctx, block, true)
+}
+
+// AddShardBlockForRootSync completes a single block's import, cross-shard delivery
+// and master reporting without broadcasting its tip. Committed blocks are skipped.
+func (s *Shard) AddShardBlockForRootSync(ctx context.Context, block *types.Block) error {
+	return s.addShardBlock(ctx, block, false)
 }
 
 // addShardBlock shares the import and delivery pipeline. Root-driven backfill
@@ -433,107 +436,6 @@ func (s *Shard) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) {
 		}
 		blocks = append(blocks, block)
 		size += cost
-	}
-	return blocks, nil
-}
-
-// SyncShardBlocks satisfies a root dependency in the caller's hash order,
-// reusing stored blocks and completing any unfinished delivery without tip broadcasts.
-// The caller owns cancellation and must wait for this call before releasing
-// shard resources.
-func (s *Shard) SyncShardBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if peerID == 0 {
-		return errors.New("missing shard sync peer")
-	}
-	if s.RootTip() == (common.Hash{}) {
-		return ErrRootChainUninitialized
-	}
-	for start := 0; start < len(hashes); start += qkc.ShardBlockBatchSize {
-		blocks, err := s.downloadSyncBlocks(ctx, hashes[start:min(start+qkc.ShardBlockBatchSize, len(hashes))], peerID)
-		if err != nil {
-			return err
-		}
-		for _, block := range blocks {
-			// A block may become committed after master checks for missing shard headers.
-			// Committed blocks are skipped because cross-shard delivery and
-			// header reporting have already succeeded.
-			if err := s.addShardBlock(ctx, block, false); err != nil {
-				return fmt.Errorf("sync shard block %x: %w", block.Hash(), err)
-			}
-		}
-	}
-	return nil
-}
-
-// downloadSyncBlocks returns only complete batches. Bodies are matched by hash
-// and imports keep the original order, regardless of reply order or retries.
-func (s *Shard) downloadSyncBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) ([]*types.Block, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	blocks := make([]*types.Block, len(hashes))
-	missing := make(map[common.Hash]int, len(hashes))
-	for i, hash := range hashes {
-		if block := s.chain.chain.GetBlockByHash(hash); block != nil {
-			blocks[i] = block
-		} else {
-			if _, ok := missing[hash]; ok {
-				return nil, fmt.Errorf("%w: duplicate hash %x", ErrSyncPeer, hash)
-			}
-			missing[hash] = i
-		}
-	}
-	for attempt := 0; len(missing) != 0 && attempt < syncBlockAttempts; attempt++ {
-		pending := make([]common.Hash, 0, len(missing))
-		for hash := range missing {
-			pending = append(pending, hash)
-		}
-		requestCtx, cancel := context.WithTimeout(ctx, qkc.SyncTimeout)
-		received, err := s.clusterClient.SendGetShardBlocks(requestCtx, peerID, pending)
-		cancel()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				return nil, fmt.Errorf("%w: download blocks: %w", ErrSyncPeer, err)
-			}
-			// The client can fail because a local route or shared cluster link is
-			// unavailable. Without an explicit peer fault, do not blame the peer.
-			return nil, fmt.Errorf("download shard blocks: %w", err)
-		}
-		if len(received) == 0 || len(received) > len(missing) {
-			return nil, fmt.Errorf("%w: invalid block response length", ErrSyncPeer)
-		}
-		for _, block := range received {
-			if block == nil {
-				return nil, fmt.Errorf("%w: nil block", ErrSyncPeer)
-			}
-			header := block.Header()
-			if header.Number == nil || !header.Number.IsUint64() {
-				return nil, fmt.Errorf("%w: invalid block number", ErrSyncPeer)
-			}
-			if err := header.SanityCheckQKC(); err != nil {
-				return nil, fmt.Errorf("%w: invalid shard header: %w", ErrSyncPeer, err)
-			}
-			extra, _ := header.QKCExtra()
-			if extra.ChainID.Cmp(s.chain.chain.Config().ChainID) != 0 {
-				return nil, fmt.Errorf("%w: wrong shard chain ID", ErrSyncPeer)
-			}
-			hash := block.Hash()
-			index, ok := missing[hash]
-			if !ok {
-				return nil, fmt.Errorf("%w: unexpected or duplicate block", ErrSyncPeer)
-			}
-			blocks[index] = block
-			delete(missing, hash)
-		}
-	}
-	if len(missing) != 0 {
-		return nil, fmt.Errorf("%w: incomplete block batch after %d requests", ErrSyncPeer, syncBlockAttempts)
 	}
 	return blocks, nil
 }
