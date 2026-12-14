@@ -21,11 +21,11 @@ NoDiscovery = true
 BootstrapNodesV5 = []
 
 [Root]
-NetworkID = 2
+NetworkID = 110000
 # List one slave TOML per configured chain ID, even when Root.Genesis is omitted.
 # Each file provides the shard genesis and the slave's private RPC endpoint.
 # Paths resolve relative to this file. R0 orders shard headers by increasing chain ID.
-ShardConfigs = ["slave-100001.toml", "slave-100002.toml"]
+ShardConfigs = ["slave-110001.toml", "slave-110002.toml"]
 
 [Root.Genesis]
 Timestamp = 0

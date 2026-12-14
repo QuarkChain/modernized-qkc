@@ -16,7 +16,7 @@ With this preset, each shard starts mining once it accepts the root checkpoint.
 The master starts its miner after all shards acknowledge the checkpoint and
 root recovery completes. Wait for `Cluster ready` before issuing the queries
 below. The miners can produce blocks with empty transaction pools. The launcher's
-logs label the master `[ROOT]` and the shards `[100001]` and `[100002]`.
+logs label the master `[ROOT]` and the shards `[110001]` and `[110002]`.
 
 In a second terminal, query the latest heights with Foundry's `cast` and `jq`.
 Repeat the queries to see each chain advance. Simulated block times vary.
@@ -26,10 +26,10 @@ Repeat the queries to see each chain advance. Simulated block times vary.
 cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
   | jq -er '.number' | cast to-dec
 
-# Shard 100001
+# Shard 110001
 cast block-number --rpc-url http://127.0.0.1:18545
 
-# Shard 100002
+# Shard 110002
 cast block-number --rpc-url http://127.0.0.1:18546
 ```
 
@@ -37,7 +37,7 @@ cast block-number --rpc-url http://127.0.0.1:18546
 
 Use a fresh `cluster --dev` instance and wait for `Cluster ready`. Run these
 steps in the same shell. The Geth developer account starts with 1,000,000 QKC
-on shard 100001 and the recipient with zero on shard 100002.
+on shard 110001 and the recipient with zero on shard 110002.
 
 ```sh
 XSHARD_A_RPC=http://127.0.0.1:18545
@@ -51,7 +51,7 @@ printf 'Sender before = %s wei\n' "$XSHARD_BEFORE"
 cast balance "$XSHARD_TO" --rpc-url "$XSHARD_B_RPC"
 ```
 
-Send 1 QKC from shard 100001 using the funded developer account. The cross-shard
+Send 1 QKC from shard 110001 using the funded developer account. The cross-shard
 outbox precompile emits a `SentMessage` event for relay to the destination.
 The first three arguments specify the destination shard, the recipient and the
 amount in base units. The outbox currently supports balance transfers only.
@@ -62,8 +62,8 @@ The last three arguments must be a destination gas limit of `9000`,
 XSHARD_VALUE=1000018000000000000
 XSHARD_TX=$(cast send 0x000000000000000000000000000000514b430100 \
   'send(uint256,address,uint256,uint64,bool,bytes)' \
-  100002 "$XSHARD_TO" 1000000000000000000 9000 true 0x \
-  --rpc-url "$XSHARD_A_RPC" --chain 100001 \
+  110002 "$XSHARD_TO" 1000000000000000000 9000 true 0x \
+  --rpc-url "$XSHARD_A_RPC" --chain 110001 \
   --private-key "$XSHARD_TEST_KEY" \
   --gas-price 2000000000 --priority-gas-price 2000000000 --gas-limit 120000 \
   --value "$XSHARD_VALUE" --async)
@@ -75,7 +75,7 @@ at 2 gwei. Source gas is charged separately. The EIP-1559 fee cap and priority
 fee cap are both 2 gwei.
 
 Leave the cluster running. The source receipt becomes available after shard
-100001 mines and indexes the transaction. Shard 100002 credits the deposit in
+110001 mines and indexes the transaction. Shard 110002 credits the deposit in
 a later shard block after the root confirms the source block. If the balance
 is still zero or the receipt query reports that indexing is in progress, wait
 and repeat the queries.
@@ -88,7 +88,7 @@ cast receipt "$XSHARD_TX" --rpc-url "$XSHARD_A_RPC" --async
 The recipient should have 1 QKC (`1000000000000000000` base units), and the
 source receipt should show `status` as `1 (success)`.
 
-After the source receipt succeeds, check the sender's balance on shard 100001
+After the source receipt succeeds, check the sender's balance on shard 110001
 again. The decrease should equal the transaction's `--value` plus the source
 fee (`gasUsed × effectiveGasPrice` from the receipt). The `bc` comparison
 prints `1` when the amounts match in wei.
@@ -104,7 +104,7 @@ echo "$XSHARD_BEFORE - $XSHARD_AFTER == $XSHARD_VALUE + $XSHARD_GAS_USED * $XSHA
 ## Verify root mining rewards
 
 The [dev master preset](../config/dev/master.toml) sets the following root
-mining recipient and a base reward of 123 base units. Shard 100001 credits
+mining recipient and a base reward of 123 base units. Shard 110001 credits
 the reward because it is first in `ChainIDs`.
 
 ```sh
@@ -129,8 +129,8 @@ persist it, edit `DataDir` under `[Node]` directly in each file.
 | Configuration file (relative to the repository root) | Example `DataDir` |
 | --- | --- |
 | [qkc/config/dev/master.toml](../config/dev/master.toml) | `"./qkc-data/local/root"` |
-| [qkc/config/dev/slave-100001.toml](../config/dev/slave-100001.toml) | `"./qkc-data/local/shard-100001"` |
-| [qkc/config/dev/slave-100002.toml](../config/dev/slave-100002.toml) | `"./qkc-data/local/shard-100002"` |
+| [qkc/config/dev/slave-110001.toml](../config/dev/slave-110001.toml) | `"./qkc-data/local/shard-110001"` |
+| [qkc/config/dev/slave-110002.toml](../config/dev/slave-110002.toml) | `"./qkc-data/local/shard-110002"` |
 
 Run `build/bin/cluster --dev` from the repository root each time. The first
 launch with empty data directories starts from genesis. Later launches resume
@@ -145,15 +145,15 @@ and its subtables from the master TOML before restarting. Keep
 `[Eth.Genesis]` in both slave TOMLs so the master can check their genesis
 data against its stored root genesis block (R0).
 
-## Test external Ethash mining on shard 100001
+## Test external Ethash mining on shard 110001
 
 If the cluster is running, stop it first. Use the default in-memory `dev`
 preset for this test. Switching from `POW_SIMULATE` to `POW_ETHASH` requires
 a fresh shard database.
 
-Change two settings in [qkc/config/dev/slave-100001.toml](../config/dev/slave-100001.toml).
+Change two settings in [qkc/config/dev/slave-110001.toml](../config/dev/slave-110001.toml).
 Keep `RemoteMining = true` under `[Node]` so the shard accepts external work.
-Leave the master and shard 100002 mining locally with `POW_SIMULATE`.
+Leave the master and shard 110002 mining locally with `POW_SIMULATE`.
 
 | TOML section | Setting | Default | For this test |
 | --- | --- | --- | --- |
@@ -176,7 +176,7 @@ cast block-number --rpc-url http://127.0.0.1:18545
 
 The client should print `accepted: number=1` and the shard height should rise
 from 0 to 1. In the launch terminal, wait for a `[ROOT]` log entry with
-`100001:[1]` in `shardHeights`. This means the root chain has confirmed the
+`110001:[1]` in `shardHeights`. This means the root chain has confirmed the
 shard block.
 
 Stop the cluster and restore both settings to their defaults after the test.
