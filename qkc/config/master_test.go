@@ -77,11 +77,11 @@ func TestLoadMaster(t *testing.T) {
 	if endpoint := cfg.Node.HTTPEndpoint(); endpoint != "127.0.0.1:18391" {
 		t.Fatalf("unexpected master HTTP endpoint %q", endpoint)
 	}
-	if cfg.NetworkID != 2 || cfg.RemoteMining || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
+	if cfg.NetworkID != 2 || cfg.Node.CoinbaseAddress == (common.Address{}) || cfg.Genesis.Coinbase != (common.Address{}) {
 		t.Fatal("incorrect network or genesis/runtime coinbase")
 	}
-	if !cfg.Node.StartLocalMining {
-		t.Fatal("local mining disabled on the simulated root")
+	if !cfg.Node.StartLocalMining || cfg.Node.RemoteMining {
+		t.Fatal("expected local mining only")
 	}
 	if got := cfg.Node.SimulatedBlockTimeOrDefault(mining.DefaultSimulatedRootBlockTime); got != 17*time.Second {
 		t.Fatalf("root simulated block time = %v, want 17s", got)
@@ -109,13 +109,13 @@ func TestLoadMaster(t *testing.T) {
 
 func TestLoadMasterRemoteMining(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
-		return strings.Replace(s, "[Root]\n", "[Root]\nRemoteMining = true\n", 1)
+		return strings.Replace(s, "[Node]\n", "[Node]\nRemoteMining = true\n", 1)
 	})
 	cfg, err := LoadMaster(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.RemoteMining || cfg.Node.StartLocalMining {
+	if !cfg.Node.RemoteMining || cfg.Node.StartLocalMining {
 		t.Fatal("expected remote mining only")
 	}
 }

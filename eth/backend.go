@@ -114,6 +114,7 @@ type Ethereum struct {
 	shard         *shard.Shard
 	powMiner      *mining.PoWMiner
 	mineLocally   bool
+	remoteMining  bool
 	clusterClient clusterClient
 
 	miningRPCs       sync.WaitGroup
@@ -449,6 +450,7 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 		}
 		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
 		eth.mineLocally = stack.Config().StartLocalMining
+		eth.remoteMining = stack.Config().RemoteMining
 		if eth.mineLocally {
 			minerConfig.Search = mining.NewSimulatedSearch(stack.Config().SimulatedBlockTimeOrDefault(mining.DefaultSimulatedShardBlockTime))
 		}
@@ -496,7 +498,7 @@ func makeExtraData(extra []byte) []byte {
 // NOTE, some of these services probably need to be moved to somewhere else.
 func (s *Ethereum) APIs() []rpc.API {
 	apis := ethapi.GetAPIs(s.APIBackend)
-	if s.isQKC() {
+	if s.remoteMining {
 		apis = append(apis, rpc.API{Namespace: "qkc", Service: &qkcMiningAPI{s}})
 	}
 

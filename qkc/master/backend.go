@@ -101,7 +101,7 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	b := &Backend{
 		stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger,
 		mineLocally:  cfg.Node.StartLocalMining,
-		remoteMining: cfg.RemoteMining,
+		remoteMining: cfg.Node.RemoteMining,
 	}
 	defer func() {
 		if err != nil {

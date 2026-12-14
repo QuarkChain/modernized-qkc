@@ -152,6 +152,7 @@ preset for this test. Switching from `POW_SIMULATE` to `POW_ETHASH` requires
 a fresh shard database.
 
 Change two settings in [qkc/config/dev/slave-100001.toml](../config/dev/slave-100001.toml).
+Keep `RemoteMining = true` under `[Node]` so the shard accepts external work.
 Leave the master and shard 100002 mining locally with `POW_SIMULATE`.
 
 | TOML section | Setting | Default | For this test |

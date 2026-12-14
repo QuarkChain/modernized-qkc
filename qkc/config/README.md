@@ -33,6 +33,23 @@ block's timestamp. An omitted or zero value defaults to 10 seconds for the root
 and 3 seconds for a shard. You can change both settings on restart with the
 same data directory.
 
+## External mining
+
+Set `RemoteMining = true` under `[Node]` in each node's TOML where external
+miners should be able to request and submit work. The setting defaults to `false`
+and is independent of `StartLocalMining`. Both presets enable it on the shards only.
+
+For HTTP or WebSocket access, include the node's namespace in `HTTPModules`
+or `WSModules`.
+
+| Node | Namespace | Mining methods |
+| --- | --- | --- |
+| Master | `root` | `root_getWork`, `root_submitWork` |
+| Shard | `qkc` | `qkc_getWork`, `qkc_submitWork` |
+
+Clients that can reach a mining endpoint can choose a reward address and
+submit work.
+
 ## Master configuration
 
 ### Shard connections
@@ -81,12 +98,9 @@ For bootnode setup and the command to retrieve its ENR, see
 
 ### Root external mining
 
-Set `RemoteMining = true` under `[Root]` in the master TOML and restart the
-cluster. The setting defaults to `false` and is independent of
-`Node.StartLocalMining`. The master opens its `root` RPC endpoint after
-cluster initialization. Clients that can reach a mining endpoint
-can choose a reward address and submit work. For a private pool, restrict access
-to the endpoint at the network boundary.
+Enable [external mining](#external-mining) in the master TOML. If your
+configuration has `RemoteMining` under `[Root]`, move it to `[Node]`.
+The master opens its `root` RPC endpoint after cluster initialization.
 
 ```sh
 make qkc

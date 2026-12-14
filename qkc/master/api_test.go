@@ -239,7 +239,7 @@ func TestMasterMiningRPC(t *testing.T) {
 			return new(uint256.Int), common.Address{}, nil
 		},
 	})
-	cfg.RemoteMining = true
+	cfg.Node.RemoteMining = true
 	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
 	posw := cfg.Genesis.Config.PoSW
 	posw.StakingEnabled = true
@@ -371,7 +371,7 @@ func TestBackendStopDuringMiningRPC(t *testing.T) {
 		close(entered)
 		<-release
 	}})
-	cfg.RemoteMining = true
+	cfg.Node.RemoteMining = true
 	stack := newTestNode(t, "pebble")
 	b := newTestBackend(t, stack, cfg)
 	if err := startTestBackend(t, b); err != nil {
