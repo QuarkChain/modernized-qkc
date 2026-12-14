@@ -110,7 +110,7 @@ func TestCustomGenesis(t *testing.T) {
 // TestLoadShardGenesisConfig checks validation at the TOML file boundary,
 // before a node or database is opened.
 func TestLoadShardGenesisConfig(t *testing.T) {
-	input, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "devnet", "slave-100001.toml"))
+	input, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "devnet", "slave-110001.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,16 +141,16 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 		{name: "gas limit", from: "GasLimit = 12000000", to: "GasLimit = 17999", want: "invalid gas limit"},
 		{name: "cross-shard gas", from: "GasLimit = 12000000", to: "GasLimit = 13000000", want: "invalid cross-shard gas limits"},
 		{name: "extra-data", from: extra, to: "ExtraData = [0]", want: "invalid extra-data"},
-		{name: "chain ID", from: `ChainID = "100001"`, to: `ChainID = "100002"`, want: "invalid version or chain ID"},
+		{name: "chain ID", from: `ChainID = "110001"`, to: `ChainID = "110002"`, want: "invalid version or chain ID"},
 		{name: "negative balance", from: `Balance = "1000000000000000000000000"`, to: `Balance = "-1"`, want: "balance must be a nonnegative uint256"},
 		{name: "large balance", from: `Balance = "1000000000000000000000000"`, to: `Balance = "115792089237316195423570985008687907853269984665640564039457584007913129639936"`, want: "balance must be a nonnegative uint256"},
 		{name: "base fee", from: "Nonce = 0", to: "Nonce = 0\nBaseFee = \"-1\"", want: "base fee requires London"},
 		{name: "blob gas", from: "Nonce = 0", to: "Nonce = 0\nBlobGasUsed = 0", want: "blob gas fields require Cancun"},
 		{name: "slot", from: "Nonce = 0", to: "Nonce = 0\nSlotNumber = 0", want: "slot number requires Amsterdam"},
-		{name: "merge", from: `ChainID = "100001"`, to: "ChainID = \"100001\"\nTerminalTotalDifficulty = \"0\"", want: "Ethereum Merge transition"},
-		{name: "UBT", from: `ChainID = "100001"`, to: "ChainID = \"100001\"\nEnableUBTAtGenesis = true", want: "does not support UBT"},
-		{name: "UBT at genesis", from: `ChainID = "100001"`, to: "ChainID = \"100001\"\nShanghaiTime = 0\nUBTTime = 0", want: "does not support UBT"},
-		{name: "future UBT", from: `ChainID = "100001"`, to: "ChainID = \"100001\"\nShanghaiTime = 0\nUBTTime = 1", want: "does not support UBT"},
+		{name: "merge", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nTerminalTotalDifficulty = \"0\"", want: "Ethereum Merge transition"},
+		{name: "UBT", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nEnableUBTAtGenesis = true", want: "does not support UBT"},
+		{name: "UBT at genesis", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nShanghaiTime = 0\nUBTTime = 0", want: "does not support UBT"},
+		{name: "future UBT", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nShanghaiTime = 0\nUBTTime = 1", want: "does not support UBT"},
 		{name: "staking code", from: "Code = [96", to: "Code = [0", want: "unexpected genesis code hash"},
 		{name: "database only", from: inline, to: strings.Split(inline, "[Eth.Genesis]")[0]},
 		{name: "ethereum", from: inline, to: "[Eth.Genesis]\nDifficulty = \"0\"\n[Eth.Genesis.Config]\nChainID = \"1337\"\nTerminalTotalDifficulty = \"0\"\n"},
@@ -186,7 +186,7 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 // TestShardGenesisJSONValidation checks the JSON entry points that bypass TOML validation.
 func TestShardGenesisJSONValidation(t *testing.T) {
 	t.Parallel()
-	example := filepath.Join("..", "..", "qkc", "config", "devnet", "slave-100001.toml")
+	example := filepath.Join("..", "..", "qkc", "config", "devnet", "slave-110001.toml")
 	var cfg gethConfig
 	if err := loadConfig(example, &cfg); err != nil {
 		t.Fatal(err)
@@ -242,12 +242,12 @@ func TestShardGenesisJSONValidation(t *testing.T) {
 
 func TestShardGenesisUBTOverride(t *testing.T) {
 	t.Parallel()
-	contents, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "devnet", "slave-100001.toml"))
+	contents, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "devnet", "slave-110001.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Enable Shanghai so fork ordering does not mask the QKC UBT restriction.
-	inline := strings.Replace(string(contents), `ChainID = "100001"`, "ChainID = \"100001\"\nShanghaiTime = 0", 1)
+	inline := strings.Replace(string(contents), `ChainID = "110001"`, "ChainID = \"110001\"\nShanghaiTime = 0", 1)
 	// Parallel tests must not share the devnet slave listener port.
 	inline = strings.Replace(inline, "PrivatePort = 38000", "PrivatePort = 0", 1)
 	withoutGenesis, _, ok := strings.Cut(inline, "[Eth.Genesis]")
@@ -282,7 +282,7 @@ func TestShardGenesisUBTOverride(t *testing.T) {
 			if tc.override != "" {
 				geth.ExpectRegexp("Fatal: .*quarkchain does not support UBT.*\n")
 			} else {
-				geth.Expect("\"0x186a1\"\n")
+				geth.Expect("\"0x1adb1\"\n")
 			}
 			geth.ExpectExit()
 			if (geth.ExitStatus() != 0) != (tc.override != "") {
@@ -295,7 +295,7 @@ func TestShardGenesisUBTOverride(t *testing.T) {
 // TestShardGenesis exercises native TOML initialization and database-only restart.
 func TestShardGenesis(t *testing.T) {
 	t.Parallel()
-	example := filepath.Join("..", "..", "qkc", "config", "devnet", "slave-100001.toml")
+	example := filepath.Join("..", "..", "qkc", "config", "devnet", "slave-110001.toml")
 	var cfg gethConfig
 	if err := loadConfig(example, &cfg); err != nil {
 		t.Fatal(err)
@@ -323,7 +323,7 @@ func TestShardGenesis(t *testing.T) {
 		eth.getBalance("0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF").eq("1000000000000000000000000")].join(":")`,
 		params.RootStakingContractAddress.Hex(), params.ShardStakingContractAddress.Hex())
 	// Pin the devnet genesis, including its funded test accounts.
-	want := fmt.Sprintf("0x186a1:2:0:0x68ba6477d27f4cd138ed35b9e9078dac8b2f23b36b210442bbb9d5b2ecf01639:12000000:%d:%d:true:true:true",
+	want := fmt.Sprintf("0x1adb1:110000:0:0x1db4a7b0bd953be24b3754df27f1ca79bc273d2df091c9172add5109428fb935:12000000:%d:%d:true:true:true",
 		2+len(params.PoSWStakingRuntimeCode)*2, 2+len(params.PoSWStakingRuntimeCode)*2)
 	for _, tc := range []struct {
 		name   string

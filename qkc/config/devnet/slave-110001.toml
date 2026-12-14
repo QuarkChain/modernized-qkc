@@ -1,17 +1,17 @@
-# Shard 100001 configuration for cluster --dev.
+# Devnet slave for shard 110001, using the native geth TOML schema.
+# From the repository root, run build/bin/cluster --config qkc/config/devnet/master.toml.
+# Runtime paths are relative to the working directory.
 
 [Eth]
-NetworkId = 2
+NetworkId = 110000
 SyncMode = "full"
 
 [Node]
-DataDir = ""
+DataDir = "./qkc-data/devnet/shard-110001"
 PrivateHost = "127.0.0.1"
 PrivatePort = 38000
 CoinbaseAddress = "0x2222222222222222222222222222222222222222"
-StartLocalMining = true
-SimulatedBlockTime = 3
-IPCPath = "qkc-shard-100001.ipc"
+IPCPath = "qkc-shard-110001.ipc"
 HTTPHost = "127.0.0.1"
 HTTPPort = 18545
 HTTPModules = ["eth", "net", "web3", "qkc"]
@@ -34,10 +34,10 @@ GasLimit = 12000000
 Difficulty = "0"
 Mixhash = "0x0000000000000000000000000000000000000000000000000000000000000400"
 Coinbase = "0x0000000000000000000000000000000000000000"
-ExtraData = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,134,161,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,91,141,128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+ExtraData = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,173,177,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,91,141,128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
 
 [Eth.Genesis.Config]
-ChainID = "100001"
+ChainID = "110001"
 HomesteadBlock = "0"
 EIP150Block = "0"
 EIP155Block = "0"
@@ -50,8 +50,8 @@ BerlinBlock = "0"
 LondonBlock = "0"
 
 [Eth.Genesis.Config.QuarkChain]
-ConsensusType = "POW_SIMULATE"
-ChainIDs = ["100001", "100002"]
+ConsensusType = "POW_ETHASH"
+ChainIDs = ["110001", "110002"]
 RewardTaxRate = "0.5"
 MaxBlocksPerRootBlock = 18
 

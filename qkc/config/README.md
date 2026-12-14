@@ -6,10 +6,10 @@ For launch commands and RPC checks, see the
 
 ## Presets
 
-| Master TOML | Shard 100001 | Shard 100002 | Automatic local mining | Chain state |
+| Master TOML | Shard 110001 | Shard 110002 | Automatic local mining | Chain state |
 | --- | --- | --- | --- | --- |
-| [dev/master.toml](dev/master.toml) | [POW_SIMULATE](dev/slave-100001.toml) | [POW_SIMULATE](dev/slave-100002.toml) | On | In memory |
-| [devnet/master.toml](devnet/master.toml) | [POW_ETHASH](devnet/slave-100001.toml) | [POW_SIMULATE](devnet/slave-100002.toml) | Off | Under `./qkc-data/devnet` |
+| [dev/master.toml](dev/master.toml) | [POW_SIMULATE](dev/slave-110001.toml) | [POW_SIMULATE](dev/slave-110002.toml) | On | In memory |
+| [devnet/master.toml](devnet/master.toml) | [POW_ETHASH](devnet/slave-110001.toml) | [POW_SIMULATE](devnet/slave-110002.toml) | Off | Under `./qkc-data/devnet` |
 
 Both presets use `POW_SIMULATE` for the root and fund the same
 [test accounts](#test-accounts). `cluster --dev` selects
@@ -26,7 +26,7 @@ under `qkc-data/` is ignored by Git.
 Each node reads `StartLocalMining` and `SimulatedBlockTime` from `[Node]` in
 its own TOML. `StartLocalMining` defaults to `false`. Set it to `true` to
 start mining automatically on a node that uses `POW_SIMULATE`. For example,
-the master can mine locally while shard 100001 uses an external Ethash miner.
+the master can mine locally while shard 110001 uses an external Ethash miner.
 
 `SimulatedBlockTime` sets the mean random delay in seconds added to a candidate
 block's timestamp. An omitted or zero value defaults to 10 seconds for the root
@@ -42,8 +42,8 @@ from the master TOML's directory. Each slave's network ID must match
 `Root.NetworkID`. If `Eth.NetworkId` is zero or omitted and the shard's chain ID
 fits in a `uint64`, the loader uses that chain ID, following geth's default.
 For larger shard chain IDs, set `Eth.NetworkId` explicitly to `Root.NetworkID`.
-Both presets set `Eth.NetworkId = 2` explicitly because their shard chain IDs
-are `100001` and `100002`.
+Both presets set `Root.NetworkID` and `Eth.NetworkId` to `110000`. The shard
+chain IDs are `110001` and `110002`.
 All shards must agree on the ordered `ChainIDs`, `RewardTaxRate` and
 `MaxBlocksPerRootBlock`.
 
@@ -119,7 +119,7 @@ stored configurations.
 
 QKC stores shard genesis PoW difficulty in `Mixhash` under `[Eth.Genesis]`
 as a 32-byte hex value. The separate `Difficulty` field must be zero. Devnet
-shard 100001 starts at its minimum difficulty of 1024, so its initial
+shard 110001 starts at its minimum difficulty of 1024, so its initial
 adjustment step (`parentDifficulty / 512`) is 2.
 
 ## Genesis requirements
