@@ -34,13 +34,16 @@ func (s *Ethereum) Init(root *qkctypes.RootBlock) error {
 	if err := s.shard.Init(root); err != nil {
 		return err
 	}
-	if s.mineLocally {
-		return s.powMiner.StartLocalMining()
-	}
 	// Ethereum.Start opens the listener before Master sends PING to initialize
 	// the shard. Start synchronization here so its root checkpoint and shard
 	// history are ready before any sync task runs.
-	return s.synchronizer.Start()
+	if err := s.synchronizer.Start(); err != nil {
+		return err
+	}
+	if s.mineLocally {
+		return s.powMiner.StartLocalMining()
+	}
+	return nil
 }
 
 func (s *Ethereum) AddRootBlock(root *qkctypes.RootBlock) (bool, error) {
