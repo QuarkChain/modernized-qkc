@@ -56,11 +56,29 @@ func main() {
 }
 
 func newApp() *cli.App {
+	const devConfig = "qkc/config/dev/master.toml"
 	app := flags.NewApp("Start a local QuarkChain master node and its slaves")
 	app.Name = "cluster"
 	app.Flags = []cli.Flag{
-		&cli.BoolFlag{Name: "dev", Usage: "Use qkc/config/dev/master.toml"},
+		&cli.BoolFlag{Name: "dev", Usage: "Use " + devConfig},
 		&cli.PathFlag{Name: "config", Usage: "Master TOML configuration file"},
+	}
+	app.Commands = []*cli.Command{
+		{
+			Name:  "dev-accounts",
+			Usage: "Show dev accounts, genesis balances and public test keys without starting the cluster",
+			Action: func(ctx *cli.Context) error {
+				if ctx.NArg() != 0 || ctx.IsSet("config") {
+					return errors.New("usage: cluster dev-accounts")
+				}
+				cfg, err := config.LoadMaster(devConfig)
+				if err != nil {
+					return fmt.Errorf("load cluster config: %w", err)
+				}
+				_, err = fmt.Fprint(ctx.App.Writer, devAccounts(cfg.Slaves))
+				return err
+			},
+		},
 	}
 	app.Action = func(ctx *cli.Context) error {
 		path := ctx.Path("config")
@@ -69,7 +87,7 @@ func newApp() *cli.App {
 			if ctx.IsSet("config") {
 				return errors.New("--dev and --config are mutually exclusive")
 			}
-			path = "qkc/config/dev/master.toml"
+			path = devConfig
 		}
 		if ctx.NArg() != 0 || path == "" {
 			return errors.New("specify --dev or --config <master.toml>")

@@ -79,10 +79,21 @@ func TestMain(m *testing.M) {
 }
 
 func TestDevAccounts(t *testing.T) {
-	cfg, err := config.LoadMaster("../../qkc/config/dev/master.toml")
+	t.Chdir("../..")
+	cfg, err := config.LoadMaster("qkc/config/dev/master.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
+	var out strings.Builder
+	app := newApp()
+	app.Writer = &out
+	if err := app.Run([]string{"cluster", "dev-accounts"}); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != devAccounts(cfg.Slaves) {
+		t.Fatalf("cluster dev-accounts output differs from --dev startup:\n%s", out.String())
+	}
+
 	// Distinguish the shards and check that a single base unit is preserved.
 	addr := common.HexToAddress("0x71562b71999873DB5b286dF957af199Ec94617F7")
 	cfg.Slaves[1].Genesis.Alloc[addr] = types.Account{Balance: big.NewInt(1)}
