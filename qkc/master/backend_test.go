@@ -1093,6 +1093,8 @@ func TestBackendP2PDiscoveryOverGeth(t *testing.T) {
 
 	tip := qkctypes.CopyRootBlockHeader(backend.RootTip())
 	tip.Number++
+	// Root tip broadcasts require higher total difficulty than the peer's tip.
+	tip.TotalDifficulty.AddUint64(&tip.TotalDifficulty, 1)
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 broadcast:

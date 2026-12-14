@@ -30,14 +30,25 @@ import (
 	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/miner"
+	"github.com/ethereum/go-ethereum/qkc"
 	"github.com/ethereum/go-ethereum/qkc/mining"
+	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/rawdb"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/holiman/uint256"
 	"golang.org/x/sync/errgroup"
 )
 
 var _ mining.MinerBackend = (*Shard)(nil)
+
+// ErrSyncPeer identifies download timeouts and invalid peer responses.
+// Import, storage, delivery and reporting failures retain their original errors;
+// the RPC adapter must preserve this distinction without closing MasterConn.
+var ErrSyncPeer = errors.New("shard sync peer failure")
+
+// syncBlockAttempts bounds requests per batch, including the initial request.
+const syncBlockAttempts = 3
 
 // Shard imports blocks, sends cross-shard lists and reports headers to master.
 // ShardChain handles chain rules, root confirmations, and head selection.
@@ -226,6 +237,7 @@ func (s *Shard) AddShardBlock(ctx context.Context, block *types.Block) error {
 	if committed {
 		return nil
 	}
+	previousHead := s.CurrentBlock().Hash()
 	if err := s.chain.InsertShardBlock(block); err != nil {
 		// Log import failures here; ShardChain only returns errors to avoid duplicate logs.
 		log.Error("Failed to import shard block", "chain", s.chain.chain.Config().ChainID, "block", block.Hash(), "number", block.NumberU64(), "err", err)
@@ -262,6 +274,10 @@ func (s *Shard) AddShardBlock(ctx context.Context, block *types.Block) error {
 	if err := rawdb.WriteShardBlockCommit(s.chain.db, block.Hash()); err != nil {
 		log.Error("Failed to commit shard block delivery", "chain", s.chain.chain.Config().ChainID, "block", block.Hash(), "err", err)
 		return fmt.Errorf("commit block %x delivery: %w", block.Hash(), err)
+	}
+	// Broadcast the latest shard tip if the head changed during block processing.
+	if previousHead != s.CurrentBlock().Hash() {
+		s.broadcastNewTip()
 	}
 	return nil
 }
@@ -306,14 +322,193 @@ func (s *Shard) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 	return s.chain.GetUnconfirmedHeaderList()
 }
 
-// GetShardHeaders handles a peer's shard-header query.
-func (s *Shard) GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {
-	// TODO: Serve shard headers for the requested origin and range.
-	return nil, nil
+// broadcastNewTip announces the current shard tip with its root-chain context.
+// It is triggered by shard block imports; the network layer filters recipients.
+func (s *Shard) broadcastNewTip() {
+	s.chain.mu.Lock()
+	head, root := s.CurrentBlock(), s.chain.rootTip
+	s.chain.mu.Unlock()
+	if err := s.clusterClient.BroadcastNewTip(root, head); err != nil {
+		log.Warn("Failed to broadcast shard tip", "chain", s.chain.chain.Config().ChainID, "head", head.Hash(), "err", err)
+	}
 }
 
-// GetShardBlocks handles a peer's shard-block query.
+// GetShardHeaders serves canonical height/forward queries and hash-based reverse
+// ancestry queries on any branch. Skip counts omitted headers. Reads are best
+// effort across concurrent reorgs, matching the root query contract.
+func (s *Shard) GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {
+	if limit == 0 || limit > 2*qkc.ShardBlockHeaderListLimit {
+		return nil, errors.New("invalid shard header limit")
+	}
+	if height != nil && (height.Sign() < 0 || hash != (common.Hash{})) {
+		return nil, errors.New("invalid shard header origin")
+	}
+	chain := s.chain.chain
+	var header *types.Header
+	if height != nil {
+		if !height.IsUint64() {
+			return nil, nil
+		}
+		header = chain.GetHeaderByNumber(height.Uint64())
+	} else {
+		header = chain.GetHeaderByHash(hash)
+		if header != nil && !reverse && chain.GetCanonicalHash(header.Number.Uint64()) != hash {
+			return nil, nil
+		}
+	}
+	var headers []*types.Header
+	// SSZ has one outer offset and one offset per RLP-encoded header.
+	size := uint64(4)
+	step := uint64(skip) + 1
+	// GetAncestor skips canonical ranges in constant time. Bound individual side
+	// branch reads too, so a large skip cannot cause billions of lookups.
+	remaining := uint64(2 * qkc.ShardBlockHeaderListLimit)
+	for header != nil && len(headers) < int(limit) {
+		encoded, err := rlp.EncodeToBytes(header)
+		if err != nil {
+			return nil, err
+		}
+		cost := uint64(4 + len(encoded))
+		if cost > uint64(wire.MaxP2PPayloadLen)-size {
+			break
+		}
+		headers = append(headers, header)
+		size += cost
+		number := header.Number.Uint64()
+		if reverse {
+			ancestor, n := chain.GetAncestor(header.Hash(), number, step, &remaining)
+			header = chain.GetHeader(ancestor, n)
+		} else {
+			next := number + step
+			if next <= number || next > chain.CurrentBlock().Number.Uint64() {
+				break
+			}
+			header = chain.GetHeaderByNumber(next)
+		}
+	}
+	return headers, nil
+}
+
+// GetShardBlocks looks up hashes on any stored branch, omitting missing blocks.
+// The response budget includes the SSZ outer and per-block list offsets.
 func (s *Shard) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) {
-	// TODO: Serve shard blocks matching the requested hashes.
-	return nil, nil
+	if len(hashes) > 2*qkc.ShardBlockBatchSize {
+		return nil, errors.New("too many shard block hashes")
+	}
+	blocks := make([]*types.Block, 0, len(hashes))
+	size := uint64(4)
+	for _, hash := range hashes {
+		block := s.chain.chain.GetBlockByHash(hash)
+		if block == nil {
+			continue
+		}
+		cost := uint64(4) + block.Size()
+		if cost > uint64(wire.MaxP2PPayloadLen)-size {
+			break
+		}
+		blocks = append(blocks, block)
+		size += cost
+	}
+	return blocks, nil
+}
+
+// SyncShardBlocks satisfies a root dependency in the caller's hash order,
+// reusing stored blocks and completing any unfinished delivery via AddShardBlock.
+// The caller owns cancellation and must wait for this call before releasing
+// shard resources.
+func (s *Shard) SyncShardBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if peerID == 0 {
+		return errors.New("missing shard sync peer")
+	}
+	if s.RootTip() == (common.Hash{}) {
+		return ErrRootChainUninitialized
+	}
+	for start := 0; start < len(hashes); start += qkc.ShardBlockBatchSize {
+		blocks, err := s.downloadSyncBlocks(ctx, hashes[start:min(start+qkc.ShardBlockBatchSize, len(hashes))], peerID)
+		if err != nil {
+			return err
+		}
+		for _, block := range blocks {
+			// Committed means delivery and header reporting already succeeded, so
+			// AddShardBlock skips import, delivery and reporting for those blocks.
+			// If master still lacks their reports, the cluster state is inconsistent.
+			if err := s.AddShardBlock(ctx, block); err != nil {
+				return fmt.Errorf("sync shard block %x: %w", block.Hash(), err)
+			}
+		}
+	}
+	return nil
+}
+
+// downloadSyncBlocks returns only complete batches. Bodies are matched by hash
+// and imports keep the original order, regardless of reply order or retries.
+func (s *Shard) downloadSyncBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) ([]*types.Block, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	blocks := make([]*types.Block, len(hashes))
+	missing := make(map[common.Hash]int, len(hashes))
+	for i, hash := range hashes {
+		if block := s.chain.chain.GetBlockByHash(hash); block != nil {
+			blocks[i] = block
+		} else {
+			if _, ok := missing[hash]; ok {
+				return nil, fmt.Errorf("%w: duplicate hash %x", ErrSyncPeer, hash)
+			}
+			missing[hash] = i
+		}
+	}
+	for attempt := 0; len(missing) != 0 && attempt < syncBlockAttempts; attempt++ {
+		pending := make([]common.Hash, 0, len(missing))
+		for hash := range missing {
+			pending = append(pending, hash)
+		}
+		requestCtx, cancel := context.WithTimeout(ctx, qkc.SyncTimeout)
+		received, err := s.clusterClient.SendGetShardBlocks(requestCtx, peerID, pending)
+		cancel()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, fmt.Errorf("%w: download blocks: %w", ErrSyncPeer, err)
+			}
+			// The client can fail because a local route or shared cluster link is
+			// unavailable. Without an explicit peer fault, do not blame the peer.
+			return nil, fmt.Errorf("download shard blocks: %w", err)
+		}
+		if len(received) == 0 || len(received) > len(missing) {
+			return nil, fmt.Errorf("%w: invalid block response length", ErrSyncPeer)
+		}
+		for _, block := range received {
+			if block == nil {
+				return nil, fmt.Errorf("%w: nil block", ErrSyncPeer)
+			}
+			header := block.Header()
+			if header.Number == nil || !header.Number.IsUint64() {
+				return nil, fmt.Errorf("%w: invalid block number", ErrSyncPeer)
+			}
+			if err := header.SanityCheckQKC(); err != nil {
+				return nil, fmt.Errorf("%w: invalid shard header: %w", ErrSyncPeer, err)
+			}
+			extra, _ := header.QKCExtra()
+			if extra.ChainID.Cmp(s.chain.chain.Config().ChainID) != 0 {
+				return nil, fmt.Errorf("%w: wrong shard chain ID", ErrSyncPeer)
+			}
+			hash := block.Hash()
+			index, ok := missing[hash]
+			if !ok {
+				return nil, fmt.Errorf("%w: unexpected or duplicate block", ErrSyncPeer)
+			}
+			blocks[index] = block
+			delete(missing, hash)
+		}
+	}
+	if len(missing) != 0 {
+		return nil, fmt.Errorf("%w: incomplete block batch after %d requests", ErrSyncPeer, syncBlockAttempts)
+	}
+	return blocks, nil
 }
