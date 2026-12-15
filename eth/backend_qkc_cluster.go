@@ -17,7 +17,9 @@
 package eth
 
 import (
+	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -25,6 +27,10 @@ import (
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
+
+// Match Geth's addTxsBatchSize in eth/fetcher/tx_fetcher.go. The legacy pool
+// takes a write lock per Add call, so admit a P2P batch in smaller chunks.
+const qkcTxPoolBatchSize = 128
 
 var _ slavenet.SlaveBackend = (*Ethereum)(nil)
 
@@ -68,9 +74,19 @@ func (s *Ethereum) HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader
 	return nil
 }
 
-func (s *Ethereum) HandleNewTransactions(peerID uint64, transactions types.Transactions) error {
-	// TODO: Validate and accept transactions through the pool before relaying them,
-	// excluding the source peer. Coordinate with local transaction propagation to
-	// broadcast accepted transactions once and avoid duplicate broadcasts.
+// HandleNewTransactions submits peer transactions to the same pool as local RPC
+// submissions. Both paths rely on the pool's new-transaction events for relay.
+func (s *Ethereum) HandleNewTransactions(_ uint64, transactions types.Transactions) error {
+	for i, tx := range transactions {
+		if tx == nil {
+			return fmt.Errorf("nil transaction at index %d", i)
+		}
+	}
+	// As in eth/fetcher.TxFetcher.Enqueue, the pool validates each transaction.
+	// A stale, invalid or already known transaction is a per-item rejection.
+	// Returning it as a handler error would close the virtual connection.
+	for batch := range slices.Chunk(transactions, qkcTxPoolBatchSize) {
+		s.txPool.Add(batch, false)
+	}
 	return nil
 }

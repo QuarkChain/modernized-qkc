@@ -215,6 +215,53 @@ func TestQKCBackendIntegration(t *testing.T) {
 	}
 }
 
+// TestQKCBackendTransactionPoolEvents checks that accepted peer transactions
+// and local submissions publish pool events, and that rejected and duplicate
+// transactions produce no additional events.
+func TestQKCBackendTransactionPoolEvents(t *testing.T) {
+	config := qkcBackendConfig()
+	backend := startQKCBackend(t, qkcBackendNode(t, ""), &config)
+	initQKCBackend(t, backend)
+	events := make(chan core.NewTxsEvent, 4)
+	sub := backend.TxPool().SubscribeTransactions(events, false)
+	defer sub.Unsubscribe()
+
+	signer := types.LatestSigner(config.Genesis.Config)
+	signed := func(nonce uint64) *types.Transaction {
+		return types.MustSignNewTx(key, signer, &types.LegacyTx{
+			Nonce: nonce, Gas: params.TxGas, GasPrice: big.NewInt(2 * params.InitialBaseFee), To: &address,
+		})
+	}
+	remote, local := signed(0), signed(1)
+	rejected := types.NewTx(&types.LegacyTx{Gas: params.TxGas})
+	if err := backend.HandleNewTransactions(7, types.Transactions{rejected, remote}); err != nil {
+		t.Fatal(err)
+	}
+	expectEvent := func(tx *types.Transaction) {
+		t.Helper()
+		select {
+		case event := <-events:
+			txs := event.Txs
+			if len(txs) != 1 || txs[0].Hash() != tx.Hash() {
+				t.Fatalf("unexpected transactions in pool event: %v", txs)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("pool did not publish transaction %s", tx.Hash())
+		}
+	}
+	expectEvent(remote)
+	if !backend.TxPool().Has(remote.Hash()) || backend.TxPool().Has(rejected.Hash()) {
+		t.Fatal("pool accepted the wrong transactions")
+	}
+	if err := backend.HandleNewTransactions(7, types.Transactions{remote}); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.APIBackend.SendTx(t.Context(), local); err != nil {
+		t.Fatal(err)
+	}
+	expectEvent(local)
+}
+
 // An accepted genesis checkpoint starts dev mining.
 func TestQKCBackendSimulatedMining(t *testing.T) {
 	// Initialize the process-wide sender workers outside the test clock.

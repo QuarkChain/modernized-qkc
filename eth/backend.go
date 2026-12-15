@@ -428,7 +428,8 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 		}
 		eth.clusterClient, err = newClient(slavenet.ServiceConfig{
 			ListenAddr: listenAddr, LocalChainID: chainConfig.ChainID,
-			ConfiguredChainIDs: chainConfig.QuarkChain.ChainIDs,
+			ConfiguredChainIDs:    chainConfig.QuarkChain.ChainIDs,
+			SubscribeTransactions: eth.txPool.SubscribeTransactions,
 			// Closing the node stops this service and drains its handlers. Never
 			// wait for that from a handler or a connection-failure callback.
 			Shutdown: func() {

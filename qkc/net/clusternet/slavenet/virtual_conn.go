@@ -24,6 +24,7 @@ import (
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
@@ -51,6 +52,25 @@ type VirtualConnConfig struct {
 	Logger        log.Logger
 }
 
+const (
+	// Match the per-peer cache capacity in eth/protocols/eth/peer.go.
+	maxKnownTransactions = 32768
+
+	// Geth batches sends by bytes in eth/protocols/eth/broadcast.go (100 KiB).
+	// Here the 1 MiB limit applies to sent and received transaction batches.
+	// The legacy pool caps a single transaction at 128 KiB (txMaxSize in
+	// core/txpool/legacypool).
+	// In signed samples, an RLP list item averaged 106.5 B for a Legacy
+	// transfer, 116.5 B for an EIP-1559 transfer, and 341.5 B for the signed
+	// transaction that initiates a cross-shard transfer.
+	maxTransactionBatchSize = 1024 * 1024
+
+	// pyQuarkChain limits NEW_TRANSACTION_LIST to 1,000 entries
+	// (quarkchain/constants.py). QKC uses 1,024 on send and receive to bound
+	// the work even when small transactions fit well below the byte limit.
+	maxTransactionBatchCount = 1024
+)
+
 type peerTip struct {
 	RootTip  *qkctypes.RootBlockHeader
 	ShardTip *types.Header
@@ -69,6 +89,12 @@ type VirtualConn struct {
 
 	tipMu   sync.Mutex
 	lastTip peerTip
+
+	// Track transactions received from or selected for sending to this peer
+	// on the local shard.
+	// txMu protects the LRU, including lookups that update recency.
+	txMu     sync.Mutex
+	knownTxs lru.BasicLRU[common.Hash, struct{}]
 }
 
 // NewVirtualConn wraps a peer route without starting its reader. The caller must
@@ -83,7 +109,11 @@ func NewVirtualConn(cfg VirtualConnConfig) (*VirtualConn, error) {
 	if cfg.Handler == nil {
 		return nil, errors.New("peer handler must not be nil")
 	}
-	peer := &VirtualConn{transport: newVirtualTransport(cfg.ClusterPeerID, cfg.MasterConn), handler: cfg.Handler}
+	peer := &VirtualConn{
+		transport: newVirtualTransport(cfg.ClusterPeerID, cfg.MasterConn),
+		handler:   cfg.Handler,
+		knownTxs:  lru.NewBasicLRU[common.Hash, struct{}](maxKnownTransactions),
+	}
 	peer.BaseConn = conn.NewBaseConn(conn.Config{
 		Transport:   peer.transport,
 		Serializers: conn.P2PSerializers(),
@@ -147,17 +177,93 @@ func (peer *VirtualConn) SendNewTip(rootTip *qkctypes.RootBlockHeader, shardTip 
 	return peer.SendCommand(byte(wire.CommandOpNewTip), &wire.NewTipCommand{RootTip: rootData, ShardTip: shardData})
 }
 
+// SendTransactions sends full transactions to the peer. Empty batches are a no-op.
 func (peer *VirtualConn) SendTransactions(transactions types.Transactions) error {
+	if len(transactions) == 0 {
+		return nil
+	}
 	for index, transaction := range transactions {
 		if transaction == nil {
 			return fmt.Errorf("nil transaction at index %d", index)
 		}
 	}
+	// Filter before sizing so known transactions do not use up the batch limits.
+	transactions = peer.unknownTransactions(transactions)
+	if len(transactions) == 0 {
+		return nil
+	}
+	// The QKC payload contains an RLP transaction list inside an SSZ command.
+	// Include the list prefix and the command's fixed overhead in the size checks.
+	overhead := uint64((&wire.NewTransactionsCommand{}).SizeSSZ())
+	start := 0
+	var size uint64
+	for i, tx := range transactions {
+		txSize := tx.Size()
+		if tx.Type() != types.LegacyTxType {
+			// The RLP string around a typed transaction has the same
+			// prefix length as a list with the same payload size.
+			txSize = rlp.ListSize(txSize)
+		}
+		// Flush before this transaction would push the batch past either limit.
+		if i > start && (i-start == maxTransactionBatchCount || rlp.ListSize(size+txSize)+overhead > maxTransactionBatchSize) {
+			if err := peer.sendTransactionBatch(transactions[start:i]); err != nil {
+				return err
+			}
+			start, size = i, 0
+		}
+		size += txSize
+	}
+	return peer.sendTransactionBatch(transactions[start:])
+}
+
+func (peer *VirtualConn) unknownTransactions(transactions types.Transactions) types.Transactions {
+	// Compute hashes before taking txMu to keep first-time hashing out of
+	// the critical section.
+	hashes := make([]common.Hash, len(transactions))
+	for i, tx := range transactions {
+		hashes[i] = tx.Hash()
+	}
+
+	peer.txMu.Lock()
+	defer peer.txMu.Unlock()
+
+	var unknown types.Transactions
+	for i, hash := range hashes {
+		if _, known := peer.knownTxs.Get(hash); !known {
+			unknown = append(unknown, transactions[i])
+		}
+	}
+	return unknown
+}
+
+func (peer *VirtualConn) sendTransactionBatch(transactions types.Transactions) error {
 	encoded, err := rlp.EncodeToBytes(transactions)
 	if err != nil {
 		return fmt.Errorf("encode transactions: %w", err)
 	}
-	return peer.SendCommand(byte(wire.CommandOpNewTransactions), &wire.NewTransactionsCommand{Transactions: encoded})
+	command := &wire.NewTransactionsCommand{Transactions: encoded}
+	// Direct callers can bypass the pool's per-transaction size limit.
+	if command.SizeSSZ() > maxTransactionBatchSize {
+		return fmt.Errorf("transaction batch exceeds the %d byte broadcast limit", maxTransactionBatchSize)
+	}
+	// Mark this batch just before sending. Concurrent broadcasts may select
+	// the same hash before it is marked.
+	peer.markTransactionsKnown(transactions)
+	return peer.SendCommand(byte(wire.CommandOpNewTransactions), command)
+}
+
+func (peer *VirtualConn) markTransactionsKnown(transactions types.Transactions) {
+	// Compute hashes before locking to keep first-time hashing out of txMu.
+	hashes := make([]common.Hash, len(transactions))
+	for i, tx := range transactions {
+		hashes[i] = tx.Hash()
+	}
+
+	peer.txMu.Lock()
+	for _, hash := range hashes {
+		peer.knownTxs.Add(hash, struct{}{})
+	}
+	peer.txMu.Unlock()
 }
 
 // SendGetShardHeaders queries by hash when height is nil, otherwise by a
@@ -235,10 +341,21 @@ func (peer *VirtualConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, err
 }
 
 func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMessage, error) {
+	command := req.(*wire.NewTransactionsCommand)
+	// Bound the input to RLP decoding with the transaction-specific byte limit.
+	if command.SizeSSZ() > maxTransactionBatchSize {
+		return nil, fmt.Errorf("transaction batch exceeds the %d byte limit", maxTransactionBatchSize)
+	}
 	var transactions types.Transactions
-	if err := rlp.DecodeBytes(req.(*wire.NewTransactionsCommand).Transactions, &transactions); err != nil {
+	if err := rlp.DecodeBytes(command.Transactions, &transactions); err != nil {
 		return nil, fmt.Errorf("decode transactions: %w", err)
 	}
+	if len(transactions) > maxTransactionBatchCount {
+		return nil, fmt.Errorf("transaction batch exceeds the %d entry limit", maxTransactionBatchCount)
+	}
+	// Like eth/handler_eth.go, mark the source peer before handing transactions
+	// to the pool. The broadcast event can then skip the source peer.
+	peer.markTransactionsKnown(transactions)
 	return nil, peer.handler.HandleNewTransactions(peer.ClusterPeerID(), transactions)
 }
 

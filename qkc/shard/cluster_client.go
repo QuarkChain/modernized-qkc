@@ -53,9 +53,8 @@ type ClusterClient interface {
 	// Per-peer encoding and delivery failures are logged, not returned.
 	BroadcastNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
 
-	// BroadcastTransactions sends accepted transactions to all active peers.
-	// Pass the source peer ID when relaying received transactions to skip it.
-	// Omit exclusions for locally submitted transactions.
+	// BroadcastTransactions sends accepted transactions to active peers that
+	// do not already know them, with optional explicit peer exclusions.
 	// Delivery is asynchronous; transactions and the slice must remain immutable
 	// after the call. Per-peer failures are logged, not returned.
 	BroadcastTransactions(transactions types.Transactions, excludePeerIDs ...uint64) error
