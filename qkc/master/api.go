@@ -77,12 +77,28 @@ type miningAPI struct {
 	backend *APIBackend
 }
 
-func (api *miningAPI) GetWork(ctx context.Context, coinbase *common.Address) (*mining.RPCMiningWork, error) {
+// MiningWork is the root_getWork result. Difficulty is the base difficulty
+// before any PoSW discount available to the authorized signer.
+type MiningWork struct {
+	SealHash    common.Hash    `json:"sealHash"`
+	Number      hexutil.Uint64 `json:"number"`
+	Difficulty  *hexutil.Big   `json:"difficulty"`
+	Time        hexutil.Uint64 `json:"time"`
+	DiffDivider hexutil.Uint64 `json:"diffDivider,omitempty"`
+}
+
+func (api *miningAPI) GetWork(ctx context.Context, coinbase *common.Address) (*MiningWork, error) {
 	work, err := api.backend.GetWork(ctx, coinbase)
 	if err != nil {
 		return nil, miningRPCError(err)
 	}
-	return work.ToRPC(), nil
+	return &MiningWork{
+		SealHash:    work.SealHash,
+		Number:      hexutil.Uint64(work.Number),
+		Difficulty:  (*hexutil.Big)(work.Difficulty),
+		Time:        hexutil.Uint64(work.Time),
+		DiffDivider: hexutil.Uint64(work.DiffDivider),
+	}, nil
 }
 
 type miningSignature [crypto.SignatureLength]byte
@@ -98,9 +114,13 @@ func (api *miningAPI) SubmitWork(ctx context.Context, sealHash common.Hash, nonc
 	return true, nil
 }
 
+// MiningWorkUnavailableCode tells a miner to fetch work again because the root
+// chain is not ready or the candidate is stale or missing.
+const MiningWorkUnavailableCode = -32020
+
 type miningWorkUnavailable struct{ error }
 
-func (miningWorkUnavailable) ErrorCode() int { return mining.MiningWorkUnavailableCode }
+func (miningWorkUnavailable) ErrorCode() int { return MiningWorkUnavailableCode }
 
 func miningRPCError(err error) error {
 	if errors.Is(err, errMiningNotReady) || errors.Is(err, mining.ErrStaleWork) || errors.Is(err, mining.ErrUnknownWork) {
