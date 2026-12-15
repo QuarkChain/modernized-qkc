@@ -35,52 +35,23 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/eth"
-	"github.com/ethereum/go-ethereum/eth/ethconfig"
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
 	"github.com/ethereum/go-ethereum/qkc/mining"
-	"github.com/ethereum/go-ethereum/qkc/root"
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
-func TestMine(t *testing.T) {
-	cfg, err := config.LoadMaster("../../qkc/config/dev/master.toml")
+func checkMine(t *testing.T, masterPath, endpoint string) {
+	cfg, err := config.LoadMaster(masterPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Use the dev genesis with an external Ethash miner on the first shard.
-	shard := ethconfig.Defaults
-	shard.Genesis, shard.NetworkId, shard.SyncMode = cfg.Slaves[0].Genesis, cfg.NetworkID, ethconfig.FullSync
-	shard.DatabaseCache, shard.TrieCleanCache, shard.TrieDirtyCache, shard.SnapshotCache = 16, 16, 16, 0
-	qkcConfig := shard.Genesis.Config.QuarkChain
-	qkcConfig.ConsensusType = params.ConsensusEthash
-	genesis, err := root.BuildRootGenesis(cfg.Genesis, cfg.ShardGeneses())
-	if err != nil {
-		t.Fatal(err)
-	}
-	stack, err := node.New(&node.Config{
-		Name: "geth", P2P: cfg.Node.P2P,
-		RemoteMining: true,
-		HTTPHost:     "127.0.0.1", HTTPModules: []string{"eth", "qkc"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stack.Close()
-	backend, err := eth.NewQKCBackendWithMockClient(stack, &shard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stack.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if err := backend.Init(genesis); err != nil {
-		t.Fatal(err)
+	qkcConfig := cfg.Slaves[0].Genesis.Config.QuarkChain
+	if qkcConfig.ConsensusType != params.ConsensusEthash {
+		t.Fatal("mining test requires an Ethash shard")
 	}
 	coinbase := common.Address{0xaa}
-	client, err := rpc.DialHTTP(stack.HTTPEndpoint())
+	client, err := rpc.DialHTTP(endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +65,7 @@ func TestMine(t *testing.T) {
 	app := newApp()
 	app.Writer = &output
 	t.Logf("Starting CPU mining client: coinbase=%s", coinbase)
-	if err := app.Run([]string{"cluster", "mine", "--rpc", stack.HTTPEndpoint(), "--coinbase", coinbase.Hex()}); err != nil {
+	if err := app.RunContext(t.Context(), []string{"cluster", "mine", "--rpc", endpoint, "--coinbase", coinbase.Hex()}); err != nil {
 		t.Fatalf("mine: %v\n%s", err, &output)
 	}
 	t.Logf("Mining client completed:\n%s", &output)
