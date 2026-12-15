@@ -249,6 +249,9 @@ func TestClusterRestart(t *testing.T) {
 	relativePath := writeConfigs(t, "manual", false)
 	masterPath := filepath.Join(dir, relativePath)
 	shardHashes := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
+		t.Run("mine", func(t *testing.T) {
+			checkMine(t, masterPath, endpoints[1])
+		})
 		group, err := syscall.Getpgid(p.Pid)
 		if err != nil {
 			return err
