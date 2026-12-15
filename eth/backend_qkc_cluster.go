@@ -105,11 +105,14 @@ func (s *Ethereum) addAndBroadcastQKCTransactions(transactions types.Transaction
 	}
 	if len(accepted) != 0 {
 		// TODO: Consider batching transactions across broadcast calls.
-		// Relay is best effort. Admission results also drive local RPC retries.
+		// Log broadcast errors and preserve the original pool results.
 		if err := s.clusterClient.BroadcastTransactions(accepted, excludePeerIDs...); err != nil {
 			log.Debug("Failed to broadcast QKC transactions", "err", err)
 		}
 	}
+	// If the local tracker is enabled, SendTx uses these results to hand it
+	// temporarily rejected RPC transactions. The tracker later resubmits
+	// the same transactions by calling TxPool.Add again.
 	return results
 }
 
