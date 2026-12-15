@@ -184,21 +184,21 @@ func (b *closePeerBackend) ClosePeer(peerID uint64) {
 	b.closed <- peerID
 }
 
-func TestServiceRequestClosePeerFromSlave(t *testing.T) {
+func TestServiceRequestPeerDisconnectFromSlave(t *testing.T) {
 	slaves, _, cfg := serviceCluster(t, 1)
 	backend := &closePeerBackend{closed: make(chan uint64, 1)}
 	master := newServiceForTest(t, cfg, backend)
 	const peerID uint64 = 7
-	if err := slaves[0].RequestClosePeer(peerID); err == nil {
-		t.Fatal("RequestClosePeer succeeded before master connected")
+	if err := slaves[0].RequestPeerDisconnect(peerID); err == nil {
+		t.Fatal("RequestPeerDisconnect succeeded before master connected")
 	}
 	if err := startAndWait(t, master); err != nil {
 		t.Fatal(err)
 	}
-	if err := slaves[0].RequestClosePeer(0); err == nil {
-		t.Fatal("RequestClosePeer accepted zero peer ID")
+	if err := slaves[0].RequestPeerDisconnect(0); err == nil {
+		t.Fatal("RequestPeerDisconnect accepted zero peer ID")
 	}
-	if err := slaves[0].RequestClosePeer(peerID); err != nil {
+	if err := slaves[0].RequestPeerDisconnect(peerID); err != nil {
 		t.Fatal(err)
 	}
 	ctx := slaveTestContext(t)
@@ -208,10 +208,10 @@ func TestServiceRequestClosePeerFromSlave(t *testing.T) {
 			t.Fatalf("closed peer %d, want %d", got, peerID)
 		}
 	case <-ctx.Done():
-		t.Fatal("RequestClosePeer did not reach backend")
+		t.Fatal("RequestPeerDisconnect did not reach backend")
 	}
 	if err := master.Ping(ctx, testRoot(1)); err != nil {
-		t.Fatalf("cluster RPC after RequestClosePeer: %v", err)
+		t.Fatalf("cluster RPC after RequestPeerDisconnect: %v", err)
 	}
 }
 

@@ -274,8 +274,8 @@ func (s *Service) SendShardBlockHeaderToMaster(ctx context.Context, header *type
 	return master.SendAddShardBlockHeader(ctx, header, amount)
 }
 
-// RequestClosePeer sends a disconnection request to Master.
-func (s *Service) RequestClosePeer(peerID uint64) error {
+// RequestPeerDisconnect sends a disconnection request to Master.
+func (s *Service) RequestPeerDisconnect(peerID uint64) error {
 	s.mu.Lock()
 	master, stopping := s.master, s.stopping
 	s.mu.Unlock()

@@ -237,7 +237,7 @@ func TestVirtualConnCloseReports(t *testing.T) {
 			t.Fatal(err)
 		}
 		sent := make(chan error, 1)
-		go func() { sent <- service.RequestClosePeer(peerID) }()
+		go func() { sent <- service.RequestPeerDisconnect(peerID) }()
 		frame = virtualRead(t, remote)
 		if err := <-sent; err != nil {
 			t.Fatal(err)

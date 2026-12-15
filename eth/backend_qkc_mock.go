@@ -47,7 +47,7 @@ func (*mockClusterClient) Start() error { return nil }
 
 func (*mockClusterClient) Stop() error { return nil }
 
-func (*mockClusterClient) RequestClosePeer(uint64) error { return errMockClusterNoPeers }
+func (*mockClusterClient) RequestPeerDisconnect(uint64) error { return errMockClusterNoPeers }
 
 func (*mockClusterClient) BroadcastXShardTxList(_ context.Context, chainID *big.Int, hash common.Hash, deposits []*types.DepositTx) error {
 	log.Info("Mock cross-shard delivery", "chain", chainID, "block", hash, "deposits", len(deposits))
