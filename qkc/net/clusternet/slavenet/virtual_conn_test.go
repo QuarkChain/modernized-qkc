@@ -24,12 +24,14 @@ import (
 	"net"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -37,6 +39,8 @@ import (
 )
 
 type virtualConnHandler struct {
+	testutil.VirtualHandlerAdapter
+	handledOpcode   atomic.Uint32
 	newTip          func(uint64, *qkctypes.RootBlockHeader, *types.Header) error
 	newTransactions func(uint64, types.Transactions) error
 	getHeaders      func(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error)
@@ -44,28 +48,32 @@ type virtualConnHandler struct {
 }
 
 func (handler *virtualConnHandler) HandleNewTip(peerID uint64, root *qkctypes.RootBlockHeader, shard *types.Header) error {
+	handler.handledOpcode.Store(uint32(wire.CommandOpNewTip))
 	if handler.newTip != nil {
 		return handler.newTip(peerID, root, shard)
 	}
-	return nil
+	return handler.VirtualHandlerAdapter.HandleNewTip(peerID, root, shard)
 }
 func (handler *virtualConnHandler) HandleNewTransactions(peerID uint64, transactions types.Transactions) error {
+	handler.handledOpcode.Store(uint32(wire.CommandOpNewTransactions))
 	if handler.newTransactions != nil {
 		return handler.newTransactions(peerID, transactions)
 	}
-	return nil
+	return handler.VirtualHandlerAdapter.HandleNewTransactions(peerID, transactions)
 }
 func (handler *virtualConnHandler) GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {
+	handler.handledOpcode.Store(uint32(wire.CommandOpGetShardHeadersRequest))
 	if handler.getHeaders != nil {
 		return handler.getHeaders(hash, height, limit, skip, reverse)
 	}
-	return nil, nil
+	return handler.VirtualHandlerAdapter.GetShardHeaders(hash, height, limit, skip, reverse)
 }
 func (handler *virtualConnHandler) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) {
+	handler.handledOpcode.Store(uint32(wire.CommandOpGetShardBlocksRequest))
 	if handler.getBlocks != nil {
 		return handler.getBlocks(hashes)
 	}
-	return nil, nil
+	return handler.VirtualHandlerAdapter.GetShardBlocks(hashes)
 }
 
 type virtualConnRegistry struct {
@@ -585,9 +593,19 @@ func TestVirtualConnFailureIsolation(t *testing.T) {
 				handler = &virtualConnHandler{}
 			}
 			peer := virtualConn(t, master, registry, 7, handler)
-			other := virtualConn(t, master, registry, 8, &virtualConnHandler{})
+			other := virtualConn(t, master, registry, 8, &virtualConnHandler{
+				getBlocks: func([]common.Hash) ([]*types.Block, error) { return nil, nil },
+			})
 			virtualSend(t, remote, 7, test.opcode, 1, test.message)
 			virtualAwait(t, peer.WaitUntilClosed())
+			peer.WaitHandlers()
+			var wantOpcode byte
+			if test.handler != nil {
+				wantOpcode = test.opcode
+			}
+			if got := byte(handler.handledOpcode.Load()); got != wantOpcode {
+				t.Fatalf("handled opcode %#x, want %#x", got, wantOpcode)
+			}
 			virtualSend(t, remote, 7, byte(wire.ClusterOpPing), 1, &wire.PingRequest{})
 			virtualSend(t, remote, 99, byte(wire.ClusterOpPing), 1, &wire.PingRequest{})
 			virtualPing(t, remote, 1)
@@ -780,9 +798,14 @@ func TestVirtualConnInvalidCommands(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			master, remote, registry := virtualMaster(t)
-			peer := virtualConn(t, master, registry, 7, &virtualConnHandler{})
+			handler := &virtualConnHandler{}
+			peer := virtualConn(t, master, registry, 7, handler)
 			virtualSend(t, remote, 7, test.opcode, 0, test.message)
 			virtualAwait(t, peer.WaitUntilClosed())
+			peer.WaitHandlers()
+			if got := handler.handledOpcode.Load(); got != 0 {
+				t.Fatalf("invalid command reached handler for opcode %#x", got)
+			}
 			virtualPing(t, remote, 1)
 		})
 	}

@@ -32,8 +32,8 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
-	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -42,6 +42,7 @@ import (
 var _ root.P2PClient = (*Service)(nil)
 
 type serviceTestBackend struct {
+	testutil.PeerBackendAdapter
 	ctx                context.Context
 	cancel             context.CancelFunc
 	ready              atomic.Bool
@@ -94,16 +95,12 @@ func (backend *serviceTestBackend) ForwardToSlave(chainID *big.Int, frame *wire.
 	if backend.forwardToSlave != nil {
 		return backend.forwardToSlave(chainID, frame)
 	}
-	return errors.New("unexpected shard frame")
-}
-
-func (backend *serviceTestBackend) GetRootHeaders(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*qkcnet.RootHeadersResult, error) {
-	return nil, errors.New("unexpected root header request")
+	return backend.PeerBackendAdapter.ForwardToSlave(chainID, frame)
 }
 
 func (backend *serviceTestBackend) GetRootBlocks(source uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
 	if backend.getRootBlocks == nil {
-		return nil, errors.New("unexpected root block request")
+		return backend.PeerBackendAdapter.GetRootBlocks(source, hashes)
 	}
 	return backend.getRootBlocks(source, hashes)
 }
@@ -739,7 +736,12 @@ func TestServiceBroadcastRejectsInvalidInputAndClosedService(t *testing.T) {
 }
 
 func TestServiceDisconnectsPeerWhenShardForwardingFails(t *testing.T) {
-	service, _ := newTestService(t)
+	service, backend := newTestService(t)
+	var calls atomic.Int32
+	backend.forwardToSlave = func(*big.Int, *wire.ClusterFrame) error {
+		calls.Add(1)
+		return errors.New("shard forwarding failed")
+	}
 	id := enode.ID{31: 2}
 	remote, done := startServicePeer(t, service, id)
 	replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
@@ -755,6 +757,9 @@ func TestServiceDisconnectsPeerWhenShardForwardingFails(t *testing.T) {
 	}
 	if err := await(t, done); !errors.Is(err, io.EOF) {
 		t.Fatalf("peer returned %v, want EOF after receiving a shard frame", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("ForwardToSlave called %d times, want 1", got)
 	}
 	if count := countServicePeers(service); count != 0 {
 		t.Fatalf("service kept %d peers after disconnect", count)

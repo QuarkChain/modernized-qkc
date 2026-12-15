@@ -36,6 +36,7 @@ import (
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -70,6 +71,7 @@ func waitForService(t *testing.T, s *Service) error {
 func noopShutdown() {}
 
 type serviceBackend struct {
+	testutil.SlaveHandlerAdapter
 	report  func(*big.Int, *types.Header, *uint256.Int) error
 	forward func(uint64, *wire.P2PFrame) error
 }
@@ -78,17 +80,18 @@ func (b *serviceBackend) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) erro
 	if b.forward != nil {
 		return b.forward(peerID, frame)
 	}
-	return nil
+	return b.SlaveHandlerAdapter.ForwardToPeer(peerID, frame)
 }
 
 func (b *serviceBackend) AddShardBlockHeader(id *big.Int, h *types.Header, amount *uint256.Int) error {
 	if b.report != nil {
 		return b.report(id, h, amount)
 	}
-	return nil
+	return b.SlaveHandlerAdapter.AddShardBlockHeader(id, h, amount)
 }
 
 type serviceShard struct {
+	testutil.SlaveBackendAdapter
 	id          int64
 	initialized atomic.Int32
 	mu          sync.Mutex
@@ -125,23 +128,6 @@ func (b *serviceShard) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return []*types.Header{{Number: big.NewInt(b.id), Difficulty: big.NewInt(1)}}, b.headersErr
-}
-func (b *serviceShard) AddXshardTxList(common.Hash, []*types.DepositTx) error { return nil }
-
-func (*serviceShard) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
-	return errors.New("unexpected HandleNewTip")
-}
-
-func (*serviceShard) HandleNewTransactions(uint64, types.Transactions) error {
-	return errors.New("unexpected HandleNewTransactions")
-}
-
-func (*serviceShard) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
-	return nil, errors.New("unexpected GetShardHeaders")
-}
-
-func (*serviceShard) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
-	return nil, errors.New("unexpected GetShardBlocks")
 }
 
 func serviceCluster(t *testing.T, n int) ([]*slavenet.Service, []*serviceShard, ServiceConfig) {
@@ -283,6 +269,9 @@ func TestServicePingFailure(t *testing.T) {
 	}
 	if err := s.Ping(slaveTestContext(t), testRoot(1)); err == nil {
 		t.Fatal("failed shard initialization accepted")
+	}
+	if shards[0].initialized.Load() != 1 {
+		t.Fatal("Ping did not reach the failing shard exactly once")
 	}
 	if shards[1].initialized.Load() != 1 {
 		t.Fatal("Ping did not wait for the other shard after partial failure")
@@ -718,7 +707,7 @@ func TestServiceStopInterruptsStartupWrite(t *testing.T) {
 		defer remote.Close()
 		observed := &startupWriteConn{Conn: local, entered: make(chan struct{})}
 		connection, err := NewSlaveConn(SlaveConnConfig{
-			Conn: observed, RemoteChainID: big.NewInt(1), Handler: slaveHandlerFunc{},
+			Conn: observed, RemoteChainID: big.NewInt(1), Handler: testutil.SlaveHandlerAdapter{},
 		})
 		if err != nil {
 			t.Fatal(err)

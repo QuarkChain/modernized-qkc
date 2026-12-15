@@ -1,6 +1,6 @@
 # Single-node QuarkChain cluster test guide
 
-Run the commands from the repository root on Unix. With the supplied presets,
+Run the commands from the repository root on Unix. With the dev preset,
 the launcher hosts the master and starts two geth child processes, one per
 shard. See the [configuration reference](../config/README.md) for the TOML fields
 and [External P2P Networking](../config/README.md#external-p2p-networking) for bootnode setup.
@@ -123,8 +123,11 @@ Press Ctrl-C in the launch terminal or send SIGTERM to the launcher. It closes
 the master, signals any remaining shards and waits for them to exit.
 
 `build/bin/cluster --dev` reads the dev preset from disk on every launch.
-The supplied files set `DataDir = ""` and keep chain state in memory. To
-persist it, edit `DataDir` under `[Node]` directly in each file.
+By default, `DataDir = ""` keeps all chain state in memory.
+
+### Restart with persistent storage
+
+Set a distinct `DataDir` under `[Node]` in each TOML file.
 
 | Configuration file (relative to the repository root) | Example `DataDir` |
 | --- | --- |
@@ -132,13 +135,19 @@ persist it, edit `DataDir` under `[Node]` directly in each file.
 | [qkc/config/dev/slave-110001.toml](../config/dev/slave-110001.toml) | `"./qkc-data/local/shard-110001"` |
 | [qkc/config/dev/slave-110002.toml](../config/dev/slave-110002.toml) | `"./qkc-data/local/shard-110002"` |
 
-Run `build/bin/cluster --dev` from the repository root each time. The first
-launch with empty data directories starts from genesis. Later launches resume
-from those directories.
+Run `build/bin/cluster --dev` from the repository root each time.
 
 For a separate local configuration, you can copy the three TOMLs to
 `qkc-data/local-config/`, edit the copies and launch with
 `build/bin/cluster --config qkc-data/local-config/master.toml`.
+
+The first launch with empty data directories starts from genesis. On restart
+with the same directories, each shard resumes at the last block confirmed by
+the root chain.
+
+`cluster mine` prints `accepted` when the shard accepts a block. To keep that
+block across restarts, wait for the root chain to confirm it before shutting
+down.
 
 Once the persistent cluster has initialized, you can omit `[Root.Genesis]`
 and its subtables from the master TOML before restarting. Keep
@@ -160,7 +169,7 @@ Leave the master and shard 110002 mining locally with `POW_SIMULATE`.
 | `[Eth.Genesis.Config.QuarkChain]` | `ConsensusType` | `"POW_SIMULATE"` | `"POW_ETHASH"` |
 
 ```sh
-make cluster qkc
+make cluster
 build/bin/cluster --dev
 ```
 
@@ -169,7 +178,7 @@ one block with the CPU test client, then check the height again.
 
 ```sh
 cast block-number --rpc-url http://127.0.0.1:18545
-build/bin/qkc mine --rpc http://127.0.0.1:18545
+build/bin/cluster mine --rpc http://127.0.0.1:18545
 cast block-number --rpc-url http://127.0.0.1:18545
 ```
 

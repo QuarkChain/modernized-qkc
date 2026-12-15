@@ -58,8 +58,7 @@ const (
 	// core/txpool/legacypool).
 	// In signed samples, an RLP list item averaged 106.5 B for a Legacy
 	// transfer, 116.5 B for an EIP-1559 transfer, and 341.5 B for the signed
-	// transaction that initiates a cross-shard transfer (TestM1XShardTransfer
-	// in cmd/qkc/m1_test.go).
+	// transaction that initiates a cross-shard transfer.
 	maxTransactionBatchSize = 1024 * 1024
 
 	// pyQuarkChain limits NEW_TRANSACTION_LIST to 1,000 entries
