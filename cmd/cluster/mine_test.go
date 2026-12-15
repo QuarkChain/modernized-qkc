@@ -37,7 +37,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
-	"github.com/ethereum/go-ethereum/qkc/master"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
@@ -116,9 +116,9 @@ type testRootMiningAPI struct {
 type unavailableWork struct{}
 
 func (unavailableWork) Error() string  { return "work unavailable" }
-func (unavailableWork) ErrorCode() int { return master.MiningWorkUnavailableCode }
+func (unavailableWork) ErrorCode() int { return mining.MiningWorkUnavailableCode }
 
-func (api *testRootMiningAPI) GetWork(coinbase *common.Address) (*master.MiningWork, error) {
+func (api *testRootMiningAPI) GetWork(coinbase *common.Address) (*mining.RPCMiningWork, error) {
 	if coinbase != nil {
 		return nil, fmt.Errorf("expected the server to choose the coinbase, got %v", *coinbase)
 	}
@@ -128,7 +128,7 @@ func (api *testRootMiningAPI) GetWork(coinbase *common.Address) (*master.MiningW
 		api.stop(errors.New("interrupt signal received"))
 		return nil, unavailableWork{}
 	}
-	work := &master.MiningWork{
+	work := &mining.RPCMiningWork{
 		SealHash:   common.Hash{byte(round + 1)},
 		Number:     hexutil.Uint64(round + 1),
 		Difficulty: (*hexutil.Big)(big.NewInt(100)),

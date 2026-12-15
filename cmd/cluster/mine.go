@@ -41,7 +41,7 @@ import (
 	posw "github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/qkc/master"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/urfave/cli/v2"
 )
@@ -118,7 +118,7 @@ func (m *rpcMiner) mine(ctx context.Context, loop bool) error {
 		defer ticker.Stop()
 		refresh = ticker.C
 	}
-	var work *master.MiningWork
+	var work *mining.RPCMiningWork
 	for ctx.Err() == nil {
 		var err error
 		if work == nil {
@@ -143,8 +143,8 @@ func (m *rpcMiner) mine(ctx context.Context, loop bool) error {
 	return ctx.Err()
 }
 
-func (m *rpcMiner) getWork(ctx context.Context) (*master.MiningWork, error) {
-	var work master.MiningWork
+func (m *rpcMiner) getWork(ctx context.Context) (*mining.RPCMiningWork, error) {
+	var work mining.RPCMiningWork
 	if err := m.client.CallContext(ctx, &work, m.namespace+"_getWork", m.coinbase); err != nil {
 		return nil, fmt.Errorf("get work: %w", err)
 	}
@@ -156,7 +156,7 @@ func (m *rpcMiner) getWork(ctx context.Context) (*master.MiningWork, error) {
 
 // mineWork searches one template, returning its replacement when the RPC
 // serves a different seal hash. A poll that returns the same hash keeps the search.
-func (m *rpcMiner) mineWork(ctx context.Context, work *master.MiningWork, refresh <-chan time.Time) (*master.MiningWork, error) {
+func (m *rpcMiner) mineWork(ctx context.Context, work *mining.RPCMiningWork, refresh <-chan time.Time) (*mining.RPCMiningWork, error) {
 	difficulty := work.Difficulty.ToInt()
 	sign := m.namespace == "root" && work.DiffDivider != 0
 	if sign {
@@ -197,7 +197,7 @@ func (m *rpcMiner) mineWork(ctx context.Context, work *master.MiningWork, refres
 	}
 }
 
-func (m *rpcMiner) submitWork(ctx context.Context, work *master.MiningWork, nonce types.BlockNonce, mixHash common.Hash, sign bool) error {
+func (m *rpcMiner) submitWork(ctx context.Context, work *mining.RPCMiningWork, nonce types.BlockNonce, mixHash common.Hash, sign bool) error {
 	fmt.Fprintf(m.output, "seal: nonce=%d mixhash=%s\n", nonce.Uint64(), mixHash.TerminalString())
 	args := []any{work.SealHash, nonce, mixHash}
 	if sign {
@@ -220,5 +220,5 @@ func (m *rpcMiner) submitWork(ctx context.Context, work *master.MiningWork, nonc
 
 func isWorkUnavailable(err error) bool {
 	var rpcErr rpc.Error
-	return errors.As(err, &rpcErr) && rpcErr.ErrorCode() == master.MiningWorkUnavailableCode
+	return errors.As(err, &rpcErr) && rpcErr.ErrorCode() == mining.MiningWorkUnavailableCode
 }
