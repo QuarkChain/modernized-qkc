@@ -18,6 +18,9 @@
 
 package main
 
+// TEST ONLY.
+// This CPU miner fetches, seals, and submits one shard block over RPC.
+
 import (
 	"errors"
 	"fmt"
