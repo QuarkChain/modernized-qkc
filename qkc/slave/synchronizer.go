@@ -55,7 +55,11 @@ type Synchronizer struct {
 	wake         chan struct{}
 	done         chan struct{}
 
-	mu            sync.Mutex
+	mu sync.Mutex
+	// Follow pyquarkchain's FIFO rather than root sync's per-peer TD ordering.
+	// Admission can accept targets referencing stored side-chain roots.
+	// Keeping only a peer's highest target could retain a side-chain target
+	// and drop a lower target that would advance the canonical shard head.
 	queue         []syncTarget
 	current       *SyncTask
 	currentCancel context.CancelFunc
