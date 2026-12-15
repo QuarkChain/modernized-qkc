@@ -79,6 +79,7 @@ func newApp() *cli.App {
 				return err
 			},
 		},
+		mineCommand,
 	}
 	app.Action = func(ctx *cli.Context) error {
 		path := ctx.Path("config")

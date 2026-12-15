@@ -1,6 +1,6 @@
 # Single-node QuarkChain cluster test guide
 
-Run the commands from the repository root on Unix. With the supplied presets,
+Run the commands from the repository root on Unix. With the dev preset,
 the launcher hosts the master and starts two geth child processes, one per
 shard. See the [configuration reference](../config/README.md) for the TOML fields
 and [External P2P Networking](../config/README.md#external-p2p-networking) for bootnode setup.
@@ -123,8 +123,11 @@ Press Ctrl-C in the launch terminal or send SIGTERM to the launcher. It closes
 the master, signals any remaining shards and waits for them to exit.
 
 `build/bin/cluster --dev` reads the dev preset from disk on every launch.
-The supplied files set `DataDir = ""` and keep chain state in memory. To
-persist it, edit `DataDir` under `[Node]` directly in each file.
+By default, `DataDir = ""` keeps all chain state in memory.
+
+### Restart with persistent storage
+
+Set a distinct `DataDir` under `[Node]` in each TOML file.
 
 | Configuration file (relative to the repository root) | Example `DataDir` |
 | --- | --- |
@@ -132,13 +135,19 @@ persist it, edit `DataDir` under `[Node]` directly in each file.
 | [qkc/config/dev/slave-110001.toml](../config/dev/slave-110001.toml) | `"./qkc-data/local/shard-110001"` |
 | [qkc/config/dev/slave-110002.toml](../config/dev/slave-110002.toml) | `"./qkc-data/local/shard-110002"` |
 
-Run `build/bin/cluster --dev` from the repository root each time. The first
-launch with empty data directories starts from genesis. Later launches resume
-from those directories.
+Run `build/bin/cluster --dev` from the repository root each time.
 
 For a separate local configuration, you can copy the three TOMLs to
 `qkc-data/local-config/`, edit the copies and launch with
 `build/bin/cluster --config qkc-data/local-config/master.toml`.
+
+The first launch with empty data directories starts from genesis. On restart
+with the same directories, each shard resumes at the last block confirmed by
+the root chain.
+
+`cluster mine` prints `accepted` when the shard accepts a block. To keep that
+block across restarts, wait for the root chain to confirm it before shutting
+down.
 
 Once the persistent cluster has initialized, you can omit `[Root.Genesis]`
 and its subtables from the master TOML before restarting. Keep
@@ -152,7 +161,6 @@ preset for this test. Switching from `POW_SIMULATE` to `POW_ETHASH` requires
 a fresh shard database.
 
 Change two settings in [qkc/config/dev/slave-110001.toml](../config/dev/slave-110001.toml).
-Keep `RemoteMining = true` under `[Node]` so the shard accepts external work.
 Leave the master and shard 110002 mining locally with `POW_SIMULATE`.
 
 | TOML section | Setting | Default | For this test |
@@ -161,7 +169,7 @@ Leave the master and shard 110002 mining locally with `POW_SIMULATE`.
 | `[Eth.Genesis.Config.QuarkChain]` | `ConsensusType` | `"POW_SIMULATE"` | `"POW_ETHASH"` |
 
 ```sh
-make cluster qkc
+make cluster
 build/bin/cluster --dev
 ```
 
@@ -170,7 +178,7 @@ one block with the CPU test client, then check the height again.
 
 ```sh
 cast block-number --rpc-url http://127.0.0.1:18545
-build/bin/qkc mine --rpc http://127.0.0.1:18545
+build/bin/cluster mine --rpc http://127.0.0.1:18545
 cast block-number --rpc-url http://127.0.0.1:18545
 ```
 
@@ -180,97 +188,3 @@ from 0 to 1. In the launch terminal, wait for a `[ROOT]` log entry with
 shard block.
 
 Stop the cluster and restore both settings to their defaults after the test.
-
-## Test external Ethash mining on the root chain
-
-Stop the cluster and use the default in-memory `dev` preset. Edit only
-[qkc/config/dev/master.toml](../config/dev/master.toml).
-
-1. Under `[Node]`, set `StartLocalMining = false`.
-2. Under `[Root.Genesis.Config]`, set `ConsensusType = "POW_ETHASH"`.
-
-Start the cluster in the first terminal.
-
-```sh
-make cluster qkc
-build/bin/cluster --dev
-```
-
-Wait for `Cluster ready`, then mine one root block in a second terminal.
-
-```sh
-build/bin/qkc mine --root
-```
-
-The client should print `accepted: number=1`. To keep mining, run
-`build/bin/qkc mine --root --loop` and press Ctrl-C to stop the miner.
-
-After the test, stop the cluster and restore
-`StartLocalMining = true` and `ConsensusType = "POW_SIMULATE"`.
-
-## Test root PoSW mining
-
-Stop the cluster and leave both shards on their default `dev` settings.
-In [qkc/config/dev/master.toml](../config/dev/master.toml), set
-`StartLocalMining = false` under `[Node]` and `ConsensusType = "POW_ETHASH"`
-under `[Root.Genesis.Config]`. In `[Root.Genesis.Config.PoSW]`, replace
-`StakingEnabled = false` with these lines.
-
-```toml
-StakingEnabled = true
-WindowSize = 10
-StakePerBlock = "1000000000000000000"
-DiffDivider = 10
-```
-
-Start a fresh in-memory cluster.
-
-```sh
-make cluster qkc
-build/bin/cluster --dev
-```
-
-### Stake 1 QKC on shard 110001
-
-After `Cluster ready`, use a second terminal to send 1 QKC (`1ether` in
-`cast` units) to the root staking contract. Use the [public Geth developer
-account](../config/README.md#test-accounts) for local testing only.
-
-```sh
-STAKER_KEY=0xb71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291
-STAKER=$(cast wallet address --private-key "$STAKER_KEY")
-cast send 0x514b430000000000000000000000000000000001 --value 1ether \
-  --rpc-url http://127.0.0.1:18545 --private-key "$STAKER_KEY" \
-  --gas-limit 100000 --gas-price 2gwei --priority-gas-price 2gwei
-```
-
-### Confirm the stake and mine a signed root block
-
-Wait for `status 1 (success)`. In the same terminal, mine with the default
-coinbase to confirm the deposit. Repeat these commands until `root_getWork`
-returns `"diffDivider":"0xa"` for the staking account.
-
-```sh
-build/bin/qkc mine --root
-cast rpc root_getWork "$STAKER" --rpc-url http://127.0.0.1:18391
-```
-
-Now mine with the staking account as coinbase. The depositor is the default
-signer, so the miner's built-in Geth developer key can sign this work.
-
-```sh
-build/bin/qkc mine --root --coinbase "$STAKER"
-```
-
-The miner should print one tenth of the base difficulty, rounded down
-(e.g. `difficulty=102` for 1024), then `accepted: number=...`. Check that
-the latest header shows the staking address and a nonzero signature.
-
-```sh
-cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
-  | jq '{miner, signature}'
-```
-
-After the test, stop the cluster. Restore `StartLocalMining = true`,
-`ConsensusType = "POW_SIMULATE"` and `StakingEnabled = false`, then remove
-`WindowSize`, `StakePerBlock` and `DiffDivider`.
