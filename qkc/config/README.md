@@ -111,6 +111,10 @@ Fetch and submit work on the same master because it caches candidates in memory.
 If the chain is not ready or the work is stale or unknown, the master returns
 JSON-RPC error `-32020`. Request fresh work before retrying.
 
+For local tests, use `cluster mine --root` to [mine one root block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain)
+or add `--loop` to keep mining. The client signs [discounted PoSW work](../docs/single-node-cluster-test-guide.md#test-root-posw-mining)
+with the [public Geth developer key](#test-accounts).
+
 ## Slave configuration
 
 Slave TOMLs use geth's native `[Node]`, `[Eth]` and `[Eth.Genesis]` sections.
