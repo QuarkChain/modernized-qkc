@@ -1082,6 +1082,16 @@ func TestBackendP2PDiscoveryOverGeth(t *testing.T) {
 	if err := remote.Start(); err != nil {
 		t.Fatal(err)
 	}
+	// Look up the inbound-only peer by ID so dialing doesn't depend on random FINDNODE distances.
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for stack.Server().DiscoveryV5().ResolveNodeId(remote.Server().Self().ID()) == nil {
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatalf("master did not discover remote through bootstrap: %v", ctx.Err())
+		}
+	}
 	select {
 	case tip := <-observer.tips:
 		if tip.Hash() != backend.RootTip().Hash() {
@@ -1094,8 +1104,7 @@ func TestBackendP2PDiscoveryOverGeth(t *testing.T) {
 	tip := qkctypes.CopyRootBlockHeader(backend.RootTip())
 	tip.Number++
 	tip.TotalDifficulty.Add(&tip.TotalDifficulty, &tip.Difficulty)
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
+	ticker.Reset(20 * time.Millisecond)
 broadcast:
 	for {
 		if err := backend.p2pService.BroadcastNewTip(tip); err != nil {

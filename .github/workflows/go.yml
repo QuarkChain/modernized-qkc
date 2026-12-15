@@ -2,9 +2,11 @@ on:
   push:
     branches:
       - master
+      - qkc
   pull_request:
     branches:
       - master
+      - qkc
   workflow_dispatch:
 
 # Free runner capacity by cancelling superseded PR runs.
@@ -15,7 +17,7 @@ concurrency:
 jobs:
   lint:
     name: Lint
-    runs-on: [self-hosted-ghr, size-s-x64]
+    runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
       with:
@@ -42,7 +44,7 @@ jobs:
   keeper:
     name: Keeper Builds
     needs: test
-    runs-on: [self-hosted-ghr, size-l-x64]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,7 +62,7 @@ jobs:
   test-32bit:
     name: "32bit tests"
     needs: test
-    runs-on: [self-hosted-ghr, size-l-x64]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -83,7 +85,7 @@ jobs:
   test:
     name: Test
     needs: lint
-    runs-on: [self-hosted-ghr, size-l-x64]
+    runs-on: ubuntu-latest
     strategy:
       matrix:
         go:
@@ -106,16 +108,18 @@ jobs:
   windows:
     name: Windows ${{ matrix.arch }}
     needs: lint
-    runs-on: [self-hosted, windows, x64]
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
             mingw: 'C:\msys64\mingw64'
+            gcc: mingw-w64-x86_64-gcc
             test: true
           - arch: '386'
             mingw: 'C:\msys64\mingw32'
+            gcc: mingw-w64-i686-gcc
             test: false
     env:
       GETH_MINGW: ${{ matrix.mingw }}
@@ -130,6 +134,10 @@ jobs:
         with:
           go-version: '1.27'
           cache: false
+
+      - name: Install MinGW compiler
+        shell: cmd
+        run: C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --needed --noconfirm ${{ matrix.gcc }}"
 
       - name: Build
         shell: cmd
