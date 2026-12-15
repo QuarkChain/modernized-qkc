@@ -1,12 +1,10 @@
 on:
   push:
     branches:
-      - master
       - qkc
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     branches:
-      - master
       - qkc
   workflow_dispatch:
 
