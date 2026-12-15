@@ -14,15 +14,13 @@
 // You should have received a copy of the GNU General Public License
 // along with go-ethereum. If not, see <http://www.gnu.org/licenses/>.
 
+//go:build unix
+
 package main
 
 import (
 	"bytes"
-	"fmt"
 	"math/big"
-	"os"
-	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -32,56 +30,45 @@ import (
 	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
 	"github.com/ethereum/go-ethereum/node"
+	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc/config"
+	"github.com/ethereum/go-ethereum/qkc/root"
 	"github.com/ethereum/go-ethereum/rpc"
-	"github.com/naoina/toml"
-	"github.com/urfave/cli/v2"
 )
 
-func m1TestConfig(t *testing.T, chainID int) string {
-	t.Helper()
-	data, err := os.ReadFile(fmt.Sprintf("../../qkc/config/devnet/slave-%d.toml", chainID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	text := string(data)
-	text = strings.Replace(text, "[Eth]", "[Eth]\nDatabaseCache = 16\nTrieCleanCache = 16\nTrieDirtyCache = 16\nSnapshotCache = 0", 1)
-	text = strings.Replace(text, fmt.Sprintf("DataDir = %q", fmt.Sprintf("./qkc-data/devnet/shard-%d", chainID)), fmt.Sprintf("DataDir = %q", dir), 1)
-	text = strings.Replace(text, fmt.Sprintf("IPCPath = %q", fmt.Sprintf("qkc-shard-%d.ipc", chainID)), `IPCPath = ""`, 1)
-	text = strings.Replace(text, fmt.Sprintf("HTTPPort = %d", 18545+chainID-110001), "HTTPPort = 0", 1)
-	path := filepath.Join(dir, "slave.toml")
-	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 func TestMine(t *testing.T) {
-	path := m1TestConfig(t, 110001)
-	data, err := os.ReadFile(path)
+	cfg, err := config.LoadMaster("../../qkc/config/dev/master.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var config struct {
-		Node node.Config
-		Eth  ethconfig.Config
-	}
-	decoder := toml.Config{NormFieldName: func(_ reflect.Type, key string) string { return key }}
-	if err := decoder.Unmarshal(data, &config); err != nil {
+	// Use the dev genesis with an external Ethash miner on the first shard.
+	shard := ethconfig.Defaults
+	shard.Genesis, shard.NetworkId, shard.SyncMode = cfg.Slaves[0].Genesis, cfg.NetworkID, ethconfig.FullSync
+	shard.DatabaseCache, shard.TrieCleanCache, shard.TrieDirtyCache, shard.SnapshotCache = 16, 16, 16, 0
+	qkcConfig := shard.Genesis.Config.QuarkChain
+	qkcConfig.ConsensusType = params.ConsensusEthash
+	genesis, err := root.BuildRootGenesis(cfg.Genesis, cfg.ShardGeneses())
+	if err != nil {
 		t.Fatal(err)
 	}
-	qkcConfig := config.Eth.Genesis.Config.QuarkChain
-	stack, backend, err := startM1Shard(path)
+	stack, err := node.New(&node.Config{
+		Name: "geth", P2P: cfg.Node.P2P,
+		HTTPHost: "127.0.0.1", HTTPModules: []string{"eth", "qkc"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stack.Close()
-	root, err := initM1Shards([]*eth.Ethereum{backend})
+	backend, err := eth.NewQKCBackendWithMockClient(stack, &shard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("Loaded POW_ETHASH fixture: chain=%s genesisDifficulty=%s R0=%s", config.Eth.Genesis.Config.ChainID, config.Eth.Genesis.Mixhash.Big(), root.Hash().TerminalString())
-	t.Logf("Initialized shard at R0: rpc=%s", stack.HTTPEndpoint())
+	if err := stack.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.Init(genesis); err != nil {
+		t.Fatal(err)
+	}
 	coinbase := common.Address{0xaa}
 	client, err := rpc.DialHTTP(stack.HTTPEndpoint())
 	if err != nil {
@@ -94,9 +81,10 @@ func TestMine(t *testing.T) {
 	}
 	t.Logf("Coinbase before mining: address=%s balance=%s wei CoinbaseAmount=%s wei rewardTaxRate=%s", coinbase, balanceBefore.ToInt(), qkcConfig.PoSW.CoinbaseAmount, qkcConfig.RewardTaxRate)
 	var output bytes.Buffer
-	app := &cli.App{Commands: []*cli.Command{mineCommand}, Writer: &output}
+	app := newApp()
+	app.Writer = &output
 	t.Logf("Starting CPU mining client: coinbase=%s", coinbase)
-	if err := app.Run([]string{"qkc", "mine", "--rpc", stack.HTTPEndpoint(), "--coinbase", coinbase.Hex()}); err != nil {
+	if err := app.Run([]string{"cluster", "mine", "--rpc", stack.HTTPEndpoint(), "--coinbase", coinbase.Hex()}); err != nil {
 		t.Fatalf("mine: %v\n%s", err, &output)
 	}
 	t.Logf("Mining client completed:\n%s", &output)
@@ -132,53 +120,9 @@ func TestMine(t *testing.T) {
 }
 
 func TestMineInvalidCoinbase(t *testing.T) {
-	app := &cli.App{Commands: []*cli.Command{mineCommand}}
-	err := app.Run([]string{"qkc", "mine", "--coinbase", "invalid"})
+	app := newApp()
+	err := app.Run([]string{"cluster", "mine", "--coinbase", "invalid"})
 	if err == nil || !strings.Contains(err.Error(), "invalid coinbase") {
 		t.Fatalf("invalid coinbase accepted: %v", err)
-	}
-}
-
-func TestM1RejectsNonGenesisShard(t *testing.T) {
-	start := func(t *testing.T, path string) *eth.Ethereum {
-		t.Helper()
-		stack, backend, err := startM1Shard(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { stack.Close() })
-		return backend
-	}
-	minedPath := m1TestConfig(t, 110002) // Simulated PoW.
-	var minedHead common.Hash
-	if !t.Run("mine one block", func(t *testing.T) {
-		backend := start(t, minedPath)
-		if _, err := initM1Shards([]*eth.Ethereum{backend}); err != nil {
-			t.Fatal(err)
-		}
-		miner := backend.PoWMiner()
-		work, err := miner.GetWork(t.Context(), common.Address{0xaa})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := miner.SubmitWork(work.SealHash, types.BlockNonce{}, common.Hash{}); err != nil {
-			t.Fatal(err)
-		}
-		minedHead = backend.BlockChain().CurrentBlock().Hash()
-	}) {
-		return
-	}
-
-	fresh := start(t, m1TestConfig(t, 110001))
-	mined := start(t, minedPath)
-	_, err := initM1Shards([]*eth.Ethereum{fresh, mined})
-	if err == nil || !strings.Contains(err.Error(), "shard 110002 is at block 1") {
-		t.Fatalf("expected startup to reject the mined shard, got %v", err)
-	}
-	if tip := fresh.Shard().RootTip(); tip != (common.Hash{}) {
-		t.Fatalf("first shard initialized with root %s", tip)
-	}
-	if head := mined.BlockChain().CurrentBlock().Hash(); head != minedHead {
-		t.Fatalf("mined shard head changed from %s to %s", minedHead, head)
 	}
 }

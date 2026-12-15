@@ -1,6 +1,6 @@
 # Single-node QuarkChain cluster test guide
 
-Run the commands from the repository root on Unix. With the supplied presets,
+Run the commands from the repository root on Unix. With the dev preset,
 the launcher hosts the master and starts two geth child processes, one per
 shard. See the [configuration reference](../config/README.md) for the TOML fields
 and [External P2P Networking](../config/README.md#external-p2p-networking) for bootnode setup.
@@ -133,8 +133,10 @@ persist it, edit `DataDir` under `[Node]` directly in each file.
 | [qkc/config/dev/slave-110002.toml](../config/dev/slave-110002.toml) | `"./qkc-data/local/shard-110002"` |
 
 Run `build/bin/cluster --dev` from the repository root each time. The first
-launch with empty data directories starts from genesis. Later launches resume
-from those directories.
+launch with empty data directories starts from genesis. On restart, each
+shard resumes at its last block confirmed by the root chain. If you use
+`cluster mine`, wait for root confirmation before stopping the cluster so
+the newly accepted block remains on the canonical chain.
 
 For a separate local configuration, you can copy the three TOMLs to
 `qkc-data/local-config/`, edit the copies and launch with
@@ -160,7 +162,7 @@ Leave the master and shard 110002 mining locally with `POW_SIMULATE`.
 | `[Eth.Genesis.Config.QuarkChain]` | `ConsensusType` | `"POW_SIMULATE"` | `"POW_ETHASH"` |
 
 ```sh
-make cluster qkc
+make cluster
 build/bin/cluster --dev
 ```
 
@@ -169,7 +171,7 @@ one block with the CPU test client, then check the height again.
 
 ```sh
 cast block-number --rpc-url http://127.0.0.1:18545
-build/bin/qkc mine --rpc http://127.0.0.1:18545
+build/bin/cluster mine --rpc http://127.0.0.1:18545
 cast block-number --rpc-url http://127.0.0.1:18545
 ```
 

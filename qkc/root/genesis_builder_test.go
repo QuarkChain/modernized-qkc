@@ -29,8 +29,8 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/root"
 )
 
-func TestDevnetRootGenesisHash(t *testing.T) {
-	cfg, err := config.LoadMaster(filepath.Join("..", "config", "devnet", "master.toml"))
+func TestDevRootGenesisHash(t *testing.T) {
+	cfg, err := config.LoadMaster(filepath.Join("..", "config", "dev", "master.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,14 +40,14 @@ func TestDevnetRootGenesisHash(t *testing.T) {
 	}
 	want := common.HexToHash("0x0c376ca9f0f12c2be642e84a53ae7ae32103dca35c20eccc1a98414c02cecfb9")
 	if genesis.Hash() != want {
-		t.Fatalf("devnet genesis hash %s, want %s", genesis.Hash(), want)
+		t.Fatalf("dev genesis hash %s, want %s", genesis.Hash(), want)
 	}
 }
 
 func TestBuildRootGenesisChainIDOrder(t *testing.T) {
 	var first common.Hash
 	for i := 0; i < 2; i++ {
-		cfg, err := config.LoadMaster(filepath.Join("..", "config", "devnet", "master.toml"))
+		cfg, err := config.LoadMaster(filepath.Join("..", "config", "dev", "master.toml"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,7 +98,7 @@ func TestBuildRootGenesisInvalid(t *testing.T) {
 		{"invalid shard genesis", "invalid gas limit", func(c *config.MasterConfig) { c.Slaves[0].Genesis.GasLimit = 10000 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := config.LoadMaster(filepath.Join("..", "config", "devnet", "master.toml"))
+			cfg, err := config.LoadMaster(filepath.Join("..", "config", "dev", "master.toml"))
 			if err != nil {
 				t.Fatal(err)
 			}

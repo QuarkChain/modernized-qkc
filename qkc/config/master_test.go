@@ -21,7 +21,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -41,7 +40,7 @@ func writeMasterDeployment(t *testing.T, filename string, edit func(string) stri
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range []string{"master.toml", "slave-110001.toml", "slave-110002.toml"} {
-		data, err := os.ReadFile(filepath.Join("devnet", name))
+		data, err := os.ReadFile(filepath.Join("dev", name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,8 +61,7 @@ func writeMasterDeployment(t *testing.T, filename string, edit func(string) stri
 func TestLoadMaster(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
 		s = strings.Replace(s, `"slave-110001.toml", "slave-110002.toml"`, `"slave-110002.toml", "slave-110001.toml"`, 1)
-		// The simulated root can mine locally even with an external Ethash miner on shard 110001.
-		s = strings.Replace(s, "[Node]", "[Node]\nStartLocalMining = true\nSimulatedBlockTime = 17", 1)
+		s = strings.Replace(s, "SimulatedBlockTime = 10", "SimulatedBlockTime = 17", 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
 		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
 	})
@@ -108,42 +106,30 @@ func TestLoadMaster(t *testing.T) {
 }
 
 func TestDevPreset(t *testing.T) {
-	type deployment struct {
-		Node node.Config
-		Eth  ethconfig.Config
-		Root struct {
-			NetworkID    uint64
-			ShardConfigs []string
-			Genesis      *rootGenesisTOML
+	cfg, err := LoadMaster(filepath.Join("dev", "master.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, n node.Config, consensus params.ConsensusType, interval uint32) {
+		t.Helper()
+		if n.DataDir != "" || n.P2P.ListenAddr != "" || n.P2P.MaxPeers != 0 || !n.P2P.NoDial || !n.P2P.NoDiscovery {
+			t.Errorf("%s must run in memory with external P2P disabled", name)
+		}
+		if !n.StartLocalMining || consensus != params.ConsensusSimulate || n.SimulatedBlockTime != interval {
+			t.Errorf("%s must mine locally with POW_SIMULATE and a %ds block interval", name, interval)
 		}
 	}
-	read := func(dir, file string) deployment {
-		t.Helper()
-		spec := deployment{Node: node.DefaultConfig}
-		if err := load(filepath.Join(dir, file), &spec); err != nil {
+	check("master.toml", cfg.Node, cfg.Genesis.Config.ConsensusType, 10)
+	for _, slave := range cfg.Slaves {
+		var spec struct {
+			Node node.Config
+			Eth  ethconfig.Config
+		}
+		spec.Node = node.DefaultConfig
+		if err := load(slave.Path, &spec); err != nil {
 			t.Fatal(err)
 		}
-		return spec
-	}
-	master := read("devnet", "master.toml")
-	for _, file := range append([]string{"master.toml"}, master.Root.ShardConfigs...) {
-		want, got := read("devnet", file), read("dev", file)
-		want.Node.DataDir = ""
-		want.Node.StartLocalMining = true
-		want.Node.P2P.ListenAddr = ""
-		want.Node.P2P.MaxPeers = 0
-		want.Node.P2P.NoDial = true
-		want.Node.P2P.NoDiscovery = true
-		if file == "master.toml" {
-			want.Node.SimulatedBlockTime = 10
-			want.Root.Genesis.Config.ConsensusType = params.ConsensusSimulate
-		} else {
-			want.Node.SimulatedBlockTime = 3
-			want.Eth.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("dev/%s differs from the isolated devnet configuration", file)
-		}
+		check(slave.Path, spec.Node, spec.Eth.Genesis.Config.QuarkChain.ConsensusType, 3)
 	}
 }
 
@@ -173,7 +159,7 @@ func TestLoadMasterDiscovery(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := writeMasterDeployment(t, "master.toml", func(input string) string {
-				input = strings.Replace(input, `ListenAddr = ":30303"`, "ListenAddr = \":30303\"\nDiscAddr = \":30305\"", 1)
+				input = strings.Replace(input, `ListenAddr = ""`, "ListenAddr = \":30303\"\nDiscAddr = \":30305\"", 1)
 				input = strings.Replace(input, "NoDiscovery = true", "NoDiscovery = false", 1)
 				return strings.Replace(input, "BootstrapNodesV5 = []", "BootstrapNodesV5 = ["+strconv.Quote(test.seed)+"]", 1)
 			})
@@ -230,8 +216,8 @@ func TestInvalidMasterDeployment(t *testing.T) {
 		name, file, old, new, want string
 	}{
 		{"zero master network", masterFile, "NetworkID = 110000", "NetworkID = 0", "NetworkID must be positive"},
-		{"negative root simulated block time", masterFile, "[Node]", "[Node]\nSimulatedBlockTime = -1", "SimulatedBlockTime"},
-		{"oversized shard simulated block time", slaveFile, "[Node]", "[Node]\nSimulatedBlockTime = 4294967296", "SimulatedBlockTime"},
+		{"negative root simulated block time", masterFile, "SimulatedBlockTime = 10", "SimulatedBlockTime = -1", "SimulatedBlockTime"},
+		{"oversized shard simulated block time", slaveFile, "SimulatedBlockTime = 3", "SimulatedBlockTime = 4294967296", "SimulatedBlockTime"},
 		{"invalid master private host", masterFile, `PrivateHost = "127.0.0.1"`, `PrivateHost = "a b"`, "master private endpoint: PrivateHost"},
 		{"invalid master private RPC port", masterFile, "PrivatePort = 18491", "PrivatePort = 65536", "master private endpoint: PrivatePort"},
 		{"missing master private RPC port", masterFile, "PrivatePort = 18491", "", "master private endpoint: PrivatePort"},

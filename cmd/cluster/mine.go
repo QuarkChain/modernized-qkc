@@ -14,10 +14,9 @@
 // You should have received a copy of the GNU General Public License
 // along with go-ethereum. If not, see <http://www.gnu.org/licenses/>.
 
-package main
+//go:build unix
 
-// MILESTONE 1 TEST ONLY.
-// This CPU miner fetches, seals, and submits one shard block over RPC.
+package main
 
 import (
 	"errors"
