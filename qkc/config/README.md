@@ -14,7 +14,7 @@ the [test accounts](#test-accounts).
 
 To customize the cluster, copy the three TOMLs and run
 `cluster --config <path-to-master.toml>`. See the guide for
-[persistent storage](../docs/single-node-cluster-test-guide.md#stop-or-restart-the-cluster)
+[persistent storage](../docs/single-node-cluster-test-guide.md#restart-with-persistent-storage)
 and [external Ethash mining](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-shard-110001).
 
 Each node has its own IPC filename. Relative `Node.DataDir` values resolve from
