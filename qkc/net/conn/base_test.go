@@ -378,7 +378,16 @@ func serializerMissingCallback(missing string) *OpSerializer {
 // The registry itself does not carry request/response pairing information.
 func TestOpSerializerFor_WireRegistry(t *testing.T) {
 	covered := make(map[wire.ClusterOp]bool)
+	nonRPCOps := ClusterNonRPCOps()
 	for requestOp, ser := range ClusterSerializers() {
+		if _, nonRPC := nonRPCOps[requestOp]; nonRPC {
+			registered, err := wire.NewClusterMessage(wire.ClusterOp(requestOp))
+			if err != nil || reflect.TypeOf(ser.NewRequest()) != reflect.TypeOf(registered) {
+				t.Fatalf("invalid command serializer for 0x%x", requestOp)
+			}
+			covered[wire.ClusterOp(requestOp)] = true
+			continue
+		}
 		for _, tc := range []struct {
 			op      wire.ClusterOp
 			message any

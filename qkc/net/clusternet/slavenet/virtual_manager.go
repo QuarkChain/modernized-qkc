@@ -63,13 +63,20 @@ func (manager *VirtualConnManager) Create(cfg VirtualConnConfig) error {
 	go func() {
 		defer manager.handlerWaiters.Done()
 		<-peer.WaitUntilClosed()
-		// TODO: Report peer protocol violations to the master so it can close
-		// the corresponding PeerConn. Define how local failures affect the route.
+		// Destroy and shutdown detach routes first. Only a connection that closes
+		// while still registered needs a report to Master.
+		peerID := peer.ClusterPeerID()
 		manager.mu.Lock()
-		if manager.conns[peer.ClusterPeerID()] == peer {
-			delete(manager.conns, peer.ClusterPeerID())
+		registered := manager.conns[peerID] == peer
+		if registered {
+			delete(manager.conns, peerID)
 		}
 		manager.mu.Unlock()
+		if registered && cfg.MasterConn.IsActive() {
+			if err := cfg.MasterConn.SendClosePeer(peerID); err != nil {
+				peer.Logger().Warn("Failed to report closed virtual connection", "peer", peerID, "err", err)
+			}
+		}
 		peer.WaitHandlers()
 	}()
 	return nil

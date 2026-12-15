@@ -42,6 +42,9 @@ import (
 // remote chain ID. The owner admits reports after identity checks and slave
 // interconnection.
 type SlaveHandler interface {
+	// ClosePeer asks the backend to disconnect the target peer.
+	ClosePeer(peerID uint64)
+
 	AddShardBlockHeader(sourceChainID *big.Int, header *types.Header, coinbaseAmount *uint256.Int) error
 
 	// ForwardToPeer sends a frame using the source slave chain ID.
@@ -91,7 +94,9 @@ func NewSlaveConn(cfg SlaveConnConfig) (*SlaveConn, error) {
 	sc.BaseConn = conn.NewBaseConn(conn.Config{
 		Transport:   transport,
 		Serializers: conn.ClusterSerializers(),
+		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
+			byte(wire.ClusterOpClosePeerCommand):           sc.handleClosePeer,
 			byte(wire.ClusterOpAddShardBlockHeaderRequest): sc.handleAddShardBlockHeader,
 		},
 		Forwarder: sc.routeFrame,
@@ -301,6 +306,15 @@ func (sc *SlaveConn) routeFrame(frame wire.Frame) bool {
 }
 
 // -- Receive from slave: business handlers ------------------------------------
+
+func (sc *SlaveConn) handleClosePeer(req wire.SSZMessage) (wire.SSZMessage, error) {
+	command := req.(*wire.ClosePeerCommand)
+	if command.ClusterPeerID == 0 {
+		return nil, errors.New("cluster peer ID must not be zero")
+	}
+	sc.handler.ClosePeer(command.ClusterPeerID)
+	return nil, nil
+}
 
 func (sc *SlaveConn) handleAddShardBlockHeader(req wire.SSZMessage) (wire.SSZMessage, error) {
 	request := req.(*wire.AddShardBlockHeaderRequest)
