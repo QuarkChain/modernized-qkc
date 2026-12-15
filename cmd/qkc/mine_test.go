@@ -30,7 +30,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ethereum/go-ethereum/accounts/keystore"
+	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -45,7 +45,6 @@ import (
 )
 
 type testRootMiningAPI struct {
-	signer   common.Address
 	round    atomic.Uint64
 	accepted chan common.Hash
 }
@@ -63,22 +62,32 @@ func (api *testRootMiningAPI) GetWork(coinbase *common.Address) (*mining.RPCMini
 	if round >= 3 {
 		return nil, unavailableWork{}
 	}
-	return &mining.RPCMiningWork{
-		SealHash:    common.Hash{byte(round + 1)},
-		Number:      hexutil.Uint64(round + 1),
-		Difficulty:  (*hexutil.Big)(big.NewInt(100)),
-		DiffDivider: 100,
-	}, nil
+	work := &mining.RPCMiningWork{
+		SealHash:   common.Hash{byte(round + 1)},
+		Number:     hexutil.Uint64(round + 1),
+		Difficulty: (*hexutil.Big)(big.NewInt(100)),
+	}
+	if round < 2 { // The last block has no staking discount.
+		work.DiffDivider = 100
+	}
+	return work, nil
 }
 
-func (api *testRootMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _ common.Hash, signature hexutil.Bytes) (bool, error) {
+func (api *testRootMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _ common.Hash, signature *hexutil.Bytes) (bool, error) {
 	round := api.round.Load()
 	if hash != (common.Hash{byte(round + 1)}) {
 		return false, fmt.Errorf("unexpected work hash %s", hash)
 	}
-	key, err := crypto.SigToPub(hash[:], signature)
-	if err != nil || crypto.PubkeyToAddress(*key) != api.signer {
-		return false, fmt.Errorf("work was not signed by the configured signer")
+	if round < 2 {
+		if signature == nil {
+			return false, fmt.Errorf("missing signature for discounted work")
+		}
+		key, err := crypto.SigToPub(hash[:], *signature)
+		if err != nil || crypto.PubkeyToAddress(*key) != utils.DeveloperAddr {
+			return false, fmt.Errorf("work was not signed by the Geth developer account")
+		}
+	} else if signature != nil {
+		return false, fmt.Errorf("unexpected signature for full-difficulty work")
 	}
 	api.round.Add(1)
 	if round == 0 {
@@ -89,17 +98,7 @@ func (api *testRootMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _
 }
 
 func TestMineRootLoop(t *testing.T) {
-	dir := t.TempDir()
-	keys := keystore.NewKeyStore(dir, keystore.LightScryptN, keystore.LightScryptP)
-	signer, err := keys.NewAccount("test-password")
-	if err != nil {
-		t.Fatal(err)
-	}
-	passwordFile := filepath.Join(dir, "password")
-	if err := os.WriteFile(passwordFile, []byte("test-password\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	api := &testRootMiningAPI{signer: signer.Address, accepted: make(chan common.Hash, 2)}
+	api := &testRootMiningAPI{accepted: make(chan common.Hash, 2)}
 	server := rpc.NewServer()
 	defer server.Stop()
 	if err := server.RegisterName("root", api); err != nil {
@@ -113,8 +112,7 @@ func TestMineRootLoop(t *testing.T) {
 	app := &cli.App{Commands: []*cli.Command{mineCommand}, Writer: &output}
 	done := make(chan error, 1)
 	go func() {
-		done <- app.RunContext(ctx, []string{"qkc", "mine", "--root", "--loop", "--rpc", http.URL,
-			"--signer-keystore", signer.URL.Path, "--signer-password-file", passwordFile})
+		done <- app.RunContext(ctx, []string{"qkc", "mine", "--root", "--loop", "--rpc", http.URL})
 	}()
 	for _, want := range []common.Hash{{2}, {3}} {
 		select {

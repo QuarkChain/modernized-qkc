@@ -23,23 +23,20 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/ethereum/go-ethereum/accounts/keystore"
+	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	posw "github.com/ethereum/go-ethereum/consensus/poswshard"
-	"github.com/ethereum/go-ethereum/console/prompt"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/qkc/mining"
@@ -53,10 +50,8 @@ var mineCommand = &cli.Command{
 	Flags: []cli.Flag{
 		&cli.StringFlag{Name: "rpc", Value: "http://127.0.0.1:18545", Usage: "Mining RPC endpoint (default with --root: http://127.0.0.1:18391)"},
 		&cli.StringFlag{Name: "coinbase", Value: "0x2222222222222222222222222222222222222222", Usage: "Mining reward recipient"},
-		&cli.BoolFlag{Name: "root", Usage: "Mine a root block using the master RPC"},
+		&cli.BoolFlag{Name: "root", Usage: "Mine a root block via the master RPC, signing discounted work with the public Geth developer key (test only)"},
 		&cli.BoolFlag{Name: "loop", Usage: "Keep mining root blocks until stopped (requires --root)"},
-		&cli.PathFlag{Name: "signer-keystore", Usage: "Encrypted keystore file for the root PoSW signer"},
-		&cli.PathFlag{Name: "signer-password-file", Usage: "Password file for the root PoSW signer"},
 	},
 	Action: runMine,
 }
@@ -66,12 +61,8 @@ func runMine(ctx *cli.Context) error {
 		return errors.New("mine takes no positional arguments")
 	}
 	root, loop := ctx.Bool("root"), ctx.Bool("loop")
-	keyFile, passwordFile := ctx.Path("signer-keystore"), ctx.Path("signer-password-file")
-	if !root && (loop || keyFile != "" || passwordFile != "") {
-		return errors.New("--loop and signer options require --root")
-	}
-	if keyFile == "" && passwordFile != "" {
-		return errors.New("--signer-password-file requires --signer-keystore")
+	if loop && !root {
+		return errors.New("--loop requires --root")
 	}
 	var coinbase *common.Address
 	if !root || ctx.IsSet("coinbase") {
@@ -81,14 +72,6 @@ func runMine(ctx *cli.Context) error {
 		}
 		parsed := common.HexToAddress(address)
 		coinbase = &parsed
-	}
-	var signer *ecdsa.PrivateKey
-	if keyFile != "" {
-		var err error
-		signer, err = loadMiningSigner(keyFile, passwordFile)
-		if err != nil {
-			return err
-		}
 	}
 	endpoint, namespace := ctx.String("rpc"), "qkc"
 	if root {
@@ -107,7 +90,7 @@ func runMine(ctx *cli.Context) error {
 	// SearchNonce only needs the Ethash cache; mining parameters come from RPC.
 	pow := &posw.PoSW{EthashVerifier: posw.NewEthashVerifier()}
 	defer pow.Close()
-	miner := &rpcMiner{client: client, pow: pow, namespace: namespace, coinbase: coinbase, signer: signer, output: ctx.App.Writer}
+	miner := &rpcMiner{client: client, pow: pow, namespace: namespace, coinbase: coinbase, output: ctx.App.Writer}
 	err = miner.mine(signalCtx, loop)
 	if loop && signalCtx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
 		return nil
@@ -120,7 +103,6 @@ type rpcMiner struct {
 	pow       *posw.PoSW
 	namespace string
 	coinbase  *common.Address
-	signer    *ecdsa.PrivateKey
 	output    io.Writer
 }
 
@@ -172,7 +154,7 @@ func (m *rpcMiner) getWork(ctx context.Context) (*mining.RPCMiningWork, error) {
 // serves a different seal hash. A poll that returns the same hash keeps the search.
 func (m *rpcMiner) mineWork(ctx context.Context, work *mining.RPCMiningWork, refresh <-chan time.Time) (*mining.RPCMiningWork, error) {
 	difficulty := work.Difficulty.ToInt()
-	sign := m.signer != nil && work.DiffDivider != 0
+	sign := m.namespace == "root" && work.DiffDivider != 0
 	if sign {
 		difficulty = posw.DiscountDifficulty(uint64(work.DiffDivider), difficulty)
 	}
@@ -215,7 +197,7 @@ func (m *rpcMiner) submitWork(ctx context.Context, work *mining.RPCMiningWork, n
 	fmt.Fprintf(m.output, "seal: nonce=%d mixhash=%s\n", nonce.Uint64(), mixHash.TerminalString())
 	args := []any{work.SealHash, nonce, mixHash}
 	if sign {
-		signature, err := crypto.Sign(work.SealHash[:], m.signer)
+		signature, err := crypto.Sign(work.SealHash[:], utils.DeveloperKey)
 		if err != nil {
 			return fmt.Errorf("sign work: %w", err)
 		}
@@ -235,29 +217,4 @@ func (m *rpcMiner) submitWork(ctx context.Context, work *mining.RPCMiningWork, n
 func isWorkUnavailable(err error) bool {
 	var rpcErr rpc.Error
 	return errors.As(err, &rpcErr) && rpcErr.ErrorCode() == mining.MiningWorkUnavailableCode
-}
-
-func loadMiningSigner(keyFile, passwordFile string) (*ecdsa.PrivateKey, error) {
-	keyJSON, err := os.ReadFile(keyFile)
-	if err != nil {
-		return nil, fmt.Errorf("read signer keystore: %w", err)
-	}
-	var password string
-	if passwordFile == "" {
-		password, err = prompt.Stdin.PromptPassword("Root PoSW signer password: ")
-		if err != nil {
-			return nil, fmt.Errorf("read signer password: %w", err)
-		}
-	} else {
-		data, err := os.ReadFile(passwordFile)
-		if err != nil {
-			return nil, fmt.Errorf("read signer password: %w", err)
-		}
-		password = strings.TrimRight(string(data), "\r\n")
-	}
-	key, err := keystore.DecryptKey(keyJSON, password)
-	if err != nil {
-		return nil, fmt.Errorf("decrypt signer keystore: %w", err)
-	}
-	return key.PrivateKey, nil
 }

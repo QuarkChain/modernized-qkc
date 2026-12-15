@@ -108,9 +108,9 @@ With [external mining](#external-mining) enabled, it exposes these methods.
 
 Unsigned work uses the base difficulty. An authorized signer can sign the raw
 `sealHash` and use `max(1, difficulty / diffDivider)` when a divider is present.
-The CPU client accepts `--coinbase` to override the recipient and
-`--signer-keystore` for the registered PoSW signer's encrypted key file.
-It prompts for the password unless you supply `--signer-password-file`.
+For [local PoSW tests](../docs/single-node-cluster-test-guide.md#test-root-posw-mining),
+`qkc mine --root` signs discounted work with the [public Geth developer key](#test-accounts).
+Use `--coinbase` to select a staking account that authorizes this signer.
 
 Fetch and submit work on the same master because it caches candidates in memory.
 JSON-RPC error `-32020` means the chain is unavailable or the work is stale

@@ -207,3 +207,70 @@ The client should print `accepted: number=1`. To keep mining, run
 
 After the test, stop the cluster and restore
 `StartLocalMining = true` and `ConsensusType = "POW_SIMULATE"`.
+
+## Test root PoSW mining
+
+Stop the cluster and leave both shards on their default `dev` settings.
+In [qkc/config/dev/master.toml](../config/dev/master.toml), set
+`StartLocalMining = false` under `[Node]` and `ConsensusType = "POW_ETHASH"`
+under `[Root.Genesis.Config]`. In `[Root.Genesis.Config.PoSW]`, replace
+`StakingEnabled = false` with these lines.
+
+```toml
+StakingEnabled = true
+WindowSize = 10
+StakePerBlock = "1000000000000000000"
+DiffDivider = 10
+```
+
+Start a fresh in-memory cluster.
+
+```sh
+make cluster qkc
+build/bin/cluster --dev
+```
+
+### Stake 1 QKC on shard 110001
+
+After `Cluster ready`, use a second terminal to send 1 QKC (`1ether` in
+`cast` units) to the root staking contract. Use the [public Geth developer
+account](../config/README.md#test-accounts) for local testing only.
+
+```sh
+STAKER_KEY=0xb71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291
+STAKER=$(cast wallet address --private-key "$STAKER_KEY")
+cast send 0x514b430000000000000000000000000000000001 --value 1ether \
+  --rpc-url http://127.0.0.1:18545 --private-key "$STAKER_KEY" \
+  --gas-limit 100000 --gas-price 2gwei --priority-gas-price 2gwei
+```
+
+### Confirm the stake and mine a signed root block
+
+Wait for `status 1 (success)`. In the same terminal, mine with the default
+coinbase to confirm the deposit. Repeat these commands until `root_getWork`
+returns `"diffDivider":"0xa"` for the staking account.
+
+```sh
+build/bin/qkc mine --root
+cast rpc root_getWork "$STAKER" --rpc-url http://127.0.0.1:18391
+```
+
+Now mine with the staking account as coinbase. The depositor is the default
+signer, so the miner's built-in Geth developer key can sign this work.
+
+```sh
+build/bin/qkc mine --root --coinbase "$STAKER"
+```
+
+The miner should print one tenth of the base difficulty, rounded down
+(e.g. `difficulty=102` for 1024), then `accepted: number=...`. Check that
+the latest header shows the staking address and a nonzero signature.
+
+```sh
+cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
+  | jq '{miner, signature}'
+```
+
+After the test, stop the cluster. Restore `StartLocalMining = true`,
+`ConsensusType = "POW_SIMULATE"` and `StakingEnabled = false`, then remove
+`WindowSize`, `StakePerBlock` and `DiffDivider`.
