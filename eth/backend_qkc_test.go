@@ -43,6 +43,7 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/shard"
+	"github.com/ethereum/go-ethereum/qkc/slave"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/ethereum/go-ethereum/triedb/pathdb"
@@ -596,10 +597,10 @@ func TestSyncShardBlocksRejectsInvalidReplies(t *testing.T) {
 			if name == "duplicate request" {
 				hashes = []common.Hash{blocks[0].Hash(), blocks[0].Hash()}
 			}
-			if err := backend.SyncShardBlocks(t.Context(), hashes, 42); err == nil || errors.Is(err, shard.ErrSyncPeer) != (name != "cluster failure") {
+			if err := backend.SyncShardBlocks(t.Context(), hashes, 42); err == nil || errors.Is(err, slave.ErrSyncPeer) != (name != "cluster failure") {
 				t.Fatalf("incorrect peer/local classification: %v", err)
 			}
-			if calls > syncBlockAttempts || backend.Shard().CurrentBlock().Hash() != backend.BlockChain().Genesis().Hash() {
+			if calls > 3 || backend.Shard().CurrentBlock().Hash() != backend.BlockChain().Genesis().Hash() {
 				t.Fatal("exceeded request budget or imported an incomplete/invalid batch")
 			}
 			if name == "duplicate request" && calls != 0 {
@@ -643,7 +644,7 @@ func TestSyncShardBlocksPreservesProgress(t *testing.T) {
 			if canceled {
 				failure = context.Canceled
 			}
-			if !errors.Is(err, failure) || errors.Is(err, shard.ErrSyncPeer) {
+			if !errors.Is(err, failure) || errors.Is(err, slave.ErrSyncPeer) {
 				t.Fatalf("local failure misclassified: %v", err)
 			}
 			for i, block := range blocks {
@@ -688,7 +689,7 @@ func TestSyncShardBlocksCancelsDownload(t *testing.T) {
 	cancel()
 	select {
 	case err := <-result:
-		if !errors.Is(err, context.Canceled) || errors.Is(err, shard.ErrSyncPeer) {
+		if !errors.Is(err, context.Canceled) || errors.Is(err, slave.ErrSyncPeer) {
 			t.Fatalf("cancellation misclassified as peer failure: %v", err)
 		}
 	case <-time.After(5 * time.Second):
@@ -703,7 +704,7 @@ func TestSyncShardBlocksCancelsDownload(t *testing.T) {
 				return []*types.Block{nil}, nil
 			},
 		}
-		if err := backend.SyncShardBlocks(replyCtx, []common.Hash{{1}}, 42); !errors.Is(err, context.Canceled) || errors.Is(err, shard.ErrSyncPeer) {
+		if err := backend.SyncShardBlocks(replyCtx, []common.Hash{{1}}, 42); !errors.Is(err, context.Canceled) || errors.Is(err, slave.ErrSyncPeer) {
 			t.Fatalf("canceled response misclassified as peer failure: %v", err)
 		}
 	})

@@ -31,23 +31,6 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/shard"
 )
 
-// shardSyncBlockAttempts bounds requests per block batch, including the initial request.
-const shardSyncBlockAttempts = 3
-
-// syncBackend exposes the shard's stored history and existing import pipeline.
-type syncBackend interface {
-	// CurrentBlock supplies the initial canonical tip for the fixed fork floor.
-	CurrentBlock() *types.Header
-	// GetShardHeader finds stored ancestors on either canonical or side branches.
-	GetShardHeader(common.Hash) *types.Header
-	// GetShardBlock supplies locally stored bodies.
-	GetShardBlock(common.Hash) *types.Block
-	// HasRootBlock checks availability; root ancestry is validated during import.
-	HasRootBlock(common.Hash) bool
-	// AddShardBlock validates and imports, then delivers deposits and reports to master.
-	AddShardBlock(context.Context, *types.Block) error
-}
-
 // verifier borrows the existing PoSW engine's state-free Ethash verifier.
 // It deliberately excludes VerifySeal, which reads actual parent-state stakes.
 // A nil verifier skips seal prechecks for simulation.
@@ -297,68 +280,11 @@ func (t *SyncTask) downloadHeaders(ctx context.Context, anchor *types.Header) ([
 	return headers, nil
 }
 
-// downloadBlocks reuses local bodies and only requests missing hashes. A batch
-// is returned in header order after it is complete, never partially imported.
+// downloadBlocks converts the checked header path to hashes for the shared downloader.
 func (t *SyncTask) downloadBlocks(ctx context.Context, headers []*types.Header) ([]*types.Block, error) {
-	blocks := make([]*types.Block, len(headers))
-	// Keep each missing hash's original position so response order cannot
-	// change import order, and local bodies can participate in the same batch.
-	missing := make(map[common.Hash]int, len(headers))
+	hashes := make([]common.Hash, len(headers))
 	for i, header := range headers {
-		hash := header.Hash()
-		if block := t.chain.GetShardBlock(hash); block != nil {
-			if block.Hash() != hash {
-				return nil, errors.New("stored shard block has the wrong hash")
-			}
-			blocks[i] = block
-		} else {
-			missing[hash] = i
-		}
+		hashes[i] = header.Hash()
 	}
-	for attempt := 0; len(missing) > 0 && attempt < shardSyncBlockAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		hashes := make([]common.Hash, 0, len(missing))
-		// Partial replies leave only unresolved hashes for the next request.
-		for hash := range missing {
-			hashes = append(hashes, hash)
-		}
-		requestCtx, cancel := context.WithTimeout(ctx, qkc.SyncTimeout)
-		received, err := t.client.SendGetShardBlocks(requestCtx, t.peerID, hashes)
-		cancel()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, fmt.Errorf("download shard blocks: %w", err)
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if len(received) == 0 {
-			// Stop immediately instead of spending the remaining budget without progress.
-			return nil, errors.New("shard block download made no progress")
-		}
-		if len(received) > len(missing) {
-			return nil, errors.New("too many shard blocks")
-		}
-		for _, block := range received {
-			if block == nil {
-				return nil, errors.New("nil shard block")
-			}
-			hash := block.Hash()
-			index, ok := missing[hash]
-			if !ok {
-				return nil, errors.New("unexpected or duplicate shard block")
-			}
-			blocks[index] = block
-			// Removing accepted hashes also rejects duplicates within or across replies.
-			delete(missing, hash)
-		}
-	}
-	if len(missing) != 0 {
-		return nil, fmt.Errorf("shard block download incomplete after %d requests: %d missing", shardSyncBlockAttempts, len(missing))
-	}
-	return blocks, nil
+	return DownloadShardBlocks(ctx, hashes, t.peerID, t.chainID, t.client, t.chain)
 }

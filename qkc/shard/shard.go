@@ -42,11 +42,6 @@ import (
 
 var _ mining.MinerBackend = (*Shard)(nil)
 
-// ErrSyncPeer identifies download timeouts and invalid peer responses.
-// Import, storage, delivery and reporting failures retain their original errors;
-// the RPC adapter must preserve this distinction without closing MasterConn.
-var ErrSyncPeer = errors.New("shard sync peer failure")
-
 // Shard imports blocks, sends cross-shard lists and reports headers to master.
 // ShardChain handles chain rules, root confirmations, and head selection.
 //
