@@ -29,7 +29,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
-	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
@@ -272,20 +271,6 @@ func (s *Service) SendShardBlockHeaderToMaster(ctx context.Context, header *type
 		return errors.New("master connection is not established")
 	}
 	return master.SendAddShardBlockHeader(ctx, header, amount)
-}
-
-// RequestPeerDisconnect sends a disconnection request to Master.
-func (s *Service) RequestPeerDisconnect(peerID uint64) error {
-	s.mu.Lock()
-	master, stopping := s.master, s.stopping
-	s.mu.Unlock()
-	if stopping {
-		return conn.ErrConnectionClosed
-	}
-	if master == nil {
-		return errors.New("master connection is not established")
-	}
-	return master.SendClosePeer(peerID)
 }
 
 // BroadcastNewTip schedules best-effort delivery to active virtual peers,

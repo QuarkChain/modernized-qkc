@@ -225,7 +225,7 @@ func TestVirtualConnCloseReports(t *testing.T) {
 		if ack := virtualRead(t, remote); ack.Opcode != byte(wire.ClusterOpDestroyVirtualConnResponse) || ack.RPCID != 1 {
 			t.Fatalf("unexpected destroy ACK: %+v", ack)
 		}
-		// Normal destruction and shutdown must not send a close command.
+		// Normal destruction must not send a close command.
 		if err := service.CreateVirtualConn(peerID); err != nil {
 			t.Fatal(err)
 		}
@@ -236,19 +236,23 @@ func TestVirtualConnCloseReports(t *testing.T) {
 		if err := service.CreateVirtualConn(peerID); err != nil {
 			t.Fatal(err)
 		}
-		sent := make(chan error, 1)
-		go func() { sent <- service.RequestPeerDisconnect(peerID) }()
-		frame = virtualRead(t, remote)
-		if err := <-sent; err != nil {
-			t.Fatal(err)
+		// Closing a registered route directly must report its peer exactly once.
+		peer := manager.Lookup(peerID)
+		peer.Close()
+		peer.Close()
+		synctest.Wait()
+		if manager.Lookup(peerID) != nil {
+			t.Fatal("closed route still registered")
 		}
+		frame = virtualRead(t, remote)
 		if frame.ClusterPeerID != 0 || frame.RPCID != 0 || frame.Opcode != byte(wire.ClusterOpClosePeerCommand) || command.UnmarshalSSZ(frame.Payload) != nil || command.ClusterPeerID != peerID {
-			t.Fatalf("invalid explicit close report: %+v", frame)
+			t.Fatalf("invalid report after local close: %+v", frame)
 		}
 		virtualSend(t, remote, 0, byte(wire.ClusterOpDestroyVirtualConnRequest), 3, destroy)
 		if ack := virtualRead(t, remote); ack.Opcode != byte(wire.ClusterOpDestroyVirtualConnResponse) || ack.RPCID != 3 {
-			t.Fatalf("unexpected frame after explicit close: %+v", ack)
+			t.Fatalf("unexpected frame after local close: %+v", ack)
 		}
+		// Shutdown must not send a close command.
 		if err := service.CreateVirtualConn(peerID); err != nil {
 			t.Fatal(err)
 		}

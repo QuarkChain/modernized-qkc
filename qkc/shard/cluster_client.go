@@ -31,11 +31,6 @@ import (
 // or wire-message encoders.
 // Implementations must support concurrent calls and honor context cancellation and deadlines.
 type ClusterClient interface {
-	// RequestPeerDisconnect asks Master to disconnect the peer and clean up its virtual routes.
-	// A nil error means the command was sent, not that cleanup has completed.
-	// A delayed request still applies if the peer reconnects with the same ID.
-	RequestPeerDisconnect(peerID uint64) error
-
 	// BroadcastXShardTxList delivers depositTxList from shardBlockHash to the
 	// hosts serving chainID. An empty transaction list still advances that
 	// chain's inbox cursor. A send failure, a nonzero remote ErrorCode

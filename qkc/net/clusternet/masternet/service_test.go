@@ -184,37 +184,6 @@ func (b *closePeerBackend) ClosePeer(peerID uint64) {
 	b.closed <- peerID
 }
 
-func TestServiceRequestPeerDisconnectFromSlave(t *testing.T) {
-	slaves, _, cfg := serviceCluster(t, 1)
-	backend := &closePeerBackend{closed: make(chan uint64, 1)}
-	master := newServiceForTest(t, cfg, backend)
-	const peerID uint64 = 7
-	if err := slaves[0].RequestPeerDisconnect(peerID); err == nil {
-		t.Fatal("RequestPeerDisconnect succeeded before master connected")
-	}
-	if err := startAndWait(t, master); err != nil {
-		t.Fatal(err)
-	}
-	if err := slaves[0].RequestPeerDisconnect(0); err == nil {
-		t.Fatal("RequestPeerDisconnect accepted zero peer ID")
-	}
-	if err := slaves[0].RequestPeerDisconnect(peerID); err != nil {
-		t.Fatal(err)
-	}
-	ctx := slaveTestContext(t)
-	select {
-	case got := <-backend.closed:
-		if got != peerID {
-			t.Fatalf("closed peer %d, want %d", got, peerID)
-		}
-	case <-ctx.Done():
-		t.Fatal("RequestPeerDisconnect did not reach backend")
-	}
-	if err := master.Ping(ctx, testRoot(1)); err != nil {
-		t.Fatalf("cluster RPC after RequestPeerDisconnect: %v", err)
-	}
-}
-
 func TestServiceReportsVirtualPeerFailure(t *testing.T) {
 	_, _, cfg := serviceCluster(t, 2)
 	backend := &closePeerBackend{closed: make(chan uint64, 1)}

@@ -30,10 +30,6 @@ import (
 
 type SlaveClientAdapter struct{}
 
-func (SlaveClientAdapter) RequestPeerDisconnect(uint64) error {
-	panic("unexpected RequestPeerDisconnect")
-}
-
 func (SlaveClientAdapter) BroadcastXShardTxList(context.Context, *big.Int, common.Hash, []*types.DepositTx) error {
 	panic("unexpected BroadcastXShardTxList")
 }
