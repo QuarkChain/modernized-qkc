@@ -48,7 +48,7 @@ var m1Command = &cli.Command{
 	Usage: "Start local shards with manually triggered offline root confirmations",
 	Flags: []cli.Flag{
 		&cli.StringSliceFlag{Name: "config", Value: cli.NewStringSlice(
-			"qkc/config/devnet/slave-100001.toml",
+			"qkc/config/devnet/slave-110001.toml",
 		), Usage: "Native geth slave TOML (repeat for each shard)"},
 	},
 	Action:      runM1,

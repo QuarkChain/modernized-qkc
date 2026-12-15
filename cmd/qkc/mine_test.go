@@ -48,7 +48,7 @@ func m1TestConfig(t *testing.T, chainID int) string {
 	text = strings.Replace(text, "[Eth]", "[Eth]\nDatabaseCache = 16\nTrieCleanCache = 16\nTrieDirtyCache = 16\nSnapshotCache = 0", 1)
 	text = strings.Replace(text, fmt.Sprintf("DataDir = %q", fmt.Sprintf("./qkc-data/devnet/shard-%d", chainID)), fmt.Sprintf("DataDir = %q", dir), 1)
 	text = strings.Replace(text, fmt.Sprintf("IPCPath = %q", fmt.Sprintf("qkc-shard-%d.ipc", chainID)), `IPCPath = ""`, 1)
-	text = strings.Replace(text, fmt.Sprintf("HTTPPort = %d", 18545+chainID-100001), "HTTPPort = 0", 1)
+	text = strings.Replace(text, fmt.Sprintf("HTTPPort = %d", 18545+chainID-110001), "HTTPPort = 0", 1)
 	path := filepath.Join(dir, "slave.toml")
 	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func m1TestConfig(t *testing.T, chainID int) string {
 }
 
 func TestMine(t *testing.T) {
-	path := m1TestConfig(t, 100001)
+	path := m1TestConfig(t, 110001)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +149,7 @@ func TestM1RejectsNonGenesisShard(t *testing.T) {
 		t.Cleanup(func() { stack.Close() })
 		return backend
 	}
-	minedPath := m1TestConfig(t, 100002) // Simulated PoW.
+	minedPath := m1TestConfig(t, 110002) // Simulated PoW.
 	var minedHead common.Hash
 	if !t.Run("mine one block", func(t *testing.T) {
 		backend := start(t, minedPath)
@@ -169,10 +169,10 @@ func TestM1RejectsNonGenesisShard(t *testing.T) {
 		return
 	}
 
-	fresh := start(t, m1TestConfig(t, 100001))
+	fresh := start(t, m1TestConfig(t, 110001))
 	mined := start(t, minedPath)
 	_, err := initM1Shards([]*eth.Ethereum{fresh, mined})
-	if err == nil || !strings.Contains(err.Error(), "shard 100002 is at block 1") {
+	if err == nil || !strings.Contains(err.Error(), "shard 110002 is at block 1") {
 		t.Fatalf("expected startup to reject the mined shard, got %v", err)
 	}
 	if tip := fresh.Shard().RootTip(); tip != (common.Hash{}) {

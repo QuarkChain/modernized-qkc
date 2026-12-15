@@ -43,6 +43,11 @@ type RootChainReader interface {
 	// Keys are decimal chain IDs (chainID.String()). The map is read-only.
 	GetLastConfirmedShardBlocks(rootHash common.Hash) (map[string]common.Hash, error)
 
+	// HasValidatedShardBlock reports whether master has a shard validation report,
+	// meaning the shard has validated and successfully inserted the block. It
+	// checks only record existence, including zero income; storage errors propagate.
+	HasValidatedShardBlock(hash common.Hash) (bool, error)
+
 	// GetShardBlockCoinbaseAmount returns after-tax miner income by block hash.
 	// The amount is available only after an authorized node for the configured
 	// shard has validated and successfully inserted the block. It need not be
