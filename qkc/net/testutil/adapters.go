@@ -30,6 +30,8 @@ import (
 
 type SlaveClientAdapter struct{}
 
+func (SlaveClientAdapter) RequestClosePeer(uint64) error { panic("unexpected RequestClosePeer") }
+
 func (SlaveClientAdapter) BroadcastXShardTxList(context.Context, *big.Int, common.Hash, []*types.DepositTx) error {
 	panic("unexpected BroadcastXShardTxList")
 }
@@ -125,6 +127,8 @@ func (MasterCommHandlerAdapter) CreateVirtualConn(uint64) error {
 func (MasterCommHandlerAdapter) DestroyVirtualConn(uint64) { panic("unexpected DestroyVirtualConn") }
 
 type SlaveHandlerAdapter struct{}
+
+func (SlaveHandlerAdapter) ClosePeer(uint64) { panic("unexpected ClosePeer") }
 
 func (SlaveHandlerAdapter) AddShardBlockHeader(*big.Int, *types.Header, *uint256.Int) error {
 	panic("unexpected AddShardBlockHeader")

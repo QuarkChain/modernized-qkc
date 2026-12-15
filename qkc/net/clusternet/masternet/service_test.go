@@ -171,6 +171,85 @@ func newServiceForTest(t *testing.T, cfg ServiceConfig, backend MasterBackend) *
 	return s
 }
 
+type closePeerBackend struct {
+	testutil.SlaveHandlerAdapter
+	closed      chan uint64
+	beforeClose func()
+}
+
+func (b *closePeerBackend) ClosePeer(peerID uint64) {
+	if b.beforeClose != nil {
+		b.beforeClose()
+	}
+	b.closed <- peerID
+}
+
+func TestServiceRequestClosePeerFromSlave(t *testing.T) {
+	slaves, _, cfg := serviceCluster(t, 1)
+	backend := &closePeerBackend{closed: make(chan uint64, 1)}
+	master := newServiceForTest(t, cfg, backend)
+	const peerID uint64 = 7
+	if err := slaves[0].RequestClosePeer(peerID); err == nil {
+		t.Fatal("RequestClosePeer succeeded before master connected")
+	}
+	if err := startAndWait(t, master); err != nil {
+		t.Fatal(err)
+	}
+	if err := slaves[0].RequestClosePeer(0); err == nil {
+		t.Fatal("RequestClosePeer accepted zero peer ID")
+	}
+	if err := slaves[0].RequestClosePeer(peerID); err != nil {
+		t.Fatal(err)
+	}
+	ctx := slaveTestContext(t)
+	select {
+	case got := <-backend.closed:
+		if got != peerID {
+			t.Fatalf("closed peer %d, want %d", got, peerID)
+		}
+	case <-ctx.Done():
+		t.Fatal("RequestClosePeer did not reach backend")
+	}
+	if err := master.Ping(ctx, testRoot(1)); err != nil {
+		t.Fatalf("cluster RPC after RequestClosePeer: %v", err)
+	}
+}
+
+func TestServiceReportsVirtualPeerFailure(t *testing.T) {
+	_, _, cfg := serviceCluster(t, 2)
+	backend := &closePeerBackend{closed: make(chan uint64, 1)}
+	master := newServiceForTest(t, cfg, backend)
+	if err := startAndWait(t, master); err != nil {
+		t.Fatal(err)
+	}
+	ctx := slaveTestContext(t)
+	const peerID = 7
+	if err := master.CreateVirtualConn(ctx, peerID); err != nil {
+		t.Fatal(err)
+	}
+	// RPC ID zero is illegal for a shard query and must close only its peer.
+	if err := master.ForwardToSlave(cfg.SlaveInfos[0].ChainID, &wire.ClusterFrame{
+		ClusterPeerID: peerID, Opcode: byte(wire.CommandOpGetShardBlocksRequest),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-backend.closed:
+		if got != peerID {
+			t.Fatalf("reported peer %d, want %d", got, peerID)
+		}
+	case <-ctx.Done():
+		t.Fatal("virtual peer failure did not reach Master backend")
+	}
+	// Peer cleanup removes routes on every slave while cluster RPCs stay usable.
+	if err := master.DestroyVirtualConn(ctx, peerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := master.Ping(ctx, testRoot(1)); err != nil {
+		t.Fatalf("cluster RPC after virtual peer failure: %v", err)
+	}
+}
+
 func TestServiceConfig(t *testing.T) {
 	base := func() ServiceConfig {
 		return ServiceConfig{SlaveInfos: []qkcnet.SlaveInfo{{Host: "localhost", Port: 1234, ChainID: big.NewInt(1)}}, ConfiguredChainIDs: []*big.Int{big.NewInt(1)}, Shutdown: noopShutdown}

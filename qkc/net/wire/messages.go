@@ -109,6 +109,12 @@ type DestroyVirtualConnRequest struct {
 // Previously started peer handlers and writes may still be finishing.
 type DestroyVirtualConnResponse struct{}
 
+// ClosePeerCommand asks Master to disconnect the target peer.
+// The frame's ClusterPeerID and RPC ID are zero. There is no response.
+type ClosePeerCommand struct {
+	ClusterPeerID uint64
+}
+
 // AddShardBlockHeaderRequest reports an accepted shard block to Master.
 // ShardBlockHeader carries an RLP-encoded geth header.
 type AddShardBlockHeaderRequest struct {
