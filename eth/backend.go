@@ -390,7 +390,12 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 			log.Warn("Sanitizing invalid txpool journal time", "provided", rejournal, "updated", time.Second)
 			rejournal = time.Second
 		}
-		eth.localTxTracker = locals.New(config.TxPool.Journal, rejournal, eth.blockchain.Config(), eth.txPool)
+		var localPool locals.TxPool = eth.txPool
+		if eth.isQKC() {
+			// Retried local transactions use the same relay path as RPC submissions.
+			localPool = qkcLocalTxPool{TxPool: eth.txPool, backend: eth}
+		}
+		eth.localTxTracker = locals.New(config.TxPool.Journal, rejournal, eth.blockchain.Config(), localPool)
 		stack.RegisterLifecycle(eth.localTxTracker)
 	}
 

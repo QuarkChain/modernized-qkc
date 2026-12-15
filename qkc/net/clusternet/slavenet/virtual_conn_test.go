@@ -223,7 +223,13 @@ func TestVirtualConnConstruction(t *testing.T) {
 	if peer.ClusterPeerID() != 7 || peer.RemoteAddr() != master.RemoteAddr() {
 		t.Fatal("incorrect identity")
 	}
-	if err := peer.SendTransactions(nil); !errors.Is(err, conn.ErrNotActive) {
+	// Empty batches can be skipped even before the connection is active.
+	require.NoError(t, peer.SendTransactions(nil))
+	// A direct caller can bypass the pool's transaction size limit.
+	oversized := types.NewTx(&types.LegacyTx{Data: make([]byte, maxTransactionBatchSize)})
+	require.ErrorContains(t, peer.SendTransactions(types.Transactions{oversized}), "byte broadcast limit")
+	txs := types.Transactions{types.NewTx(&types.LegacyTx{Gas: 21000})}
+	if err := peer.SendTransactions(txs); !errors.Is(err, conn.ErrNotActive) {
 		t.Fatal(err)
 	}
 	peer.Start()
@@ -343,6 +349,58 @@ func TestVirtualConnInbound(t *testing.T) {
 	virtualPing(t, remote, 1)
 	if !peer.IsActive() {
 		t.Fatal("peer closed")
+	}
+}
+
+// TestVirtualConnTransactionBatchLimits checks the count and size thresholds
+// independently, then feeds each outbound batch back through inbound decoding.
+func TestVirtualConnTransactionBatchLimits(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		dataSize    int
+		batchCounts []int
+	}{
+		{"count limit", 0, []int{maxTransactionBatchCount, 1}},
+		{"byte limit", 120 * 1024, []int{8, 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			master, remote, registry := virtualMaster(t)
+			received := make(chan types.Transactions, 1)
+			peer := virtualConn(t, master, registry, 7, &virtualConnHandler{
+				newTransactions: func(_ uint64, txs types.Transactions) error {
+					received <- txs
+					return nil
+				},
+			})
+			var transactions types.Transactions
+			data := make([]byte, test.dataSize)
+			for _, count := range test.batchCounts {
+				for range count {
+					transactions = append(transactions, types.NewTx(&types.LegacyTx{
+						Nonce: uint64(len(transactions)), Gas: 21000, Data: data,
+					}))
+				}
+			}
+			sent := make(chan error, 1)
+			go func() { sent <- peer.SendTransactions(transactions) }()
+
+			offset := 0
+			for _, count := range test.batchCounts {
+				frame := virtualRead(t, remote)
+				require.Equal(t, byte(wire.CommandOpNewTransactions), frame.Opcode)
+				require.LessOrEqual(t, len(frame.Payload), maxTransactionBatchSize)
+				var command wire.NewTransactionsCommand
+				require.NoError(t, command.UnmarshalSSZ(frame.Payload))
+				virtualSend(t, remote, 7, byte(wire.CommandOpNewTransactions), 0, &command)
+				batch := virtualAwait(t, received)
+				require.Len(t, batch, count)
+				for i, tx := range batch {
+					require.Equal(t, transactions[offset+i].Hash(), tx.Hash())
+				}
+				offset += count
+			}
+			require.NoError(t, virtualAwait(t, sent))
+		})
 	}
 }
 
@@ -621,7 +679,8 @@ func TestVirtualConnCloseUnblocksWrite(t *testing.T) {
 	registry := &virtualConnRegistry{peers: make(map[uint64]*VirtualConn)}
 	peer := virtualConn(t, master, registry, 7, &virtualConnHandler{})
 	done := make(chan error, 1)
-	go func() { done <- peer.SendTransactions(nil) }()
+	txs := types.Transactions{types.NewTx(&types.LegacyTx{Gas: 21000})}
+	go func() { done <- peer.SendTransactions(txs) }()
 	virtualAwait(t, physical.started)
 	peer.Close()
 	if err := virtualAwait(t, done); !errors.Is(err, conn.ErrConnectionClosed) {
@@ -698,6 +757,16 @@ func TestVirtualConnInvalidCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	txs := make(types.Transactions, maxTransactionBatchCount+1)
+	for i := range txs {
+		txs[i] = types.NewTx(&types.LegacyTx{Nonce: uint64(i), Gas: 21000})
+	}
+	tooManyTransactions, err := rlp.EncodeToBytes(txs)
+	require.NoError(t, err)
+	oversizedBatch, err := rlp.EncodeToBytes(types.Transactions{
+		types.NewTx(&types.LegacyTx{Data: make([]byte, maxTransactionBatchSize)}),
+	})
+	require.NoError(t, err)
 	for _, test := range []struct {
 		name    string
 		opcode  byte
@@ -706,6 +775,8 @@ func TestVirtualConnInvalidCommands(t *testing.T) {
 		{"invalid root tip", byte(wire.CommandOpNewTip), &wire.NewTipCommand{}},
 		{"missing shard tip", byte(wire.CommandOpNewTip), &wire.NewTipCommand{RootTip: rootData}},
 		{"invalid transactions", byte(wire.CommandOpNewTransactions), &wire.NewTransactionsCommand{Transactions: wire.Data{0xff}}},
+		{"too many transactions", byte(wire.CommandOpNewTransactions), &wire.NewTransactionsCommand{Transactions: tooManyTransactions}},
+		{"oversized transaction batch", byte(wire.CommandOpNewTransactions), &wire.NewTransactionsCommand{Transactions: oversizedBatch}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			master, remote, registry := virtualMaster(t)

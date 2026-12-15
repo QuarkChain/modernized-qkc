@@ -51,6 +51,23 @@ type VirtualConnConfig struct {
 	Logger        log.Logger
 }
 
+const (
+	// Geth batches sends by bytes in eth/protocols/eth/broadcast.go (100 KiB).
+	// Here the 1 MiB limit applies to sent and received transaction batches.
+	// The legacy pool caps a single transaction at 128 KiB (txMaxSize in
+	// core/txpool/legacypool).
+	// In signed samples, an RLP list item averaged 106.5 B for a Legacy
+	// transfer, 116.5 B for an EIP-1559 transfer, and 341.5 B for the signed
+	// transaction that initiates a cross-shard transfer (TestM1XShardTransfer
+	// in cmd/qkc/m1_test.go).
+	maxTransactionBatchSize = 1024 * 1024
+
+	// pyQuarkChain limits NEW_TRANSACTION_LIST to 1,000 entries
+	// (quarkchain/constants.py). QKC uses 1,024 on send and receive to bound
+	// the work even when small transactions fit well below the byte limit.
+	maxTransactionBatchCount = 1024
+)
+
 type peerTip struct {
 	RootTip  *qkctypes.RootBlockHeader
 	ShardTip *types.Header
@@ -147,17 +164,51 @@ func (peer *VirtualConn) SendNewTip(rootTip *qkctypes.RootBlockHeader, shardTip 
 	return peer.SendCommand(byte(wire.CommandOpNewTip), &wire.NewTipCommand{RootTip: rootData, ShardTip: shardData})
 }
 
+// SendTransactions sends full transactions to the peer. Empty batches are a no-op.
 func (peer *VirtualConn) SendTransactions(transactions types.Transactions) error {
+	if len(transactions) == 0 {
+		return nil
+	}
 	for index, transaction := range transactions {
 		if transaction == nil {
 			return fmt.Errorf("nil transaction at index %d", index)
 		}
 	}
+	// The QKC payload contains an RLP transaction list inside an SSZ command.
+	// Include the list prefix and the command's fixed overhead in the size checks.
+	overhead := uint64((&wire.NewTransactionsCommand{}).SizeSSZ())
+	start := 0
+	var size uint64
+	for i, tx := range transactions {
+		txSize := tx.Size()
+		if tx.Type() != types.LegacyTxType {
+			// The RLP string around a typed transaction has the same
+			// prefix length as a list with the same payload size.
+			txSize = rlp.ListSize(txSize)
+		}
+		// Flush before this transaction would push the batch past either limit.
+		if i > start && (i-start == maxTransactionBatchCount || rlp.ListSize(size+txSize)+overhead > maxTransactionBatchSize) {
+			if err := peer.sendTransactionBatch(transactions[start:i]); err != nil {
+				return err
+			}
+			start, size = i, 0
+		}
+		size += txSize
+	}
+	return peer.sendTransactionBatch(transactions[start:])
+}
+
+func (peer *VirtualConn) sendTransactionBatch(transactions types.Transactions) error {
 	encoded, err := rlp.EncodeToBytes(transactions)
 	if err != nil {
 		return fmt.Errorf("encode transactions: %w", err)
 	}
-	return peer.SendCommand(byte(wire.CommandOpNewTransactions), &wire.NewTransactionsCommand{Transactions: encoded})
+	command := &wire.NewTransactionsCommand{Transactions: encoded}
+	// Enforce the encoded batch limit at the write boundary for direct callers.
+	if command.SizeSSZ() > maxTransactionBatchSize {
+		return fmt.Errorf("transaction batch exceeds the %d byte broadcast limit", maxTransactionBatchSize)
+	}
+	return peer.SendCommand(byte(wire.CommandOpNewTransactions), command)
 }
 
 // SendGetShardHeaders queries by hash when height is nil, otherwise by a
@@ -235,9 +286,17 @@ func (peer *VirtualConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, err
 }
 
 func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMessage, error) {
+	command := req.(*wire.NewTransactionsCommand)
+	// Bound the input to RLP decoding with the transaction-specific byte limit.
+	if command.SizeSSZ() > maxTransactionBatchSize {
+		return nil, fmt.Errorf("transaction batch exceeds the %d byte limit", maxTransactionBatchSize)
+	}
 	var transactions types.Transactions
-	if err := rlp.DecodeBytes(req.(*wire.NewTransactionsCommand).Transactions, &transactions); err != nil {
+	if err := rlp.DecodeBytes(command.Transactions, &transactions); err != nil {
 		return nil, fmt.Errorf("decode transactions: %w", err)
+	}
+	if len(transactions) > maxTransactionBatchCount {
+		return nil, fmt.Errorf("transaction batch exceeds the %d entry limit", maxTransactionBatchCount)
 	}
 	return nil, peer.handler.HandleNewTransactions(peer.ClusterPeerID(), transactions)
 }

@@ -365,7 +365,13 @@ func (b *EthAPIBackend) SubscribeLogsEvent(ch chan<- []*types.Log) event.Subscri
 }
 
 func (b *EthAPIBackend) SendTx(ctx context.Context, signedTx *types.Transaction) error {
-	err := b.eth.txPool.Add([]*types.Transaction{signedTx}, false)[0]
+	txs := types.Transactions{signedTx}
+	var err error
+	if b.eth.isQKC() {
+		err = b.eth.addAndBroadcastQKCTransactions(txs, false)[0]
+	} else {
+		err = b.eth.txPool.Add(txs, false)[0]
+	}
 
 	// If the local transaction tracker is not configured, returns whatever
 	// returned from the txpool.

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"maps"
 	"math/big"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -37,6 +38,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/mining"
+	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -197,6 +199,101 @@ func TestQKCBackendIntegration(t *testing.T) {
 			}
 		})
 	}
+}
+
+type qkcTransactionBroadcast struct {
+	txs      types.Transactions
+	excluded []uint64
+}
+
+type qkcBroadcastClient struct {
+	mockClusterClient
+	broadcasts chan qkcTransactionBroadcast
+}
+
+func (c *qkcBroadcastClient) BroadcastTransactions(txs types.Transactions, excludePeerIDs ...uint64) error {
+	c.broadcasts <- qkcTransactionBroadcast{txs: txs, excluded: excludePeerIDs}
+	return nil
+}
+
+// TestQKCBackendBroadcastsAcceptedTransactions checks immediate relay of a
+// queued peer transaction, exclusion of its source, and relay of local RPC
+// submissions and tracker retries. Rejected and duplicate entries stay out
+// of the broadcast.
+func TestQKCBackendBroadcastsAcceptedTransactions(t *testing.T) {
+	config := qkcBackendConfig()
+	stack := qkcBackendNode(t, "")
+	prepareQKCGenesis(t, stack, &config)
+	client := &qkcBroadcastClient{broadcasts: make(chan qkcTransactionBroadcast, 4)}
+	backend, err := newBackend(stack, &config, func(_ slavenet.ServiceConfig, backend slavenet.SlaveBackend) (clusterClient, error) {
+		client.Backend = backend
+		return client, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stack.Start(); err != nil {
+		t.Fatal(err)
+	}
+	initQKCBackend(t, backend)
+
+	expectBroadcast := func(tx *types.Transaction, exclude ...uint64) {
+		t.Helper()
+		select {
+		case event := <-client.broadcasts:
+			if len(event.txs) != 1 || event.txs[0].Hash() != tx.Hash() || !slices.Equal(event.excluded, exclude) {
+				t.Fatalf("unexpected broadcast: %+v", event)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("missing broadcast for %s", tx.Hash())
+		}
+	}
+	expectNoBroadcast := func() {
+		t.Helper()
+		select {
+		case event := <-client.broadcasts:
+			t.Fatalf("unexpected broadcast: %+v", event)
+		default:
+		}
+	}
+	signer := types.LatestSigner(config.Genesis.Config)
+	signed := func(nonce uint64) *types.Transaction {
+		return types.MustSignNewTx(key, signer, &types.LegacyTx{
+			Nonce: nonce, Gas: params.TxGas, GasPrice: big.NewInt(2 * params.InitialBaseFee), To: &address,
+		})
+	}
+	remote, local := signed(1), signed(0)
+	rejected := types.NewTx(&types.LegacyTx{Gas: params.TxGas})
+	if err := backend.HandleNewTransactions(7, types.Transactions{rejected, remote}); err != nil {
+		t.Fatal(err)
+	}
+	expectBroadcast(remote, 7)
+	pool := backend.TxPool()
+	if pending, queued := pool.Stats(); pending != 0 || queued != 1 || !pool.Has(remote.Hash()) {
+		t.Fatalf("pool contents: %d pending, %d queued", pending, queued)
+	}
+	if err := backend.HandleNewTransactions(8, types.Transactions{remote}); err != nil {
+		t.Fatal(err)
+	}
+	expectNoBroadcast()
+
+	if err := backend.APIBackend.SendTx(t.Context(), local); err != nil {
+		t.Fatal(err)
+	}
+	expectBroadcast(local)
+	if err := pool.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	expectNoBroadcast()
+
+	// Raising the minimum tip evicts the tracked transaction. Lowering it
+	// lets the local tracker resubmit and relay the same signed transaction.
+	pool.SetGasTip(big.NewInt(3 * params.InitialBaseFee))
+	if pool.Has(local.Hash()) {
+		t.Fatal("raising the minimum tip did not evict the local transaction")
+	}
+	pool.SetGasTip(big.NewInt(1))
+	expectBroadcast(local)
 }
 
 // An accepted genesis checkpoint starts dev mining.

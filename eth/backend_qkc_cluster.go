@@ -17,14 +17,22 @@
 package eth
 
 import (
+	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
+
+// Match geth's addTxsBatchSize in eth/fetcher/tx_fetcher.go. The legacy pool
+// takes a write lock per Add call, so a full P2P frame is admitted in chunks.
+const qkcTxPoolBatchSize = 128
 
 var _ slavenet.SlaveBackend = (*Ethereum)(nil)
 
@@ -68,9 +76,50 @@ func (s *Ethereum) HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader
 	return nil
 }
 
+// HandleNewTransactions admits peer transactions and relays accepted entries
+// to the other peers. Individual pool rejections are normal for remote batches.
 func (s *Ethereum) HandleNewTransactions(peerID uint64, transactions types.Transactions) error {
-	// TODO: Validate and accept transactions through the pool before relaying them,
-	// excluding the source peer. Coordinate with local transaction propagation to
-	// broadcast accepted transactions once and avoid duplicate broadcasts.
+	for i, tx := range transactions {
+		if tx == nil {
+			return fmt.Errorf("nil transaction at index %d", i)
+		}
+	}
+	s.addAndBroadcastQKCTransactions(transactions, false, peerID)
 	return nil
+}
+
+// addAndBroadcastQKCTransactions follows pyQuarkChain's Shard.add_tx_list.
+// Use Add's per-transaction results so the pool decides which submission won
+// when the same transaction arrives concurrently. Queued transactions can be
+// relayed immediately, including transactions waiting to fill a nonce gap.
+func (s *Ethereum) addAndBroadcastQKCTransactions(transactions types.Transactions, sync bool, excludePeerIDs ...uint64) []error {
+	results := make([]error, 0, len(transactions))
+	for batch := range slices.Chunk(transactions, qkcTxPoolBatchSize) {
+		results = append(results, s.txPool.Add(batch, sync)...)
+	}
+	var accepted types.Transactions
+	for i, err := range results {
+		if err == nil {
+			accepted = append(accepted, transactions[i])
+		}
+	}
+	if len(accepted) != 0 {
+		// TODO: Consider batching transactions across broadcast calls.
+		// Relay is best effort. Admission results also drive local RPC retries.
+		if err := s.clusterClient.BroadcastTransactions(accepted, excludePeerIDs...); err != nil {
+			log.Debug("Failed to broadcast QKC transactions", "err", err)
+		}
+	}
+	return results
+}
+
+// qkcLocalTxPool gives the local tracker its usual pool lookups while routing
+// resubmissions through the same admission and relay path as the QKC RPC.
+type qkcLocalTxPool struct {
+	*txpool.TxPool
+	backend *Ethereum
+}
+
+func (p qkcLocalTxPool) Add(txs []*types.Transaction, sync bool) []error {
+	return p.backend.addAndBroadcastQKCTransactions(txs, sync)
 }
