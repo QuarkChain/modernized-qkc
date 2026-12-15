@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
@@ -52,6 +53,7 @@ func (r *receivedFrame) check(t *testing.T, peerID uint64, frame *wire.P2PFrame)
 }
 
 type peerTestHandler struct {
+	testutil.PeerHandlerAdapter
 	forwardToSlave func(*big.Int, *wire.ClusterFrame) error
 	newTip         func(uint64, *qkctypes.RootBlockHeader) error
 	getRootHeaders func(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*qkcnet.RootHeadersResult, error)
@@ -60,28 +62,28 @@ type peerTestHandler struct {
 
 func (handler *peerTestHandler) ForwardToSlave(chainID *big.Int, frame *wire.ClusterFrame) error {
 	if handler.forwardToSlave == nil {
-		return errors.New("unexpected shard frame")
+		return handler.PeerHandlerAdapter.ForwardToSlave(chainID, frame)
 	}
 	return handler.forwardToSlave(chainID, frame)
 }
 
 func (handler *peerTestHandler) HandleNewTip(peerID uint64, tip *qkctypes.RootBlockHeader) error {
 	if handler.newTip == nil {
-		return errors.New("unexpected root tip")
+		return handler.PeerHandlerAdapter.HandleNewTip(peerID, tip)
 	}
 	return handler.newTip(peerID, tip)
 }
 
 func (handler *peerTestHandler) GetRootHeaders(peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
 	if handler.getRootHeaders == nil {
-		return nil, errors.New("unexpected root headers request")
+		return handler.PeerHandlerAdapter.GetRootHeaders(peerID, hash, height, limit, skip, reverse)
 	}
 	return handler.getRootHeaders(peerID, hash, height, limit, skip, reverse)
 }
 
 func (handler *peerTestHandler) GetRootBlocks(peerID uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
 	if handler.getRootBlocks == nil {
-		return nil, errors.New("unexpected root blocks request")
+		return handler.PeerHandlerAdapter.GetRootBlocks(peerID, hashes)
 	}
 	return handler.getRootBlocks(peerID, hashes)
 }

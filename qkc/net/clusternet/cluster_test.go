@@ -33,7 +33,7 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/masternet"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
-	"github.com/ethereum/go-ethereum/qkc/net/wire"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
@@ -385,14 +385,11 @@ func (cluster *mockCluster) checkShutdownCalls(t *testing.T, ctx context.Context
 
 // mockMasterBackend accepts header requests without storing or validating blocks.
 type mockMasterBackend struct {
+	testutil.SlaveHandlerAdapter
 	service       *masternet.Service
 	shutdownCalls atomic.Int32
 	stopped       chan error
 	onHeader      func(*big.Int, *types.Header, *uint256.Int) error
-}
-
-func (backend *mockMasterBackend) ForwardToPeer(uint64, *wire.P2PFrame) error {
-	return nil
 }
 
 // Shutdown records the service callback and schedules Stop outside the handler.
@@ -410,6 +407,7 @@ func (backend *mockMasterBackend) AddShardBlockHeader(chainID *big.Int, header *
 
 // mockSlaveBackend accepts PING and cross-shard requests without creating a shard.
 type mockSlaveBackend struct {
+	testutil.SlaveBackendAdapter
 	service       *slavenet.Service
 	shutdownCalls atomic.Int32
 	stopped       chan error
@@ -428,35 +426,6 @@ func (backend *mockSlaveBackend) Init(root *qkctypes.RootBlock) error {
 		return backend.onInit(root)
 	}
 	return nil
-}
-
-// Unused backend operations fail if a test unexpectedly invokes them.
-func (backend *mockSlaveBackend) AddRootBlock(*qkctypes.RootBlock) (bool, error) {
-	return false, errors.New("unexpected AddRootBlock")
-}
-
-func (backend *mockSlaveBackend) GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error) {
-	return nil, common.Address{}, errors.New("unexpected GetRootChainStakes")
-}
-
-func (backend *mockSlaveBackend) GetUnconfirmedHeaderList() ([]*types.Header, error) {
-	return nil, errors.New("unexpected GetUnconfirmedHeaderList")
-}
-
-func (*mockSlaveBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
-	return errors.New("unexpected HandleNewTip")
-}
-
-func (*mockSlaveBackend) HandleNewTransactions(uint64, types.Transactions) error {
-	return errors.New("unexpected HandleNewTransactions")
-}
-
-func (*mockSlaveBackend) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
-	return nil, errors.New("unexpected GetShardHeaders")
-}
-
-func (*mockSlaveBackend) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
-	return nil, errors.New("unexpected GetShardBlocks")
 }
 
 func (backend *mockSlaveBackend) AddXshardTxList(hash common.Hash, deposits []*types.DepositTx) error {
