@@ -116,7 +116,7 @@ func runCluster(parent context.Context, cfg *config.MasterConfig) error {
 		})
 	}
 	if err == nil && ctx.Err() == nil {
-		err = runMaster(ctx, cfg)
+		err = runMaster(ctx, cancel, cfg)
 	}
 	// Record shutdown before signaling any slaves that are still running.
 	cancel(nil)
@@ -126,7 +126,8 @@ func runCluster(parent context.Context, cfg *config.MasterConfig) error {
 		}
 	}
 	children.Wait()
-	// A terminal interrupt can stop a slave before the launcher observes the signal.
+	// A terminal interrupt can stop a slave and trigger backend.Done before
+	// the launcher sees the signal. Only classify the stop after reaping the slaves.
 	if cause := context.Cause(ctx); parent.Err() == nil && cause != context.Canceled {
 		err = errors.Join(err, cause)
 	}
@@ -184,7 +185,7 @@ func checkSlaveEndpoints(ctx context.Context, slaves []config.SlaveConfig) error
 	return nil
 }
 
-func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
+func runMaster(ctx context.Context, cancel context.CancelCauseFunc, cfg *config.MasterConfig) (err error) {
 	stack, err := node.New(&cfg.Node)
 	if err != nil {
 		return fmt.Errorf("create master node: %w", err)
@@ -222,9 +223,7 @@ func runMaster(ctx context.Context, cfg *config.MasterConfig) (err error) {
 	select {
 	case <-ctx.Done():
 	case <-backend.Done():
-	}
-	if ctx.Err() == nil {
-		return errors.New("master node stopped unexpectedly")
+		cancel(errors.New("master node stopped unexpectedly"))
 	}
 	return nil
 }

@@ -42,6 +42,7 @@ import (
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/net/p2pnet"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/root"
@@ -52,6 +53,7 @@ import (
 // Use the real TCP services; only shard business logic is replaced. Hooks are
 // installed before Start and channels coordinate initialization without sleeps.
 type testShard struct {
+	testutil.SlaveBackendAdapter
 	inits atomic.Int32
 	init  func(*qkctypes.RootBlock) error
 }
@@ -63,24 +65,8 @@ func (s *testShard) Init(block *qkctypes.RootBlock) error {
 	}
 	return nil
 }
+
 func (*testShard) AddRootBlock(*qkctypes.RootBlock) (bool, error) { return true, nil }
-func (*testShard) GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error) {
-	return new(uint256.Int), common.Address{}, nil
-}
-func (*testShard) GetUnconfirmedHeaderList() ([]*coretypes.Header, error)    { return nil, nil }
-func (*testShard) AddXshardTxList(common.Hash, []*coretypes.DepositTx) error { return nil }
-
-func (*testShard) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *coretypes.Header) error {
-	return nil
-}
-
-func (*testShard) HandleNewTransactions(uint64, coretypes.Transactions) error { return nil }
-
-func (*testShard) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*coretypes.Header, error) {
-	return nil, nil
-}
-
-func (*testShard) GetShardBlocks([]common.Hash) ([]*coretypes.Block, error) { return nil, nil }
 
 func newTestNode(t *testing.T, engine string, configure ...func(*node.Config)) *node.Node {
 	t.Helper()
