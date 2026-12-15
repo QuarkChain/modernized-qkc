@@ -4,6 +4,7 @@ on:
       - master
       - qkc
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     branches:
       - master
       - qkc
@@ -17,6 +18,8 @@ concurrency:
 jobs:
   lint:
     name: Lint
+    # All other jobs depend on lint, directly or through test.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
@@ -104,7 +107,8 @@ jobs:
           cache: false
 
       - name: Run tests
-        run: go run build/ci.go test -p 8
+        # Run the full suite once, using the first Go version in the matrix.
+        run: go run build/ci.go test -p 8 -short=${{ strategy.job-index != 0 }}
 
   windows:
     name: Windows ${{ matrix.arch }}

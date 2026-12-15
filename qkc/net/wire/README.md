@@ -65,8 +65,9 @@ connection usable.
   non-nil.
 - **Optional values:** Encode presence explicitly, for example with a boolean.
 - **Limits:** Validate received lengths in handlers; generated decoders do not
-  enforce every byte-list bound. The existing `4294967295` tags are broad
-  schema bounds.
+  enforce every byte-list bound. For fields without a protocol limit, use
+  `ssz-max:"2147483647"` (`MaxInt32`) so generated length checks compile on
+  both 32-bit and 64-bit platforms.
 
 ### Encoded objects: `Data`
 

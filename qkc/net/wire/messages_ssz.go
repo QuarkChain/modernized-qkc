@@ -43,7 +43,7 @@ func (c *PingRequest) MarshalSSZTo(dst []byte) ([]byte, error) {
 	offset += len(c.RootTip)
 
 	// Field 2: RootTip
-	if len(c.RootTip) > 4294967295 {
+	if len(c.RootTip) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	dst = append(dst, c.RootTip...)
@@ -113,13 +113,13 @@ func (c *PingRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	// Field 2: RootTip
 
 	{
-		if len(c.RootTip) > 4294967295 {
+		if len(c.RootTip) > 2147483647 {
 			return ssz.ErrBytesLength
 		}
 		subIndx := hh.Index()
 		hh.AppendBytes32(c.RootTip)
 		numItems := uint64(len(c.RootTip))
-		hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+		hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 	}
 
 	hh.Merkleize(indx)
@@ -217,7 +217,7 @@ func (c *SlaveInfo) MarshalSSZTo(dst []byte) ([]byte, error) {
 	dst = binary.LittleEndian.AppendUint64(dst, c.ChainID[3])
 
 	// Field 0: Host
-	if len(c.Host) > 4294967295 {
+	if len(c.Host) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	dst = append(dst, c.Host...)
@@ -273,13 +273,13 @@ func (c *SlaveInfo) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	// Field 0: Host
 
 	{
-		if len(c.Host) > 4294967295 {
+		if len(c.Host) > 2147483647 {
 			return ssz.ErrBytesLength
 		}
 		subIndx := hh.Index()
 		hh.AppendBytes32(c.Host)
 		numItems := uint64(len(c.Host))
-		hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+		hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 	}
 
 	// Field 1: Port
@@ -319,7 +319,7 @@ func (c *ConnectToSlavesRequest) MarshalSSZTo(dst []byte) ([]byte, error) {
 	}
 
 	// Field 0: SlaveInfoList
-	if len(c.SlaveInfoList) > 4294967295 {
+	if len(c.SlaveInfoList) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	{
@@ -366,8 +366,8 @@ func (c *ConnectToSlavesRequest) UnmarshalSSZ(buf []byte) error {
 				return fmt.Errorf("misaligned list bytes: when decoding c.SlaveInfoList, end-of-list offset is %d, which is not a multiple of 4 (offset size)", startOffset)
 			}
 			listLen := startOffset / 4
-			if listLen > 4294967295 {
-				return fmt.Errorf("ssz-max exceeded: c.SlaveInfoList has %d elements, ssz-max is 4294967295: %w", listLen, ssz.ErrListTooBig)
+			if listLen > 2147483647 {
+				return fmt.Errorf("ssz-max exceeded: c.SlaveInfoList has %d elements, ssz-max is 2147483647: %w", listLen, ssz.ErrListTooBig)
 			}
 			totalVarBytes := uint64(len(sszSlice0))
 			if totalVarBytes < startOffset {
@@ -420,7 +420,7 @@ func (c *ConnectToSlavesRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	indx := hh.Index()
 	// Field 0: SlaveInfoList
 	{
-		if len(c.SlaveInfoList) > 4294967295 {
+		if len(c.SlaveInfoList) > 2147483647 {
 			return ssz.ErrListTooBig
 		}
 		subIndx := hh.Index()
@@ -429,7 +429,7 @@ func (c *ConnectToSlavesRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 				return fmt.Errorf("SlaveInfoList: %w", err)
 			}
 		}
-		hh.MerkleizeWithMixin(subIndx, uint64(len(c.SlaveInfoList)), 4294967295)
+		hh.MerkleizeWithMixin(subIndx, uint64(len(c.SlaveInfoList)), 2147483647)
 	}
 	hh.Merkleize(indx)
 	return nil
@@ -461,7 +461,7 @@ func (c *ConnectToSlavesResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
 	}
 
 	// Field 0: ResultList
-	if len(c.ResultList) > 4294967295 {
+	if len(c.ResultList) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	{
@@ -472,7 +472,7 @@ func (c *ConnectToSlavesResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
 		}
 	}
 	for _, o := range c.ResultList {
-		if len(o) > 4294967295 {
+		if len(o) > 2147483647 {
 			return nil, ssz.ErrListTooBig
 		}
 		dst = append(dst, o...)
@@ -509,8 +509,8 @@ func (c *ConnectToSlavesResponse) UnmarshalSSZ(buf []byte) error {
 				return fmt.Errorf("misaligned list bytes: when decoding c.ResultList, end-of-list offset is %d, which is not a multiple of 4 (offset size)", startOffset)
 			}
 			listLen := startOffset / 4
-			if listLen > 4294967295 {
-				return fmt.Errorf("ssz-max exceeded: c.ResultList has %d elements, ssz-max is 4294967295: %w", listLen, ssz.ErrListTooBig)
+			if listLen > 2147483647 {
+				return fmt.Errorf("ssz-max exceeded: c.ResultList has %d elements, ssz-max is 2147483647: %w", listLen, ssz.ErrListTooBig)
 			}
 			totalVarBytes := uint64(len(sszSlice0))
 			if totalVarBytes < startOffset {
@@ -561,24 +561,24 @@ func (c *ConnectToSlavesResponse) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	indx := hh.Index()
 	// Field 0: ResultList
 	{
-		if len(c.ResultList) > 4294967295 {
+		if len(c.ResultList) > 2147483647 {
 			return ssz.ErrListTooBig
 		}
 		subIndx := hh.Index()
 		for _, o := range c.ResultList {
 
 			{
-				if len(o) > 4294967295 {
+				if len(o) > 2147483647 {
 					return ssz.ErrBytesLength
 				}
 				subIndx := hh.Index()
 				hh.AppendBytes32(o)
 				numItems := uint64(len(o))
-				hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+				hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 			}
 
 		}
-		hh.MerkleizeWithMixin(subIndx, uint64(len(c.ResultList)), 4294967295)
+		hh.MerkleizeWithMixin(subIndx, uint64(len(c.ResultList)), 2147483647)
 	}
 	hh.Merkleize(indx)
 	return nil
@@ -814,7 +814,7 @@ func (c *AddShardBlockHeaderRequest) MarshalSSZTo(dst []byte) ([]byte, error) {
 	dst = binary.LittleEndian.AppendUint64(dst, c.CoinbaseAmount[3])
 
 	// Field 0: ShardBlockHeader
-	if len(c.ShardBlockHeader) > 4294967295 {
+	if len(c.ShardBlockHeader) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	dst = append(dst, c.ShardBlockHeader...)
@@ -866,13 +866,13 @@ func (c *AddShardBlockHeaderRequest) HashTreeRootWith(hh *ssz.Hasher) (err error
 	// Field 0: ShardBlockHeader
 
 	{
-		if len(c.ShardBlockHeader) > 4294967295 {
+		if len(c.ShardBlockHeader) > 2147483647 {
 			return ssz.ErrBytesLength
 		}
 		subIndx := hh.Index()
 		hh.AppendBytes32(c.ShardBlockHeader)
 		numItems := uint64(len(c.ShardBlockHeader))
-		hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+		hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 	}
 
 	// Field 1: CoinbaseAmount
@@ -975,7 +975,7 @@ func (c *AddXshardTxListRequest) MarshalSSZTo(dst []byte) ([]byte, error) {
 	}
 
 	// Field 2: DepositTxList
-	if len(c.DepositTxList) > 4294967295 {
+	if len(c.DepositTxList) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	{
@@ -986,7 +986,7 @@ func (c *AddXshardTxListRequest) MarshalSSZTo(dst []byte) ([]byte, error) {
 		}
 	}
 	for _, o := range c.DepositTxList {
-		if len(o) > 4294967295 {
+		if len(o) > 2147483647 {
 			return nil, ssz.ErrListTooBig
 		}
 		dst = append(dst, o...)
@@ -1035,8 +1035,8 @@ func (c *AddXshardTxListRequest) UnmarshalSSZ(buf []byte) error {
 				return fmt.Errorf("misaligned list bytes: when decoding c.DepositTxList, end-of-list offset is %d, which is not a multiple of 4 (offset size)", startOffset)
 			}
 			listLen := startOffset / 4
-			if listLen > 4294967295 {
-				return fmt.Errorf("ssz-max exceeded: c.DepositTxList has %d elements, ssz-max is 4294967295: %w", listLen, ssz.ErrListTooBig)
+			if listLen > 2147483647 {
+				return fmt.Errorf("ssz-max exceeded: c.DepositTxList has %d elements, ssz-max is 2147483647: %w", listLen, ssz.ErrListTooBig)
 			}
 			totalVarBytes := uint64(len(sszSlice2))
 			if totalVarBytes < startOffset {
@@ -1097,24 +1097,24 @@ func (c *AddXshardTxListRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	hh.PutBytes(c.ShardBlockHash[:])
 	// Field 2: DepositTxList
 	{
-		if len(c.DepositTxList) > 4294967295 {
+		if len(c.DepositTxList) > 2147483647 {
 			return ssz.ErrListTooBig
 		}
 		subIndx := hh.Index()
 		for _, o := range c.DepositTxList {
 
 			{
-				if len(o) > 4294967295 {
+				if len(o) > 2147483647 {
 					return ssz.ErrBytesLength
 				}
 				subIndx := hh.Index()
 				hh.AppendBytes32(o)
 				numItems := uint64(len(o))
-				hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+				hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 			}
 
 		}
-		hh.MerkleizeWithMixin(subIndx, uint64(len(c.DepositTxList)), 4294967295)
+		hh.MerkleizeWithMixin(subIndx, uint64(len(c.DepositTxList)), 2147483647)
 	}
 	hh.Merkleize(indx)
 	return nil
@@ -1193,7 +1193,7 @@ func (c *AddRootBlockRequest) MarshalSSZTo(dst []byte) ([]byte, error) {
 	offset += len(c.RootBlock)
 
 	// Field 0: RootBlock
-	if len(c.RootBlock) > 4294967295 {
+	if len(c.RootBlock) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	dst = append(dst, c.RootBlock...)
@@ -1237,13 +1237,13 @@ func (c *AddRootBlockRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	// Field 0: RootBlock
 
 	{
-		if len(c.RootBlock) > 4294967295 {
+		if len(c.RootBlock) > 2147483647 {
 			return ssz.ErrBytesLength
 		}
 		subIndx := hh.Index()
 		hh.AppendBytes32(c.RootBlock)
 		numItems := uint64(len(c.RootBlock))
-		hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+		hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 	}
 
 	hh.Merkleize(indx)
@@ -1377,7 +1377,7 @@ func (c *GetUnconfirmedHeadersResponse) MarshalSSZTo(dst []byte) ([]byte, error)
 	}
 
 	// Field 1: HeaderList
-	if len(c.HeaderList) > 4294967295 {
+	if len(c.HeaderList) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	{
@@ -1388,7 +1388,7 @@ func (c *GetUnconfirmedHeadersResponse) MarshalSSZTo(dst []byte) ([]byte, error)
 		}
 	}
 	for _, o := range c.HeaderList {
-		if len(o) > 4294967295 {
+		if len(o) > 2147483647 {
 			return nil, ssz.ErrListTooBig
 		}
 		dst = append(dst, o...)
@@ -1430,8 +1430,8 @@ func (c *GetUnconfirmedHeadersResponse) UnmarshalSSZ(buf []byte) error {
 				return fmt.Errorf("misaligned list bytes: when decoding c.HeaderList, end-of-list offset is %d, which is not a multiple of 4 (offset size)", startOffset)
 			}
 			listLen := startOffset / 4
-			if listLen > 4294967295 {
-				return fmt.Errorf("ssz-max exceeded: c.HeaderList has %d elements, ssz-max is 4294967295: %w", listLen, ssz.ErrListTooBig)
+			if listLen > 2147483647 {
+				return fmt.Errorf("ssz-max exceeded: c.HeaderList has %d elements, ssz-max is 2147483647: %w", listLen, ssz.ErrListTooBig)
 			}
 			totalVarBytes := uint64(len(sszSlice1))
 			if totalVarBytes < startOffset {
@@ -1484,24 +1484,24 @@ func (c *GetUnconfirmedHeadersResponse) HashTreeRootWith(hh *ssz.Hasher) (err er
 	hh.PutUint32(c.ErrorCode)
 	// Field 1: HeaderList
 	{
-		if len(c.HeaderList) > 4294967295 {
+		if len(c.HeaderList) > 2147483647 {
 			return ssz.ErrListTooBig
 		}
 		subIndx := hh.Index()
 		for _, o := range c.HeaderList {
 
 			{
-				if len(o) > 4294967295 {
+				if len(o) > 2147483647 {
 					return ssz.ErrBytesLength
 				}
 				subIndx := hh.Index()
 				hh.AppendBytes32(o)
 				numItems := uint64(len(o))
-				hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+				hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 			}
 
 		}
-		hh.MerkleizeWithMixin(subIndx, uint64(len(c.HeaderList)), 4294967295)
+		hh.MerkleizeWithMixin(subIndx, uint64(len(c.HeaderList)), 2147483647)
 	}
 	hh.Merkleize(indx)
 	return nil
@@ -1696,7 +1696,7 @@ func (c *HelloCommand) MarshalSSZTo(dst []byte) ([]byte, error) {
 	offset += len(c.RootBlockHeader)
 
 	// Field 2: RootBlockHeader
-	if len(c.RootBlockHeader) > 4294967295 {
+	if len(c.RootBlockHeader) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	dst = append(dst, c.RootBlockHeader...)
@@ -1756,13 +1756,13 @@ func (c *HelloCommand) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	// Field 2: RootBlockHeader
 
 	{
-		if len(c.RootBlockHeader) > 4294967295 {
+		if len(c.RootBlockHeader) > 2147483647 {
 			return ssz.ErrBytesLength
 		}
 		subIndx := hh.Index()
 		hh.AppendBytes32(c.RootBlockHeader)
 		numItems := uint64(len(c.RootBlockHeader))
-		hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+		hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 	}
 
 	hh.Merkleize(indx)
@@ -1794,13 +1794,13 @@ func (c *NewTipCommand) MarshalSSZTo(dst []byte) ([]byte, error) {
 	offset += len(c.ShardTip)
 
 	// Field 0: RootTip
-	if len(c.RootTip) > 4294967295 {
+	if len(c.RootTip) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	dst = append(dst, c.RootTip...)
 
 	// Field 1: ShardTip
-	if len(c.ShardTip) > 4294967295 {
+	if len(c.ShardTip) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	dst = append(dst, c.ShardTip...)
@@ -1852,25 +1852,25 @@ func (c *NewTipCommand) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	// Field 0: RootTip
 
 	{
-		if len(c.RootTip) > 4294967295 {
+		if len(c.RootTip) > 2147483647 {
 			return ssz.ErrBytesLength
 		}
 		subIndx := hh.Index()
 		hh.AppendBytes32(c.RootTip)
 		numItems := uint64(len(c.RootTip))
-		hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+		hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 	}
 
 	// Field 1: ShardTip
 
 	{
-		if len(c.ShardTip) > 4294967295 {
+		if len(c.ShardTip) > 2147483647 {
 			return ssz.ErrBytesLength
 		}
 		subIndx := hh.Index()
 		hh.AppendBytes32(c.ShardTip)
 		numItems := uint64(len(c.ShardTip))
-		hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+		hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 	}
 
 	hh.Merkleize(indx)
@@ -1897,7 +1897,7 @@ func (c *NewTransactionsCommand) MarshalSSZTo(dst []byte) ([]byte, error) {
 	offset += len(c.Transactions)
 
 	// Field 0: Transactions
-	if len(c.Transactions) > 4294967295 {
+	if len(c.Transactions) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	dst = append(dst, c.Transactions...)
@@ -1941,13 +1941,13 @@ func (c *NewTransactionsCommand) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	// Field 0: Transactions
 
 	{
-		if len(c.Transactions) > 4294967295 {
+		if len(c.Transactions) > 2147483647 {
 			return ssz.ErrBytesLength
 		}
 		subIndx := hh.Index()
 		hh.AppendBytes32(c.Transactions)
 		numItems := uint64(len(c.Transactions))
-		hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+		hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 	}
 
 	hh.Merkleize(indx)
@@ -2080,13 +2080,13 @@ func (c *GetRootHeadersResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
 	}
 
 	// Field 0: RootTip
-	if len(c.RootTip) > 4294967295 {
+	if len(c.RootTip) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	dst = append(dst, c.RootTip...)
 
 	// Field 1: Headers
-	if len(c.Headers) > 4294967295 {
+	if len(c.Headers) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	{
@@ -2097,7 +2097,7 @@ func (c *GetRootHeadersResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
 		}
 	}
 	for _, o := range c.Headers {
-		if len(o) > 4294967295 {
+		if len(o) > 2147483647 {
 			return nil, ssz.ErrListTooBig
 		}
 		dst = append(dst, o...)
@@ -2142,8 +2142,8 @@ func (c *GetRootHeadersResponse) UnmarshalSSZ(buf []byte) error {
 				return fmt.Errorf("misaligned list bytes: when decoding c.Headers, end-of-list offset is %d, which is not a multiple of 4 (offset size)", startOffset)
 			}
 			listLen := startOffset / 4
-			if listLen > 4294967295 {
-				return fmt.Errorf("ssz-max exceeded: c.Headers has %d elements, ssz-max is 4294967295: %w", listLen, ssz.ErrListTooBig)
+			if listLen > 2147483647 {
+				return fmt.Errorf("ssz-max exceeded: c.Headers has %d elements, ssz-max is 2147483647: %w", listLen, ssz.ErrListTooBig)
 			}
 			totalVarBytes := uint64(len(sszSlice1))
 			if totalVarBytes < startOffset {
@@ -2195,35 +2195,35 @@ func (c *GetRootHeadersResponse) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	// Field 0: RootTip
 
 	{
-		if len(c.RootTip) > 4294967295 {
+		if len(c.RootTip) > 2147483647 {
 			return ssz.ErrBytesLength
 		}
 		subIndx := hh.Index()
 		hh.AppendBytes32(c.RootTip)
 		numItems := uint64(len(c.RootTip))
-		hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+		hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 	}
 
 	// Field 1: Headers
 	{
-		if len(c.Headers) > 4294967295 {
+		if len(c.Headers) > 2147483647 {
 			return ssz.ErrListTooBig
 		}
 		subIndx := hh.Index()
 		for _, o := range c.Headers {
 
 			{
-				if len(o) > 4294967295 {
+				if len(o) > 2147483647 {
 					return ssz.ErrBytesLength
 				}
 				subIndx := hh.Index()
 				hh.AppendBytes32(o)
 				numItems := uint64(len(o))
-				hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+				hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 			}
 
 		}
-		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Headers)), 4294967295)
+		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Headers)), 2147483647)
 	}
 	hh.Merkleize(indx)
 	return nil
@@ -2249,7 +2249,7 @@ func (c *GetRootBlocksRequest) MarshalSSZTo(dst []byte) ([]byte, error) {
 	offset += len(c.Hashes) * 32
 
 	// Field 0: Hashes
-	if len(c.Hashes) > 4294967295 {
+	if len(c.Hashes) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	for _, o := range c.Hashes {
@@ -2283,8 +2283,8 @@ func (c *GetRootBlocksRequest) UnmarshalSSZ(buf []byte) error {
 			return fmt.Errorf("misaligned bytes: c.Hashes length is %d, which is not a multiple of 32: %w", len(sszSlice0), ssz.ErrIncorrectListSize)
 		}
 		numElem := len(sszSlice0) / 32
-		if numElem > 4294967295 {
-			return fmt.Errorf("ssz-max exceeded: c.Hashes has %d elements, ssz-max is 4294967295: %w", numElem, ssz.ErrListTooBig)
+		if numElem > 2147483647 {
+			return fmt.Errorf("ssz-max exceeded: c.Hashes has %d elements, ssz-max is 2147483647: %w", numElem, ssz.ErrListTooBig)
 		}
 		c.Hashes = make([]common.Hash, numElem)
 		for i := 0; i < numElem; i++ {
@@ -2313,7 +2313,7 @@ func (c *GetRootBlocksRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	indx := hh.Index()
 	// Field 0: Hashes
 	{
-		if len(c.Hashes) > 4294967295 {
+		if len(c.Hashes) > 2147483647 {
 			return ssz.ErrListTooBig
 		}
 		subIndx := hh.Index()
@@ -2323,7 +2323,7 @@ func (c *GetRootBlocksRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 			}
 			hh.Append(o[:])
 		}
-		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Hashes)), 4294967295)
+		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Hashes)), 2147483647)
 	}
 	hh.Merkleize(indx)
 	return nil
@@ -2355,7 +2355,7 @@ func (c *GetRootBlocksResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
 	}
 
 	// Field 0: Blocks
-	if len(c.Blocks) > 4294967295 {
+	if len(c.Blocks) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	{
@@ -2366,7 +2366,7 @@ func (c *GetRootBlocksResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
 		}
 	}
 	for _, o := range c.Blocks {
-		if len(o) > 4294967295 {
+		if len(o) > 2147483647 {
 			return nil, ssz.ErrListTooBig
 		}
 		dst = append(dst, o...)
@@ -2403,8 +2403,8 @@ func (c *GetRootBlocksResponse) UnmarshalSSZ(buf []byte) error {
 				return fmt.Errorf("misaligned list bytes: when decoding c.Blocks, end-of-list offset is %d, which is not a multiple of 4 (offset size)", startOffset)
 			}
 			listLen := startOffset / 4
-			if listLen > 4294967295 {
-				return fmt.Errorf("ssz-max exceeded: c.Blocks has %d elements, ssz-max is 4294967295: %w", listLen, ssz.ErrListTooBig)
+			if listLen > 2147483647 {
+				return fmt.Errorf("ssz-max exceeded: c.Blocks has %d elements, ssz-max is 2147483647: %w", listLen, ssz.ErrListTooBig)
 			}
 			totalVarBytes := uint64(len(sszSlice0))
 			if totalVarBytes < startOffset {
@@ -2455,24 +2455,24 @@ func (c *GetRootBlocksResponse) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	indx := hh.Index()
 	// Field 0: Blocks
 	{
-		if len(c.Blocks) > 4294967295 {
+		if len(c.Blocks) > 2147483647 {
 			return ssz.ErrListTooBig
 		}
 		subIndx := hh.Index()
 		for _, o := range c.Blocks {
 
 			{
-				if len(o) > 4294967295 {
+				if len(o) > 2147483647 {
 					return ssz.ErrBytesLength
 				}
 				subIndx := hh.Index()
 				hh.AppendBytes32(o)
 				numItems := uint64(len(o))
-				hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+				hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 			}
 
 		}
-		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Blocks)), 4294967295)
+		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Blocks)), 2147483647)
 	}
 	hh.Merkleize(indx)
 	return nil
@@ -2599,7 +2599,7 @@ func (c *GetShardHeadersResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
 	}
 
 	// Field 0: Headers
-	if len(c.Headers) > 4294967295 {
+	if len(c.Headers) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	{
@@ -2610,7 +2610,7 @@ func (c *GetShardHeadersResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
 		}
 	}
 	for _, o := range c.Headers {
-		if len(o) > 4294967295 {
+		if len(o) > 2147483647 {
 			return nil, ssz.ErrListTooBig
 		}
 		dst = append(dst, o...)
@@ -2647,8 +2647,8 @@ func (c *GetShardHeadersResponse) UnmarshalSSZ(buf []byte) error {
 				return fmt.Errorf("misaligned list bytes: when decoding c.Headers, end-of-list offset is %d, which is not a multiple of 4 (offset size)", startOffset)
 			}
 			listLen := startOffset / 4
-			if listLen > 4294967295 {
-				return fmt.Errorf("ssz-max exceeded: c.Headers has %d elements, ssz-max is 4294967295: %w", listLen, ssz.ErrListTooBig)
+			if listLen > 2147483647 {
+				return fmt.Errorf("ssz-max exceeded: c.Headers has %d elements, ssz-max is 2147483647: %w", listLen, ssz.ErrListTooBig)
 			}
 			totalVarBytes := uint64(len(sszSlice0))
 			if totalVarBytes < startOffset {
@@ -2699,24 +2699,24 @@ func (c *GetShardHeadersResponse) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	indx := hh.Index()
 	// Field 0: Headers
 	{
-		if len(c.Headers) > 4294967295 {
+		if len(c.Headers) > 2147483647 {
 			return ssz.ErrListTooBig
 		}
 		subIndx := hh.Index()
 		for _, o := range c.Headers {
 
 			{
-				if len(o) > 4294967295 {
+				if len(o) > 2147483647 {
 					return ssz.ErrBytesLength
 				}
 				subIndx := hh.Index()
 				hh.AppendBytes32(o)
 				numItems := uint64(len(o))
-				hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+				hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 			}
 
 		}
-		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Headers)), 4294967295)
+		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Headers)), 2147483647)
 	}
 	hh.Merkleize(indx)
 	return nil
@@ -2742,7 +2742,7 @@ func (c *GetShardBlocksRequest) MarshalSSZTo(dst []byte) ([]byte, error) {
 	offset += len(c.Hashes) * 32
 
 	// Field 0: Hashes
-	if len(c.Hashes) > 4294967295 {
+	if len(c.Hashes) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	for _, o := range c.Hashes {
@@ -2776,8 +2776,8 @@ func (c *GetShardBlocksRequest) UnmarshalSSZ(buf []byte) error {
 			return fmt.Errorf("misaligned bytes: c.Hashes length is %d, which is not a multiple of 32: %w", len(sszSlice0), ssz.ErrIncorrectListSize)
 		}
 		numElem := len(sszSlice0) / 32
-		if numElem > 4294967295 {
-			return fmt.Errorf("ssz-max exceeded: c.Hashes has %d elements, ssz-max is 4294967295: %w", numElem, ssz.ErrListTooBig)
+		if numElem > 2147483647 {
+			return fmt.Errorf("ssz-max exceeded: c.Hashes has %d elements, ssz-max is 2147483647: %w", numElem, ssz.ErrListTooBig)
 		}
 		c.Hashes = make([]common.Hash, numElem)
 		for i := 0; i < numElem; i++ {
@@ -2806,7 +2806,7 @@ func (c *GetShardBlocksRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	indx := hh.Index()
 	// Field 0: Hashes
 	{
-		if len(c.Hashes) > 4294967295 {
+		if len(c.Hashes) > 2147483647 {
 			return ssz.ErrListTooBig
 		}
 		subIndx := hh.Index()
@@ -2816,7 +2816,7 @@ func (c *GetShardBlocksRequest) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 			}
 			hh.Append(o[:])
 		}
-		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Hashes)), 4294967295)
+		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Hashes)), 2147483647)
 	}
 	hh.Merkleize(indx)
 	return nil
@@ -2848,7 +2848,7 @@ func (c *GetShardBlocksResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
 	}
 
 	// Field 0: Blocks
-	if len(c.Blocks) > 4294967295 {
+	if len(c.Blocks) > 2147483647 {
 		return nil, ssz.ErrListTooBig
 	}
 	{
@@ -2859,7 +2859,7 @@ func (c *GetShardBlocksResponse) MarshalSSZTo(dst []byte) ([]byte, error) {
 		}
 	}
 	for _, o := range c.Blocks {
-		if len(o) > 4294967295 {
+		if len(o) > 2147483647 {
 			return nil, ssz.ErrListTooBig
 		}
 		dst = append(dst, o...)
@@ -2896,8 +2896,8 @@ func (c *GetShardBlocksResponse) UnmarshalSSZ(buf []byte) error {
 				return fmt.Errorf("misaligned list bytes: when decoding c.Blocks, end-of-list offset is %d, which is not a multiple of 4 (offset size)", startOffset)
 			}
 			listLen := startOffset / 4
-			if listLen > 4294967295 {
-				return fmt.Errorf("ssz-max exceeded: c.Blocks has %d elements, ssz-max is 4294967295: %w", listLen, ssz.ErrListTooBig)
+			if listLen > 2147483647 {
+				return fmt.Errorf("ssz-max exceeded: c.Blocks has %d elements, ssz-max is 2147483647: %w", listLen, ssz.ErrListTooBig)
 			}
 			totalVarBytes := uint64(len(sszSlice0))
 			if totalVarBytes < startOffset {
@@ -2948,24 +2948,24 @@ func (c *GetShardBlocksResponse) HashTreeRootWith(hh *ssz.Hasher) (err error) {
 	indx := hh.Index()
 	// Field 0: Blocks
 	{
-		if len(c.Blocks) > 4294967295 {
+		if len(c.Blocks) > 2147483647 {
 			return ssz.ErrListTooBig
 		}
 		subIndx := hh.Index()
 		for _, o := range c.Blocks {
 
 			{
-				if len(o) > 4294967295 {
+				if len(o) > 2147483647 {
 					return ssz.ErrBytesLength
 				}
 				subIndx := hh.Index()
 				hh.AppendBytes32(o)
 				numItems := uint64(len(o))
-				hh.MerkleizeWithMixin(subIndx, numItems, (4294967295*1+31)/32)
+				hh.MerkleizeWithMixin(subIndx, numItems, (2147483647*1+31)/32)
 			}
 
 		}
-		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Blocks)), 4294967295)
+		hh.MerkleizeWithMixin(subIndx, uint64(len(c.Blocks)), 2147483647)
 	}
 	hh.Merkleize(indx)
 	return nil
