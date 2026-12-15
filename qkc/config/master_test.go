@@ -118,11 +118,11 @@ func TestDevPreset(t *testing.T) {
 		if !n.StartLocalMining || consensus != params.ConsensusSimulate || n.SimulatedBlockTime != interval {
 			t.Errorf("%s must mine locally with POW_SIMULATE and a %ds block interval", name, interval)
 		}
-		if !n.RemoteMining {
-			t.Errorf("%s must enable external mining", name)
-		}
 	}
 	check("master.toml", cfg.Node, cfg.Genesis.Config.ConsensusType, 10)
+	if !cfg.Node.RemoteMining {
+		t.Error("master.toml must enable external mining")
+	}
 	for _, slave := range cfg.Slaves {
 		var spec struct {
 			Node node.Config

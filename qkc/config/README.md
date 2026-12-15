@@ -36,14 +36,13 @@ same data directory.
 
 ## External mining
 
-Set `RemoteMining = true` under `[Node]` to let external miners request and
-submit work on that node. It defaults to `false` and is independent of
-`StartLocalMining`. The dev preset enables it on the master and both shards.
+Set `RemoteMining = true` under `[Node]` in `master.toml` to let external miners
+request and submit root work. It defaults to `false` and is independent of
+`StartLocalMining`. The dev preset enables it on the master.
 
 | Node | Namespace | Mining methods |
 | --- | --- | --- |
 | Master | `root` | `root_getWork`, `root_submitWork` |
-| Shard | `qkc` | `qkc_getWork`, `qkc_submitWork` |
 
 Clients that can reach a mining endpoint can choose a reward address and
 submit work.
@@ -110,6 +109,10 @@ Unsigned work uses the base difficulty. An authorized signer can sign the raw
 Fetch and submit work on the same master because it caches candidates in memory.
 If the chain is not ready or the work is stale or unknown, the master returns
 JSON-RPC error `-32020`. Request fresh work before retrying.
+
+For local tests, use `cluster mine --root` to [mine one root block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain)
+or add `--loop` to keep mining. The client signs [discounted PoSW work](../docs/single-node-cluster-test-guide.md#test-root-posw-mining)
+with the [public Geth developer key](#test-accounts).
 
 ## Slave configuration
 
