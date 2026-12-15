@@ -70,6 +70,9 @@ var (
 // shared resources.
 // master.Backend calls Init after cluster connections are ready. Root block
 // construction and import require successful initialization.
+//
+// TODO: Split this into RootChain for local chain state and Root for cluster
+// consistency (delivery, acknowledgements and recovery), matching ShardChain/Shard.
 type RootChain struct {
 	backendCtx context.Context
 	config     *params.QuarkChainConfig
@@ -86,6 +89,8 @@ type RootChain struct {
 	closeOnce sync.Once
 
 	// Published headers are immutable; updates replace the tip pointer.
+	// TODO: Consider using a plain tip pointer guarded by chainmu. RootTip currently
+	// reads without the lock, so its callers and locking must be adjusted first.
 	tip      atomic.Pointer[types.RootBlockHeader]
 	headFeed event.FeedOf[common.Hash]
 	scope    event.SubscriptionScope
