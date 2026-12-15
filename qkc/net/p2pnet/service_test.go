@@ -1143,14 +1143,11 @@ func TestServiceDiscoveryOverGeth(t *testing.T) {
 			}
 			backend.ready.Store(true)
 			backend.tip.Store(headers[index])
-			service, err := NewService(ServiceConfig{NetworkID: 42, GenesisHash: common.Hash{1}})
+			service, err := NewService(ServiceConfig{NetworkID: 42, GenesisHash: common.Hash{1}}, backend)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { service.Close() })
-			if err := service.BindBackend(backend); err != nil {
-				t.Fatal(err)
-			}
 			stack.RegisterProtocols(service.Protocols())
 			if err := stack.Start(); err != nil {
 				t.Fatal(err)
