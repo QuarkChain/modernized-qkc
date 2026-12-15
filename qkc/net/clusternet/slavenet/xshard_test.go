@@ -24,6 +24,7 @@ import (
 	"net"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,13 +32,16 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/holiman/uint256"
 )
 
 type testXshardHandler struct {
+	testutil.XshardHandlerAdapter
 	requests chan xshardRequest
+	add      func(common.Hash, []*types.DepositTx) error
 }
 
 type xshardRequest struct {
@@ -88,14 +92,14 @@ func TestRejectUnconfiguredSlave(t *testing.T) {
 }
 
 func (h *testXshardHandler) AddXshardTxList(blockHash common.Hash, deposits []*types.DepositTx) error {
+	if h.add != nil {
+		return h.add(blockHash, deposits)
+	}
+	if h.requests == nil {
+		return h.XshardHandlerAdapter.AddXshardTxList(blockHash, deposits)
+	}
 	h.requests <- xshardRequest{blockHash: blockHash, deposits: deposits}
 	return nil
-}
-
-type xshardHandlerFunc func(common.Hash, []*types.DepositTx) error
-
-func (h xshardHandlerFunc) AddXshardTxList(blockHash common.Hash, deposits []*types.DepositTx) error {
-	return h(blockHash, deposits)
 }
 
 // newTestXshardPeer completes an inbound handshake through a manager so requests
@@ -175,12 +179,12 @@ func TestXshardConnDeliversLargeDepositListInOneRPC(t *testing.T) {
 
 func TestXshardConnRemoteErrorKeepsConnection(t *testing.T) {
 	const errorCode = 404
-	peer := newTestXshardPeer(t, xshardHandlerFunc(func(hash common.Hash, _ []*types.DepositTx) error {
+	peer := newTestXshardPeer(t, &testXshardHandler{add: func(hash common.Hash, _ []*types.DepositTx) error {
 		if hash == (common.Hash{1}) {
 			return &wire.RemoteError{Code: errorCode}
 		}
 		return nil
-	}))
+	}})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err := peer.SendAddXshardTxList(ctx, common.Hash{1}, nil)
@@ -196,10 +200,10 @@ func TestXshardConnRemoteErrorKeepsConnection(t *testing.T) {
 func TestXshardConnRejectsUnsupportedDepositVersion(t *testing.T) {
 	called := false
 	chainID := big.NewInt(1)
-	x := &XshardConn{localChainID: chainID, handler: xshardHandlerFunc(func(common.Hash, []*types.DepositTx) error {
+	x := &XshardConn{localChainID: chainID, handler: &testXshardHandler{add: func(common.Hash, []*types.DepositTx) error {
 		called = true
 		return nil
-	})}
+	}}}
 	encoded, err := rlp.EncodeToBytes(&types.DepositTx{Version: types.DepositTxVersion + 1, Value: uint256.NewInt(1), GasPrice: uint256.NewInt(1)})
 	if err != nil {
 		t.Fatal(err)
@@ -215,38 +219,34 @@ func TestXshardConnRejectsUnsupportedDepositVersion(t *testing.T) {
 }
 
 func TestXshardConnHandlerErrorClosesConnection(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-	}{
-		{"handler error"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			peer := newTestXshardPeer(t, xshardHandlerFunc(func(common.Hash, []*types.DepositTx) error {
-				return errors.New("handler unavailable")
-			}))
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			err := peer.SendAddXshardTxList(ctx, common.Hash{}, nil)
-			if !errors.Is(err, conn.ErrConnectionClosed) {
-				t.Fatalf("expected connection closure after handler error, got %v", err)
-			}
-			if err := peer.SendAddXshardTxList(ctx, common.Hash{}, nil); !errors.Is(err, conn.ErrConnectionClosed) {
-				t.Fatalf("request after handler failure: expected connection closed, got %v", err)
-			}
-		})
+	var calls atomic.Int32
+	peer := newTestXshardPeer(t, &testXshardHandler{add: func(common.Hash, []*types.DepositTx) error {
+		calls.Add(1)
+		return errors.New("handler unavailable")
+	}})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := peer.SendAddXshardTxList(ctx, common.Hash{}, nil); !errors.Is(err, conn.ErrConnectionClosed) {
+		t.Fatalf("expected connection closure after handler error, got %v", err)
+	}
+	if err := peer.SendAddXshardTxList(ctx, common.Hash{}, nil); !errors.Is(err, conn.ErrConnectionClosed) {
+		t.Fatalf("request after handler failure: expected connection closed, got %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("AddXshardTxList called %d times, want 1", got)
 	}
 }
 
 func TestXshardConnContextErrorsKeepConnection(t *testing.T) {
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
-	peer := newTestXshardPeer(t, xshardHandlerFunc(func(hash common.Hash, _ []*types.DepositTx) error {
+	peer := newTestXshardPeer(t, &testXshardHandler{add: func(hash common.Hash, _ []*types.DepositTx) error {
 		if hash[0] == 2 {
 			entered <- struct{}{}
 			<-release
 		}
 		return nil
-	}))
+	}})
 	t.Cleanup(func() { close(release) })
 	for _, tc := range []struct {
 		name    string

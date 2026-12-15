@@ -215,9 +215,9 @@ func (c *BaseConn) Close() {
 	c.shutdown(nil)
 }
 
-// WaitHandlers waits for closure and all admitted request handlers to return.
-// Close remains non-blocking with respect to handlers, so handlers may call it.
-// WaitHandlers must be called by the owner, never from a handler on this connection.
+// WaitHandlers waits for closure and all admitted request handlers and forwarders
+// to return. Close remains non-blocking, so either callback may call it.
+// WaitHandlers must be called by the owner, never from either callback.
 func (c *BaseConn) WaitHandlers() {
 	<-c.closedChan
 	c.handlers.Wait()
@@ -477,8 +477,21 @@ func (c *BaseConn) handleFrame(frame wire.Frame) {
 	// Run the forwarder first. A true return means it consumed the frame, so
 	// normal dispatch is skipped. The forwarder may call c.Close() directly to
 	// shut the connection down; Close does not wait for the reader goroutine.
-	if fwd := c.forwarder; fwd != nil && fwd(frame) {
-		return
+	if fwd := c.forwarder; fwd != nil {
+		c.mu.Lock()
+		if c.state == ConnectionStateClosed {
+			c.mu.Unlock()
+			return
+		}
+		c.handlers.Add(1)
+		c.mu.Unlock()
+		consumed := func() bool {
+			defer c.handlers.Done()
+			return fwd(frame)
+		}()
+		if consumed {
+			return
+		}
 	}
 
 	if ser := c.responseSerializers[frame.GetOpcode()]; ser != nil {
