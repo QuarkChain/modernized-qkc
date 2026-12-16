@@ -488,6 +488,7 @@ func testSkipFlags(file string) (skipSpecTests bool, flags []string) {
 	var config struct {
 		SkipSpecTests bool
 		Skip          []string
+		SkipWindows   []string
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -507,6 +508,9 @@ func testSkipFlags(file string) (skipSpecTests bool, flags []string) {
 	var patterns []string
 	if config.SkipSpecTests {
 		patterns = append(patterns, "^TestExecutionSpec")
+	}
+	if runtime.GOOS == "windows" {
+		config.Skip = append(config.Skip, config.SkipWindows...)
 	}
 	for _, name := range config.Skip {
 		// Go matches each slash-separated subtest name independently.

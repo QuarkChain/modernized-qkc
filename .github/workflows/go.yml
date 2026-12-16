@@ -178,3 +178,6 @@ jobs:
         run: |
           set PATH=%GETH_MINGW%\bin;%PATH%
           go run build/ci.go test -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 8 -skipfile .github/ci-tests.json
+          if errorlevel 1 exit /b 1
+          rem Only rawdb's TestRandom is slow. Keep the other two on Windows.
+          go run build/ci.go test -cc %GETH_CC% -short -p 8 ./core/vm ./trie -run "^TestRandom$"
