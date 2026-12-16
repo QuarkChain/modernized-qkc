@@ -25,12 +25,14 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -52,7 +54,8 @@ var mineCommand = &cli.Command{
 	Flags: []cli.Flag{
 		&cli.StringFlag{Name: "rpc", Required: true, Usage: "Mining RPC endpoint (required)"},
 		&cli.StringFlag{Name: "coinbase", Usage: "Reward recipient (required for shards, defaults to the master's coinbase with --root)"},
-		&cli.BoolFlag{Name: "root", Usage: "Mine on the root chain and sign discounted work with the public Geth developer key (test only)"},
+		&cli.BoolFlag{Name: "root", Usage: "Mine on the root chain"},
+		&cli.StringFlag{Name: "privateKey", Usage: "Root PoSW signing key in hex (test only, defaults to the key for the dev preset's first account)"},
 		&cli.BoolFlag{Name: "loop", Usage: "Keep mining root blocks until stopped (requires --root)"},
 	},
 	Action: runMine,
@@ -65,6 +68,19 @@ func runMine(ctx *cli.Context) error {
 	root, loop := ctx.Bool("root"), ctx.Bool("loop")
 	if loop && !root {
 		return errors.New("--loop requires --root")
+	}
+	var signer *ecdsa.PrivateKey
+	if ctx.IsSet("privateKey") {
+		if !root {
+			return errors.New("--privateKey requires --root")
+		}
+		var err error
+		signer, err = crypto.HexToECDSA(strings.TrimPrefix(ctx.String("privateKey"), "0x"))
+		if err != nil {
+			return fmt.Errorf("invalid --privateKey: %w", err)
+		}
+	} else if root {
+		signer = utils.DeveloperKey
 	}
 	var coinbase *common.Address
 	if ctx.IsSet("coinbase") {
@@ -91,7 +107,7 @@ func runMine(ctx *cli.Context) error {
 	// SearchNonce only needs the Ethash cache; mining parameters come from RPC.
 	pow := &posw.PoSW{EthashVerifier: posw.NewEthashVerifier()}
 	defer pow.Close()
-	miner := &rpcMiner{client: client, pow: pow, namespace: namespace, coinbase: coinbase, output: ctx.App.Writer}
+	miner := &rpcMiner{client: client, pow: pow, namespace: namespace, coinbase: coinbase, signer: signer, output: ctx.App.Writer}
 	err = miner.mine(signalCtx, loop)
 	if loop && signalCtx.Err() == context.Canceled {
 		// An interrupted HTTP request can return the signal cause instead of ctx.Err().
@@ -107,6 +123,7 @@ type rpcMiner struct {
 	pow       *posw.PoSW
 	namespace string
 	coinbase  *common.Address
+	signer    *ecdsa.PrivateKey
 	output    io.Writer
 }
 
@@ -157,7 +174,7 @@ func (m *rpcMiner) getWork(ctx context.Context) (*master.MiningWork, error) {
 // serves a different seal hash. A poll that returns the same hash keeps the search.
 func (m *rpcMiner) mineWork(ctx context.Context, work *master.MiningWork, refresh <-chan time.Time) (*master.MiningWork, error) {
 	difficulty := work.Difficulty.ToInt()
-	sign := m.namespace == "root" && work.DiffDivider != 0
+	sign := m.signer != nil && work.DiffDivider != 0
 	if sign {
 		difficulty = posw.DiscountDifficulty(uint64(work.DiffDivider), difficulty)
 	}
@@ -200,7 +217,7 @@ func (m *rpcMiner) submitWork(ctx context.Context, work *master.MiningWork, nonc
 	fmt.Fprintf(m.output, "seal: nonce=%d mixhash=%s\n", nonce.Uint64(), mixHash.TerminalString())
 	args := []any{work.SealHash, nonce, mixHash}
 	if sign {
-		signature, err := crypto.Sign(work.SealHash[:], utils.DeveloperKey)
+		signature, err := crypto.Sign(work.SealHash[:], m.signer)
 		if err != nil {
 			return fmt.Errorf("sign work: %w", err)
 		}

@@ -225,6 +225,11 @@ Stop the cluster. Keep these settings for the PoSW test below, or restore
 Start with the [root Ethash settings above](#test-external-ethash-mining-on-the-root-chain).
 In `master.toml`, set `StakingEnabled = true` under `[Root.Genesis.Config.PoSW]`.
 
+To get the PoSW discount, the staking account (`--coinbase`) must have
+confirmed stake and unused quota in the current window. Its authorized
+signer must sign the `sealHash` returned by the master. Use only test keys
+and a trusted master.
+
 ### Stake 10 QKC on shard 110001
 
 Run `build/bin/cluster --dev`. Wait for `Cluster ready` and the first
@@ -232,8 +237,10 @@ Run `build/bin/cluster --dev`. Wait for `Cluster ready` and the first
 
 In a second terminal, send 10 QKC (`10ether`) to the root staking contract.
 At 1 QKC per block, this covers all 10 blocks in the sliding window.
-Use the [public Geth developer account](../config/README.md#test-accounts)
-for local testing only.
+This example uses the dev preset's [first test account](../config/README.md#test-accounts).
+Its private key is public. You can replace `STAKER_KEY` below with the key
+for any test account that has enough QKC on shard 110001 for the deposit
+and gas.
 
 ```sh
 STAKER_KEY=0xb71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291
@@ -255,8 +262,11 @@ build/bin/cluster mine --root --rpc "$ROOT_RPC"
 cast rpc root_getWork "$STAKER" --rpc-url "$ROOT_RPC"
 ```
 
-Run this command twice with the staking account as coinbase. The client
-signs each block's work automatically with the Geth developer key.
+Run the command below twice. The client signs with the key for the dev
+preset's first account by default. If you staked from another account,
+add `--privateKey "$STAKER_KEY"` (32 bytes in hex, with or without `0x`).
+If the staking account authorized a separate signer, pass that signer's
+key instead and keep `--coinbase "$STAKER"`.
 
 ```sh
 build/bin/cluster mine --root --rpc "$ROOT_RPC" --coinbase "$STAKER"

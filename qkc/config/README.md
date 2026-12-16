@@ -65,8 +65,7 @@ from `HTTPHost` and `HTTPPort` under `[Node]` in the target node's TOML.
   `Node.CoinbaseAddress` unless you pass `--coinbase <address>`. Add `--loop`
   to keep mining.
 
-The client signs [discounted PoSW work](../docs/single-node-cluster-test-guide.md#test-root-posw-mining)
-with the [public Geth developer key](#test-accounts).
+For staking and signing instructions, see [Test root PoSW mining](../docs/single-node-cluster-test-guide.md#test-root-posw-mining).
 
 ## Master configuration
 
