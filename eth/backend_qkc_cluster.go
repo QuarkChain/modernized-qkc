@@ -17,11 +17,15 @@
 package eth
 
 import (
+	"context"
+	"errors"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
+	"github.com/ethereum/go-ethereum/qkc/shard"
+	"github.com/ethereum/go-ethereum/qkc/slave"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
@@ -68,6 +72,27 @@ func (s *Ethereum) GetShardHeaders(hash common.Hash, height *big.Int, limit, ski
 
 func (s *Ethereum) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) {
 	return s.shard.GetShardBlocks(hashes)
+}
+
+// SyncShardBlocks is the business entry for the master dependency-sync RPC.
+// Hashes must be ordered parent before child. Success includes
+// cross-shard delivery and master acknowledgement of every block's report.
+// Stored blocks are reused, and root-driven backfill does not broadcast tips.
+// The network adapter owns request decoding and mapping slave.ErrSyncPeer versus
+// local errors to response codes. An ordinary sync failure must not close the
+// shared MasterConn. The network owner drains this synchronous handler before
+// releasing shard resources; ctx controls request cancellation.
+func (s *Ethereum) SyncShardBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if peerID == 0 {
+		return errors.New("missing shard sync peer")
+	}
+	if s.shard.RootTip() == (common.Hash{}) {
+		return shard.ErrRootChainUninitialized
+	}
+	return slave.SyncShardBlocks(ctx, hashes, peerID, s.blockchain.Config().ChainID, s.clusterClient, s.shard)
 }
 
 func (s *Ethereum) HandleNewTip(peerID uint64, _ *qkctypes.RootBlockHeader, shardTip *types.Header) error {

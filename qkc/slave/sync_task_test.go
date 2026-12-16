@@ -394,6 +394,66 @@ func TestSyncTaskPartialBlocks(t *testing.T) {
 	}
 }
 
+// downloadTestBackend overrides local lookup while retaining the real import backend.
+type downloadTestBackend struct {
+	syncBackend
+	getBlock func(common.Hash) *types.Block
+}
+
+func (b downloadTestBackend) GetShardBlock(hash common.Hash) *types.Block {
+	return b.getBlock(hash)
+}
+
+// TestDownloadShardBlocksLocalBodies checks local reuse and ordered results for
+// mixed local/remote batches. A wrong local hash is a local error, not a peer fault.
+func TestDownloadShardBlocksLocalBodies(t *testing.T) {
+	for _, mode := range []string{"all local", "mixed", "wrong local hash"} {
+		t.Run(mode, func(t *testing.T) {
+			task, _, peer, _, blocks := newTaskTest(t, 3)
+			hashes := []common.Hash{blocks[1].Hash(), blocks[2].Hash(), blocks[3].Hash()}
+			getBlock := func(hash common.Hash) *types.Block {
+				if mode == "wrong local hash" {
+					return blocks[0]
+				}
+				if mode == "all local" || hash == blocks[2].Hash() {
+					return peer.blocks[hash]
+				}
+				return nil
+			}
+			peer.download = func(_ context.Context, missing []common.Hash) ([]*types.Block, error) {
+				if slices.Contains(missing, blocks[2].Hash()) {
+					t.Fatal("download requested a locally available block")
+				}
+				var reply []*types.Block
+				for i := len(missing) - 1; i >= 0; i-- {
+					reply = append(reply, peer.blocks[missing[i]])
+				}
+				return reply, nil
+			}
+			chain := downloadTestBackend{syncBackend: task.chain, getBlock: getBlock}
+			got, err := DownloadShardBlocks(t.Context(), hashes, 42, task.chainID, peer, chain)
+			if mode == "wrong local hash" {
+				if err == nil || errors.Is(err, ErrSyncPeer) || len(peer.blockQueries) != 0 {
+					t.Fatalf("wrong local body was downloaded or blamed on peer: %v", err)
+				}
+				return
+			}
+			wantRequests := 1
+			if mode == "all local" {
+				wantRequests = 0
+			}
+			if err != nil || len(got) != len(hashes) || len(peer.blockQueries) != wantRequests {
+				t.Fatalf("local reuse failed: blocks %d, requests %d, error %v", len(got), len(peer.blockQueries), err)
+			}
+			for i, block := range got {
+				if block.Hash() != hashes[i] {
+					t.Fatal("mixed local and remote bodies lost the requested order")
+				}
+			}
+		})
+	}
+}
+
 // TestSyncTaskRejectsMalformedHeaders rejects invalid response sizes, shard
 // identity, and parent continuity before any block body is requested.
 func TestSyncTaskRejectsMalformedHeaders(t *testing.T) {
