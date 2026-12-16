@@ -59,6 +59,7 @@ type serviceBackend struct {
 	deposits chan common.Hash
 	entered  chan struct{}
 	release  chan struct{}
+	closed   func(uint64)
 }
 
 type serviceShardBackend struct {
@@ -72,6 +73,21 @@ func (b *serviceShardBackend) Init(root *qkctypes.RootBlock) error {
 
 func (b *serviceShardBackend) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 	return b.shard.GetUnconfirmedHeaderList()
+}
+
+func (b *serviceBackend) HandlePeerClosed(peerID uint64) {
+	if b.closed != nil {
+		b.closed(peerID)
+	}
+}
+
+func (b *serviceBackend) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
+	if b.entered == nil {
+		return nil, errors.New("unexpected GetShardBlocks")
+	}
+	close(b.entered)
+	<-b.release
+	return nil, nil
 }
 
 func (b *serviceBackend) Init(*qkctypes.RootBlock) error { b.inits.Add(1); return b.initErr }
@@ -165,7 +181,14 @@ func initializeService(t *testing.T, remote *conn.BaseConn) []byte {
 }
 
 func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
-	service := newTestService(t, 1, &serviceBackend{}, noopShutdown)
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	closed := make(chan uint64, 1)
+	backend := &serviceBackend{
+		entered: entered, release: release,
+		closed: func(peerID uint64) { closed <- peerID },
+	}
+	service := newTestService(t, 1, backend, noopShutdown)
 	master := serviceMaster(t, service, nil)
 	const peerID = 7
 	request := &wire.CreateVirtualConnRequest{ClusterPeerID: peerID}
@@ -174,7 +197,18 @@ func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
 	if old == nil {
 		t.Fatal("create response arrived before the route was registered")
 	}
+	payload, err := (&wire.GetShardBlocksRequest{Hashes: []common.Hash{{1}}}).MarshalSSZ()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.HandleFrame(&wire.ClusterFrame{ClusterPeerID: peerID, Opcode: byte(wire.CommandOpGetShardBlocksRequest), RPCID: 1, Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+	virtualAwait(t, entered)
 	serviceRPC(t, master, wire.ClusterOpDestroyVirtualConnRequest, &wire.DestroyVirtualConnRequest{ClusterPeerID: peerID})
+	if virtualAwait(t, closed) != peerID || !master.IsActive() {
+		t.Fatal("destroy lost the peer callback or closed the shared master connection")
+	}
 	if service.virtualManager.Lookup(peerID) != nil || !old.IsClosed() {
 		t.Fatal("destroy response arrived before the route was removed and closed")
 	}
@@ -186,7 +220,7 @@ func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
 
 func TestServiceBroadcastNewTip(t *testing.T) {
 	master, remote, _ := virtualMaster(t)
-	service := &Service{virtualManager: NewVirtualConnManager()}
+	service := &Service{backend: &serviceBackend{}, virtualManager: NewVirtualConnManager()}
 	t.Cleanup(func() {
 		service.virtualManager.Close()
 		service.virtualManager.WaitHandlers()
@@ -337,7 +371,7 @@ func TestServiceBroadcastsTransactionEvents(t *testing.T) {
 
 func TestServiceBroadcastTransactions(t *testing.T) {
 	master, remote, _ := virtualMaster(t)
-	service := &Service{virtualManager: NewVirtualConnManager()}
+	service := &Service{backend: &serviceBackend{}, virtualManager: NewVirtualConnManager()}
 	t.Cleanup(func() {
 		service.virtualManager.Close()
 		service.virtualManager.WaitHandlers()

@@ -17,6 +17,8 @@
 package eth
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
@@ -24,6 +26,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
+	"github.com/ethereum/go-ethereum/qkc/shard"
+	"github.com/ethereum/go-ethereum/qkc/slave"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
 )
@@ -34,9 +38,16 @@ const qkcTxPoolBatchSize = 128
 
 var _ slavenet.SlaveBackend = (*Ethereum)(nil)
 
-// Init accepts the master's checkpoint and starts local mining if enabled.
+// Init handles Master's PING checkpoint and starts synchronization only after
+// shard initialization succeeds. Both operations acknowledge repeated calls.
 func (s *Ethereum) Init(root *qkctypes.RootBlock) error {
 	if err := s.shard.Init(root); err != nil {
+		return err
+	}
+	// Ethereum.Start opens the listener before Master sends PING to initialize
+	// the shard. Start synchronization here so its root checkpoint and shard
+	// history are ready before any sync task runs.
+	if err := s.synchronizer.Start(); err != nil {
 		return err
 	}
 	if s.mineLocally {
@@ -69,9 +80,38 @@ func (s *Ethereum) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) 
 	return s.shard.GetShardBlocks(hashes)
 }
 
-func (s *Ethereum) HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
-	// TODO: Forward the announced tips and source peer ID to the shard synchronizer.
-	return nil
+// SyncShardBlocks is the business entry for the master dependency-sync RPC.
+// Hashes must be ordered parent before child. Success includes
+// cross-shard delivery and master acknowledgement of every block's report.
+// Stored blocks are reused, and root-driven backfill does not broadcast tips.
+// The network adapter owns request decoding and mapping slave.ErrSyncPeer versus
+// local errors to response codes. An ordinary sync failure must not close the
+// shared MasterConn. The network owner drains this synchronous handler before
+// releasing shard resources; ctx controls request cancellation.
+func (s *Ethereum) SyncShardBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if peerID == 0 {
+		return errors.New("missing shard sync peer")
+	}
+	if s.shard.RootTip() == (common.Hash{}) {
+		return shard.ErrRootChainUninitialized
+	}
+	return slave.SyncShardBlocks(ctx, hashes, peerID, s.blockchain.Config().ChainID, s.clusterClient, s.shard)
+}
+
+func (s *Ethereum) HandleNewTip(peerID uint64, _ *qkctypes.RootBlockHeader, shardTip *types.Header) error {
+	return s.synchronizer.AddTask(shardTip, peerID)
+}
+
+func (s *Ethereum) HandlePeerClosed(peerID uint64) {
+	s.synchronizer.CancelPeerSync(peerID)
+}
+
+// IsSyncing reports queued or running shard sync work for mining coordination.
+func (s *Ethereum) IsSyncing() bool {
+	return s.synchronizer != nil && s.synchronizer.IsSyncing()
 }
 
 // HandleNewTransactions submits peer transactions to the same pool as local RPC

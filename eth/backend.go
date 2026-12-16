@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/consensus"
+	"github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/filtermaps"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -66,6 +67,7 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/shard"
+	"github.com/ethereum/go-ethereum/qkc/slave"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
 	gethversion "github.com/ethereum/go-ethereum/version"
@@ -115,6 +117,7 @@ type Ethereum struct {
 	powMiner      *mining.PoWMiner
 	mineLocally   bool
 	clusterClient clusterClient
+	synchronizer  *slave.Synchronizer
 
 	miningRPCs       sync.WaitGroup
 	miningRPCStopped bool // protected by lock
@@ -448,6 +451,10 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 		if err != nil {
 			return nil, err
 		}
+		eth.synchronizer, err = slave.NewSynchronizer(eth.shard, eth.clusterClient, eth.engine.(*poswshard.PoSW), chainConfig)
+		if err != nil {
+			return nil, err
+		}
 		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
 		eth.mineLocally = stack.Config().StartLocalMining
 		if eth.mineLocally {
@@ -570,7 +577,7 @@ func (s *Ethereum) Protocols() []p2p.Protocol {
 func (s *Ethereum) Start() error {
 	// QKC skips geth discovery, handler and dropper startup; non-QKC configs
 	// keep the original networking behavior for the existing geth tests.
-	// TODO(M2): Integrate QKC sync here and update Protocols() and Stop() together.
+	// QKC shard synchronization starts in Init after the root checkpoint is ready.
 	if !s.isQKC() {
 		if err := s.setupDiscovery(); err != nil {
 			return err
@@ -720,6 +727,7 @@ func (s *Ethereum) Stop() error {
 		// Closing connections releases pending delivery RPCs before we wait
 		// for mining or handlers. Their shared chain and DB remain available.
 		s.clusterClient.Stop()
+		s.synchronizer.Close()
 		s.miningRPCs.Wait()
 	}
 	s.discmix.Close()

@@ -30,6 +30,8 @@ import (
 
 type SlaveClientAdapter struct{}
 
+func (SlaveClientAdapter) ClosePeer(uint64) { panic("unexpected ClosePeer") }
+
 func (SlaveClientAdapter) BroadcastXShardTxList(context.Context, *big.Int, common.Hash, []*types.DepositTx) error {
 	panic("unexpected BroadcastXShardTxList")
 }
@@ -89,6 +91,7 @@ type SlaveBackendAdapter struct {
 }
 
 func (SlaveBackendAdapter) Init(*qkctypes.RootBlock) error { panic("unexpected Init") }
+func (SlaveBackendAdapter) HandlePeerClosed(uint64)        {}
 func (SlaveBackendAdapter) AddRootBlock(*qkctypes.RootBlock) (bool, error) {
 	panic("unexpected AddRootBlock")
 }
