@@ -23,16 +23,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	posw "github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
@@ -184,6 +187,45 @@ func (api *testMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _ com
 
 func TestMineShardLoop(t *testing.T) {
 	checkMineLoop(t, "qkc", common.Address{})
+}
+
+func TestMineFutureWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := new(testMiningAPI)
+		api.round.Store(1) // Skip the simulated stale submission.
+		server := rpc.NewServer()
+		defer server.Stop()
+		if err := server.RegisterName("qkc", api); err != nil {
+			t.Fatal(err)
+		}
+		client := rpc.DialInProc(server)
+		defer client.Close()
+		pow := &posw.PoSW{EthashVerifier: posw.NewEthashVerifier()}
+		defer pow.Close()
+		miner := rpcMiner{client: client, pow: pow, namespace: "qkc", output: io.Discard}
+
+		// A parent at the 15-second limit makes its child too early to import.
+		work, err := miner.getWork(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		work.Time = hexutil.Uint64(start.Unix() + 16)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := miner.mineWork(ctx, work, nil); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected deadline before submission, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != time.Second || api.round.Load() != 1 {
+			t.Fatalf("interrupted after %v, round=%d", elapsed, api.round.Load())
+		}
+		if _, err := miner.mineWork(t.Context(), work, nil); err != nil {
+			t.Fatal(err)
+		}
+		if now := time.Now().Unix(); now != int64(work.Time) || api.round.Load() != 2 {
+			t.Fatalf("submitted at %d for timestamp %d, round=%d", now, work.Time, api.round.Load())
+		}
+	})
 }
 
 func TestMineRootLoop(t *testing.T) {

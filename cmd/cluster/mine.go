@@ -182,9 +182,20 @@ func (m *rpcMiner) mineWork(ctx context.Context, work *mining.RPCMiningWork, ref
 	found := make(chan seal, 1)
 	var search sync.WaitGroup
 	search.Go(func() {
-		if nonce, mixHash, ok := m.pow.SearchNonce(searchCtx, uint64(work.Number), work.SealHash, difficulty, rand.Uint64()); ok {
-			found <- seal{nonce, mixHash}
+		nonce, mixHash, ok := m.pow.SearchNonce(searchCtx, uint64(work.Number), work.SealHash, difficulty, rand.Uint64())
+		if !ok {
+			return
 		}
+		// Fast blocks can push parent.Time+1 ahead of the clock. Keep polling
+		// for replacement work while the seal waits for its timestamp.
+		if delay := time.Until(time.Unix(int64(work.Time), 0)); delay > 0 {
+			select {
+			case <-searchCtx.Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+		found <- seal{nonce, mixHash}
 	})
 	defer func() {
 		cancel()
