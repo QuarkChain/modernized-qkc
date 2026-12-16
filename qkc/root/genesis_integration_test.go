@@ -30,8 +30,8 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/root"
 )
 
-func TestDevnetRootGenesisRecovery(t *testing.T) {
-	cfg, err := config.LoadMaster(filepath.Join("..", "config", "devnet", "master.toml"))
+func TestDevRootGenesisRecovery(t *testing.T) {
+	cfg, err := config.LoadMaster(filepath.Join("..", "config", "dev", "master.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestDevnetRootGenesisRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := genesis.Hash(); hash != want {
-		t.Fatalf("devnet genesis hash %s, want %s", hash, want)
+		t.Fatalf("dev genesis hash %s, want %s", hash, want)
 	}
 
 	// Recover the local chain and its rules without the root genesis section.
@@ -93,7 +93,7 @@ func TestDevnetRootGenesisRecovery(t *testing.T) {
 	}
 	headers := block.ShardBlockHeaders()
 	if len(headers) != 2 || len(confirmations) != 2 || len(shards) != 2 {
-		t.Fatalf("devnet shard count: %d headers, %d confirmations, %d configurations", len(headers), len(confirmations), len(shards))
+		t.Fatalf("dev shard count: %d headers, %d confirmations, %d configurations", len(headers), len(confirmations), len(shards))
 	}
 	for i, shard := range shards {
 		id := shard.Config.ChainID.String()
