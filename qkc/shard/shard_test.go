@@ -860,3 +860,53 @@ func TestShardTipBroadcasts(t *testing.T) {
 		}
 	})
 }
+
+// TestShardTipSnapshot preserves an importer's announcement when root backfill
+// changes both tips before it is sent, while the new head is still uncommitted.
+func TestShardTipSnapshot(t *testing.T) {
+	env := newTestEnv(t)
+	blocks := env.makeBlocks(env.genesis, 2, env.rootGenesis, 1)
+	client := &backendClusterClient{
+		broadcast: func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error { return nil },
+		report:    func(context.Context, *types.Header, *uint256.Int) error { return nil },
+	}
+	s := &Shard{chain: env.sc, clusterClient: client}
+	if err := s.AddShardBlockForRootSync(t.Context(), blocks[0]); err != nil {
+		t.Fatal(err)
+	}
+	s.chain.mu.Lock()
+	head, root := s.CurrentBlock(), s.chain.rootTip
+	s.chain.mu.Unlock()
+
+	announcements := 0
+	client.tip = func(gotRoot *qkctypes.RootBlockHeader, gotHead *types.Header) error {
+		announcements++
+		if gotHead.Hash() != blocks[0].Hash() || gotRoot.Hash() != env.rootGenesis.Hash() {
+			t.Error("announcement replaced the captured snapshot with the backfill tips")
+		}
+		committed, err := qkcrawdb.IsShardBlockCommitted(env.db, gotHead.Hash())
+		if err != nil || !committed {
+			t.Errorf("announced an uncommitted block: %v", err)
+		}
+		return nil
+	}
+	client.report = func(context.Context, *types.Header, *uint256.Int) error {
+		nextRoot := newRoot(env.rootGenesis, 1)
+		if switched, err := s.AddRootBlock(nextRoot); err != nil || !switched {
+			t.Fatalf("root update failed: %t, %v", switched, err)
+		}
+		if s.CurrentBlock().Hash() != blocks[1].Hash() {
+			t.Fatal("backfill did not become the canonical head")
+		}
+		// Reproduce a delayed send after the snapshot was captured: backfill has
+		// advanced the tips but is still waiting for its header acknowledgement.
+		s.broadcastNewTip(root, head)
+		return nil
+	}
+	if err := s.AddShardBlockForRootSync(t.Context(), blocks[1]); err != nil {
+		t.Fatal(err)
+	}
+	if announcements != 1 {
+		t.Fatalf("got %d announcements; backfill must not announce its own tip", announcements)
+	}
+}

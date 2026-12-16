@@ -279,10 +279,15 @@ func (s *Shard) addShardBlock(ctx context.Context, block *types.Block, broadcast
 		log.Error("Failed to commit shard block delivery", "chain", s.chain.chain.Config().ChainID, "block", block.Hash(), "err", err)
 		return fmt.Errorf("commit block %x delivery: %w", block.Hash(), err)
 	}
-	// Broadcast the tip only if this block became the current head.
-	head := s.CurrentBlock().Hash()
-	if broadcastTip && previousHead != head && head == block.Hash() {
-		s.broadcastNewTip()
+	if broadcastTip {
+		// Check and capture the same head so a concurrent import cannot substitute
+		// an uncommitted block or a root-backfill tip in this announcement.
+		s.chain.mu.Lock()
+		head, root := s.CurrentBlock(), s.chain.rootTip
+		s.chain.mu.Unlock()
+		if previousHead != head.Hash() && head.Hash() == block.Hash() {
+			s.broadcastNewTip(root, head)
+		}
 	}
 	return nil
 }
@@ -356,12 +361,9 @@ func (s *Shard) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 	return s.chain.GetUnconfirmedHeaderList()
 }
 
-// broadcastNewTip announces the current shard tip with its root-chain context.
-// It is triggered by shard block imports; the network layer filters recipients.
-func (s *Shard) broadcastNewTip() {
-	s.chain.mu.Lock()
-	head, root := s.CurrentBlock(), s.chain.rootTip
-	s.chain.mu.Unlock()
+// broadcastNewTip sends the root/shard snapshot captured by the importer.
+// Network calls run without the chain lock; the network layer filters recipients.
+func (s *Shard) broadcastNewTip(root *qkctypes.RootBlockHeader, head *types.Header) {
 	if err := s.clusterClient.BroadcastNewTip(root, head); err != nil {
 		log.Warn("Failed to broadcast shard tip", "chain", s.chain.chain.Config().ChainID, "head", head.Hash(), "err", err)
 	}
