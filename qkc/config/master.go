@@ -52,11 +52,10 @@ var tomlSettings = toml.Config{
 // MasterConfig contains the master node settings and the configuration of each slave.
 // Slaves follow the consensus ChainIDs order.
 type MasterConfig struct {
-	Node             node.Config
-	NetworkID        uint64
-	Genesis          *root.RootGenesis
-	Slaves           []SlaveConfig
-	StartLocalMining bool
+	Node      node.Config
+	NetworkID uint64
+	Genesis   *root.RootGenesis
+	Slaves    []SlaveConfig
 }
 
 // SlaveConfig holds the configuration path, shard genesis and private endpoint of a slave.
@@ -105,9 +104,8 @@ func (g *rootGenesisTOML) resolve(shared *params.QuarkChainConfig) (*root.RootGe
 // Root.Genesis is left nil so the caller can reopen an initialized root DB.
 func LoadMaster(file string) (*MasterConfig, error) {
 	var spec struct {
-		Node             node.Config
-		StartLocalMining bool
-		Root             struct {
+		Node node.Config
+		Root struct {
 			NetworkID    uint64
 			ShardConfigs []string
 			Genesis      *rootGenesisTOML
@@ -130,7 +128,7 @@ func LoadMaster(file string) (*MasterConfig, error) {
 	if len(spec.Root.ShardConfigs) == 0 {
 		return nil, fmt.Errorf("%s: Root.ShardConfigs must list at least one slave", file)
 	}
-	cfg := &MasterConfig{Node: spec.Node, NetworkID: spec.Root.NetworkID, StartLocalMining: spec.StartLocalMining}
+	cfg := &MasterConfig{Node: spec.Node, NetworkID: spec.Root.NetworkID}
 	var shared *params.QuarkChainConfig
 	indices := make(map[string]int)
 	endpoints := make(map[string]string)
@@ -151,17 +149,10 @@ func LoadMaster(file string) (*MasterConfig, error) {
 			return nil, fmt.Errorf("%s: slave %q: %w", file, ref, err)
 		}
 		info := slave.Info
-		q := slave.Genesis.Config.QuarkChain
-		// The launcher currently enables simulated searches on every shard; these
-		// cannot produce valid seals for other PoW consensus types.
-		// TODO(mining): Allow other PoW types once their local nonce searches are wired in.
-		if cfg.StartLocalMining && q.ConsensusType != params.ConsensusSimulate {
-			return nil, fmt.Errorf("%s: StartLocalMining requires POW_SIMULATE, shard %s uses %s", file, info.ChainID, q.ConsensusType)
-		}
 		if shared == nil {
-			shared = q
-			cfg.Slaves = make([]SlaveConfig, len(q.ChainIDs))
-			for i, id := range q.ChainIDs {
+			shared = slave.Genesis.Config.QuarkChain
+			cfg.Slaves = make([]SlaveConfig, len(shared.ChainIDs))
+			for i, id := range shared.ChainIDs {
 				indices[id.String()] = i
 			}
 		}

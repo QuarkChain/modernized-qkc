@@ -239,6 +239,18 @@ func (c *ShardChain) RootTip() *qkctypes.RootBlockHeader {
 	return c.rootTip
 }
 
+// GetLastConfirmedShardHeader returns the latest shard header confirmed by the
+// root chain up to the current root tip. It uses the root import lock so callers
+// do not observe an in-progress checkpoint update.
+func (c *ShardChain) GetLastConfirmedShardHeader() (*types.Header, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.rootTip == nil {
+		return nil, ErrRootChainUninitialized
+	}
+	return c.lastConfirmed(c.rootTip)
+}
+
 // validateGenesisRoot verifies the body commitment and this shard's sole
 // genesis header. Other shards' genesis hashes and heights are their own
 // responsibility; this shard only decodes their chain IDs to skip them.

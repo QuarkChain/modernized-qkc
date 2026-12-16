@@ -42,6 +42,7 @@ type TerminalHandler struct {
 	wr       io.Writer
 	lvl      slog.Level
 	useColor bool
+	prefix   string
 	attrs    []slog.Attr
 	// fieldPadding is a map with maximum field value lengths seen until now
 	// to allow padding log contexts in a bit smarter way.
@@ -93,12 +94,26 @@ func (h *TerminalHandler) WithGroup(name string) slog.Handler {
 }
 
 func (h *TerminalHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return h.with(h.prefix, append(slices.Clone(h.attrs), attrs...))
+}
+
+// WithLabel returns a handler that prints [label] after the timestamp.
+func (h *TerminalHandler) WithLabel(label string) *TerminalHandler {
+	var prefix string
+	if label != "" {
+		prefix = "[" + string(appendEscapeString(nil, label)) + "] "
+	}
+	return h.with(prefix, h.attrs)
+}
+
+func (h *TerminalHandler) with(prefix string, attrs []slog.Attr) *TerminalHandler {
 	return &TerminalHandler{
 		mu:           h.mu,
 		wr:           h.wr,
 		lvl:          h.lvl,
 		useColor:     h.useColor,
-		attrs:        append(slices.Clone(h.attrs), attrs...),
+		prefix:       prefix,
+		attrs:        attrs,
 		fieldPadding: make(map[string]int),
 	}
 }

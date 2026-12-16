@@ -41,6 +41,7 @@ import (
 	"github.com/ethereum/go-ethereum/qkc"
 	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	"github.com/ethereum/go-ethereum/qkc/slave"
@@ -88,11 +89,37 @@ func qkcBackendNode(t *testing.T, datadir string) *node.Node {
 	return stack
 }
 
+var errMockClusterNoPeers = errors.New("mock cluster has no peers")
+
+// mockClusterClient acknowledges shard headers without a master connection.
+type mockClusterClient struct {
+	testutil.SlaveClientAdapter
+	Backend slavenet.SlaveBackend
+}
+
+func (*mockClusterClient) Start() error     { return nil }
+func (*mockClusterClient) Stop() error      { return nil }
+func (*mockClusterClient) ClosePeer(uint64) {}
+func (*mockClusterClient) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
+	return nil, errMockClusterNoPeers
+}
+func (*mockClusterClient) SendGetShardBlocks(context.Context, uint64, []common.Hash) ([]*types.Block, error) {
+	return nil, errMockClusterNoPeers
+}
+func (*mockClusterClient) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+	return nil
+}
+func (*mockClusterClient) SendShardBlockHeaderToMaster(context.Context, *types.Header, *uint256.Int) error {
+	return nil
+}
+
 func startQKCBackend(t *testing.T, stack *node.Node, config *ethconfig.Config) *Ethereum {
 	t.Helper()
 	prepareQKCGenesis(t, stack, config)
 	privateHost := stack.Config().PrivateHost
-	backend, err := NewQKCBackendWithMockClient(stack, config)
+	backend, err := newBackend(stack, config, func(_ slavenet.ServiceConfig, backend slavenet.SlaveBackend) (clusterClient, error) {
+		return &mockClusterClient{Backend: backend}, nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +231,7 @@ func TestQKCBackendIntegration(t *testing.T) {
 	}
 }
 
-// An accepted genesis checkpoint starts dev mining.
+// An accepted genesis checkpoint starts shard synchronization and dev mining.
 func TestQKCBackendSimulatedMining(t *testing.T) {
 	// Initialize the process-wide sender workers outside the test clock.
 	core.SenderCacher()
@@ -237,7 +264,7 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	if err := backend.Init(nil); !errors.Is(err, shard.ErrUnknownRootBlock) {
 		t.Fatalf("invalid initial checkpoint: %v", err)
 	}
-	initQKCBackend(t, backend)
+	root := initQKCBackend(t, backend)
 	const miningTimeout = 2 * time.Minute
 	for deadline := time.Now().Add(miningTimeout); chain.CurrentBlock().Number.Uint64() < 3; {
 		if time.Now().After(deadline) {
@@ -246,6 +273,19 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 		time.Sleep(time.Second)
 	}
 	backend.PoWMiner().StopLocalMining()
+	// The synchronizer must consume peer targets even when local mining is enabled.
+	// The mock client fails downloads, so processing this target cannot import a block.
+	target, _, err := backend.Shard().CreateBlockToMine(t.Context(), coinbase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.HandleNewTip(42, root.Header(), target.Header()); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Wait()
+	if backend.IsSyncing() {
+		t.Fatal("local mining left the shard synchronizer's queue unprocessed")
+	}
 	head := chain.CurrentBlock()
 	parent := chain.Genesis()
 	for n := uint64(1); n <= head.Number.Uint64(); n++ {

@@ -22,8 +22,11 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/event"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
+	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/types"
 )
+
+// -- Receive from external peers (P2P) ----------------------------------------
 
 // HandleNewTip submits HELLO heads and later announcements to the synchronizer,
 // which owns task coalescing and stale target filtering.
@@ -49,6 +52,8 @@ func (b *Backend) GetRootBlocks(_ uint64, hashes []common.Hash) ([]*types.RootBl
 	return b.chain.GetRootBlocks(b.ctx, hashes)
 }
 
+// -- Send to external peers (P2P) ---------------------------------------------
+
 // rootHeadLoop consumes head events and broadcasts the current canonical root tip.
 // Peers need the latest tip, so an event may announce a head newer than its hash.
 func (b *Backend) rootHeadLoop(heads <-chan common.Hash, sub event.Subscription) {
@@ -71,10 +76,22 @@ func (b *Backend) rootHeadLoop(heads <-chan common.Hash, sub event.Subscription)
 	}
 }
 
+// -- Send to slaves (cluster) -------------------------------------------------
+
 func (b *Backend) CreateVirtualConn(clusterPeerID uint64) error {
 	return b.cluster.CreateVirtualConn(b.ctx, clusterPeerID)
 }
 
 func (b *Backend) DestroyVirtualConn(clusterPeerID uint64) error {
 	return b.cluster.DestroyVirtualConn(b.ctx, clusterPeerID)
+}
+
+// -- Forward between P2P and cluster ------------------------------------------
+
+func (b *Backend) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error {
+	return b.p2pService.ForwardToPeer(peerID, frame)
+}
+
+func (b *Backend) ForwardToSlave(chainID *big.Int, frame *wire.ClusterFrame) error {
+	return b.cluster.ForwardToSlave(chainID, frame)
 }

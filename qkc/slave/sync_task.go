@@ -35,6 +35,8 @@ import (
 // It deliberately excludes VerifySeal, which reads actual parent-state stakes.
 // A nil verifier skips seal prechecks for simulation.
 type verifier interface {
+	// IsSimulate reports whether the engine skips Ethash verification.
+	IsSimulate() bool
 	// Verify checks the seal against the supplied difficulty without consulting state.
 	Verify(uint64, common.Hash, uint64, common.Hash, *big.Int) error
 }
@@ -54,46 +56,6 @@ type SyncTask struct {
 	maxStaleness uint64 // Bounds each header request's starting parent height below the initial tip.
 	chainID      *big.Int
 	diffDivider  uint64 // Zero disables the PoSW discount.
-}
-
-// NewSyncTask snapshots the target and chain ID. The client, backend and any
-// non-nil verifier are borrowed and must stay available until Run returns.
-// lifetimeCtx controls in-progress delivery and reporting independently of the peer.
-// A nil verifier selects simulation; block import still performs its own validation.
-// The caller supplies the shard's fork window and a zero diffDivider when staking
-// is disabled; a positive divider enables the optimistic PoSW discount.
-// TODO(sync): Move stable dependency/configuration validation and snapshots into
-// NewSynchronizer. Validate and copy targets in AddTask, then construct SyncTask
-// directly with the prepared dependencies and read-only shared settings. Before
-// creating or enqueueing a task, require the target's PrevRootBlock to exist locally.
-// Valid shard ancestors can only reference that root or its ancestors, which must
-// also exist locally. Remove this constructor when the shard Synchronizer is
-// introduced in the next PR.
-func NewSyncTask(lifetimeCtx context.Context, target *types.Header, peerID uint64, client shard.ClusterClient, chain syncBackend, verifier verifier, chainID *big.Int, diffDivider, maxStaleness uint64) (*SyncTask, error) {
-	if client == nil || peerID == 0 || chain == nil {
-		return nil, errors.New("missing shard sync client, peer ID or chain")
-	}
-	if maxStaleness == 0 {
-		return nil, errors.New("shard sync requires a positive staleness limit")
-	}
-	if chainID == nil || chainID.Sign() <= 0 {
-		return nil, errors.New("shard sync requires a positive chain ID")
-	}
-	t := &SyncTask{
-		lifetimeCtx:  lifetimeCtx,
-		client:       client,
-		peerID:       peerID,
-		chain:        chain,
-		verifier:     verifier,
-		maxStaleness: maxStaleness,
-		chainID:      new(big.Int).Set(chainID),
-		diffDivider:  diffDivider,
-	}
-	if err := t.checkHeader(target); err != nil {
-		return nil, fmt.Errorf("invalid shard sync target: %w", err)
-	}
-	t.target = types.CopyHeader(target)
-	return t, nil
 }
 
 // Run skips stored targets, collects a backward header path, then imports
@@ -184,7 +146,7 @@ func (t *SyncTask) findHeaders(ctx context.Context) ([]*types.Header, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if err := t.checkHeader(header); err != nil {
+			if err := checkHeader(header, t.chainID); err != nil {
 				return nil, fmt.Errorf("invalid shard parent header: %w", err)
 			}
 			if header.Number.Uint64() != last.Number.Uint64()-1 || header.Hash() != last.ParentHash {
@@ -219,7 +181,7 @@ func (t *SyncTask) findHeaders(ctx context.Context) ([]*types.Header, error) {
 // checkHeader bounds untrusted header fields and checks shard identity before
 // copying or hashing them. Traversal checks parent links; seal checks follow
 // once the path connects to local history.
-func (t *SyncTask) checkHeader(header *types.Header) error {
+func checkHeader(header *types.Header, chainID *big.Int) error {
 	if header == nil || header.Number == nil || !header.Number.IsUint64() {
 		return errors.New("invalid shard header number")
 	}
@@ -227,7 +189,7 @@ func (t *SyncTask) checkHeader(header *types.Header) error {
 		return err
 	}
 	extra, _ := header.QKCExtra()
-	if extra.ChainID.Cmp(t.chainID) != 0 {
+	if extra.ChainID.Cmp(chainID) != 0 {
 		return errors.New("shard header has the wrong chain ID")
 	}
 	if header.QKCDifficulty().Sign() <= 0 {

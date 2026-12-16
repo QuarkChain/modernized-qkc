@@ -37,6 +37,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -47,10 +48,13 @@ import (
 
 // backendClusterClient exposes RPC calls so tests can check payloads, ordering and failures.
 type backendClusterClient struct {
+	testutil.SlaveClientAdapter
 	broadcast func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error
 	report    func(context.Context, *types.Header, *uint256.Int) error
 	tip       func(*qkctypes.RootBlockHeader, *types.Header) error
 }
+
+func (*backendClusterClient) ClosePeer(uint64) {}
 
 func (c *backendClusterClient) BroadcastXShardTxList(ctx context.Context, chainID *big.Int, hash common.Hash, list []*types.DepositTx) error {
 	return c.broadcast(ctx, chainID, hash, list)

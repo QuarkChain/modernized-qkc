@@ -26,6 +26,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/qkc"
 	"github.com/ethereum/go-ethereum/qkc/shard"
+	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
 // ErrSyncPeer identifies block download timeouts and invalid peer responses. Local
@@ -36,10 +37,17 @@ var ErrSyncPeer = errors.New("shard sync peer failure")
 // shardSyncBlockAttempts bounds requests per block batch, including the initial request.
 const shardSyncBlockAttempts = 3
 
-// syncBackend exposes the shard's stored history and existing import pipeline.
+// syncBackend exposes shard history, root checkpoints and the existing import pipeline.
 type syncBackend interface {
 	// CurrentBlock supplies the initial canonical tip for the fixed fork floor.
 	CurrentBlock() *types.Header
+	// RootTip is zero until shard initialization completes.
+	RootTip() common.Hash
+	// GetRootHeader reads a stored root on any branch for task admission.
+	GetRootHeader(common.Hash) *qkctypes.RootBlockHeader
+	// GetLastConfirmedShardHeader returns the latest shard header confirmed by the
+	// root chain up to the current root tip.
+	GetLastConfirmedShardHeader() (*types.Header, error)
 	// GetShardHeader finds stored ancestors on either canonical or side branches.
 	GetShardHeader(common.Hash) *types.Header
 	// GetShardBlock supplies locally stored bodies.

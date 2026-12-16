@@ -45,9 +45,6 @@ import (
 const (
 	// Match pyquarkchain's RootDb block cache.
 	blockCacheLimit = 4096
-	// MaxStaleRootBlockHeightDiff bounds both root admission and synchronization
-	// ancestry searches, matching pyquarkchain's MAX_STALE_ROOT_BLOCK_HEIGHT_DIFF.
-	MaxStaleRootBlockHeightDiff uint32 = 22500
 	// Default timeout for RootChain cluster RPCs.
 	rpcTimeout = 30 * time.Second
 )
@@ -320,8 +317,8 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 	}
 	// Reject stale blocks before loading, verifying or broadcasting them, even
 	// if already stored. Compare heights first to avoid unsigned underflow.
-	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > MaxStaleRootBlockHeightDiff {
-		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, MaxStaleRootBlockHeightDiff)
+	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > qkc.MaxStaleRootBlockHeightDiff {
+		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, qkc.MaxStaleRootBlockHeightDiff)
 	}
 	hash := block.Hash()
 	stored, err := c.GetRootBlock(hash)
@@ -391,6 +388,7 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 	c.blockCache.Add(hash, block)
 	if updateTip {
 		c.tip.Store(header)
+		logRootHead(c.backendCtx, block)
 		c.headFeed.Send(hash)
 	}
 	// Keep serialization through delivery so another insertion cannot overtake
@@ -408,6 +406,22 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 		log.Warn("Failed to clear committing root", "root", hash, "err", err)
 	}
 	return nil
+}
+
+func logRootHead(ctx context.Context, block *types.RootBlock) {
+	logger := log.Root()
+	if !logger.Enabled(ctx, log.LevelInfo) {
+		return
+	}
+	shardHeights := make(map[string][]uint64)
+	for _, header := range block.ShardBlockHeaders() {
+		chainID := "unknown"
+		if extra, err := header.QKCExtra(); err == nil {
+			chainID = extra.ChainID.String()
+		}
+		shardHeights[chainID] = append(shardHeights[chainID], header.Number.Uint64())
+	}
+	logger.Info("Root chain head was updated", "number", block.Number(), "hash", block.Hash(), "shardHeights", shardHeights)
 }
 
 // SetHead is reserved for rewinding the canonical root head to the given height.

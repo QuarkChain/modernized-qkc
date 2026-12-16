@@ -66,6 +66,15 @@ func (taskMiningBackend) TxPool() *txpool.TxPool         { return nil }
 
 func newTaskEnv(t *testing.T, config *params.ChainConfig) *taskEnv {
 	t.Helper()
+	env, root := newUninitializedTaskEnv(t, config)
+	if err := env.shard.Init(root); err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+func newUninitializedTaskEnv(t *testing.T, config *params.ChainConfig) (*taskEnv, *qkctypes.RootBlock) {
+	t.Helper()
 	if config == nil {
 		config = params.NewTestQuarkChainConfig(10001, 10001, 10002, 10003)
 		config.QuarkChain.ConsensusType = params.ConsensusSimulate
@@ -104,15 +113,12 @@ func newTaskEnv(t *testing.T, config *params.ChainConfig) *taskEnv {
 	root := qkctypes.NewRootBlock(&qkctypes.RootBlockHeader{
 		Difficulty: *uint256.NewInt(1), TotalDifficulty: *uint256.NewInt(1),
 	}, qkctypes.ShardBlockHeaders{chain.Genesis().Header()}, nil)
-	if err := sc.Init(root); err != nil {
-		t.Fatal(err)
-	}
 	client := new(taskClient)
 	s, err := shard.New(sc, client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &taskEnv{db: db, chain: chain, sc: sc, shard: s, engine: engine, client: client}
+	return &taskEnv{db: db, chain: chain, sc: sc, shard: s, engine: engine, client: client}, root
 }
 
 func (e *taskEnv) committed(t *testing.T, hash common.Hash) bool {
@@ -129,6 +135,8 @@ type taskClient struct {
 	broadcast func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error
 	report    func(context.Context, *types.Header, *uint256.Int) error
 }
+
+func (*taskClient) ClosePeer(uint64) {}
 
 func (c *taskClient) BroadcastXShardTxList(ctx context.Context, chainID *big.Int, hash common.Hash, list []*types.DepositTx) error {
 	if c.broadcast != nil {
@@ -162,6 +170,7 @@ func (*taskClient) SendGetShardBlocks(context.Context, uint64, []common.Hash) ([
 // taskPeer records requests and allows each test to replace remote responses or timing.
 type taskPeer struct {
 	taskClient
+	peerID        uint64
 	blocks        map[common.Hash]*types.Block
 	headerQueries int
 	blockQueries  [][]common.Hash
@@ -172,7 +181,7 @@ type taskPeer struct {
 // SendGetShardHeaders enforces reverse hash queries before serving or injecting a response.
 func (p *taskPeer) SendGetShardHeaders(ctx context.Context, peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {
 	p.headerQueries++
-	if peerID != 42 || height != nil || !reverse || skip != 0 || limit == 0 || limit > 100 {
+	if peerID != p.peerID || height != nil || !reverse || skip != 0 || limit == 0 || limit > 100 {
 		return nil, errors.New("unexpected header query")
 	}
 	if p.headers != nil {
@@ -197,7 +206,7 @@ func (p *taskPeer) headerResponse(hash common.Hash, limit uint32) []*types.Heade
 // verify that later requests contain only unresolved blocks.
 func (p *taskPeer) SendGetShardBlocks(ctx context.Context, peerID uint64, hashes []common.Hash) ([]*types.Block, error) {
 	p.blockQueries = append(p.blockQueries, slices.Clone(hashes))
-	if peerID != 42 || len(hashes) == 0 || len(hashes) > 50 {
+	if peerID != p.peerID || len(hashes) == 0 || len(hashes) > 50 {
 		return nil, errors.New("unexpected block query")
 	}
 	if p.download != nil {
@@ -217,6 +226,8 @@ type taskVerifier struct {
 	difficulties []*big.Int
 	verify       func(uint64, *big.Int) error
 }
+
+func (*taskVerifier) IsSimulate() bool { return false }
 
 // Verify records the supplied difficulty and optionally injects a proof failure or cancellation.
 func (v *taskVerifier) Verify(number uint64, _ common.Hash, _ uint64, _ common.Hash, difficulty *big.Int) error {
@@ -253,15 +264,12 @@ func newTaskTest(t *testing.T, count int) (*SyncTask, *taskEnv, *taskPeer, *task
 	t.Helper()
 	env, remote := newTaskEnv(t, nil), newTaskEnv(t, nil)
 	blocks := append([]*types.Block{remote.chain.Genesis()}, taskBlocks(t, remote, remote.chain.Genesis(), count, 1)...)
-	peer := &taskPeer{blocks: make(map[common.Hash]*types.Block)}
+	peer := &taskPeer{peerID: 42, blocks: make(map[common.Hash]*types.Block)}
 	for _, block := range blocks {
 		peer.blocks[block.Hash()] = block
 	}
 	verifier := new(taskVerifier)
-	task, err := NewSyncTask(t.Context(), blocks[len(blocks)-1].Header(), 42, peer, env.shard, verifier, env.chain.Config().ChainID, 0, 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
+	task := &SyncTask{lifetimeCtx: t.Context(), target: blocks[len(blocks)-1].Header(), peerID: 42, client: peer, chain: env.shard, verifier: verifier, chainID: env.chain.Config().ChainID, maxStaleness: 1000}
 	return task, env, peer, verifier, blocks
 }
 
@@ -519,15 +527,13 @@ func TestSyncTaskOptimisticSealPrecheck(t *testing.T) {
 		{name: "simulate", divider: 100, simulate: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			original, env, peer, sealVerifier, blocks := newTaskTest(t, 3)
+			original, env, _, sealVerifier, blocks := newTaskTest(t, 3)
 			var v verifier = sealVerifier
 			if test.simulate {
 				v = nil
 			}
-			task, err := NewSyncTask(t.Context(), original.target, 42, peer, env.shard, v, original.chainID, test.divider, original.maxStaleness)
-			if err != nil {
-				t.Fatal(err)
-			}
+			task := *original
+			task.verifier, task.diffDivider = v, test.divider
 			if err := task.Run(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -632,14 +638,11 @@ func TestSyncTaskStalenessBoundary(t *testing.T) {
 				}
 			}
 			fork := taskBlocks(t, remote, blocks[test.ancestor], test.length, 2)
-			peer := &taskPeer{blocks: make(map[common.Hash]*types.Block)}
+			peer := &taskPeer{peerID: 42, blocks: make(map[common.Hash]*types.Block)}
 			for _, block := range append(blocks, fork...) {
 				peer.blocks[block.Hash()] = block
 			}
-			task, err := NewSyncTask(t.Context(), fork[len(fork)-1].Header(), 42, peer, env.shard, nil, env.chain.Config().ChainID, 0, 10)
-			if err != nil {
-				t.Fatal(err)
-			}
+			task := &SyncTask{lifetimeCtx: t.Context(), target: fork[len(fork)-1].Header(), peerID: 42, client: peer, chain: env.shard, chainID: env.chain.Config().ChainID, maxStaleness: 10}
 			if err := task.Run(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -740,10 +743,12 @@ func TestSyncTaskAnchorsHeadersBeforeSealChecks(t *testing.T) {
 		{name: "unanchored", number: new(big.Int).SetUint64(^uint64(0))},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			original, env, peer, verifier, _ := newTaskTest(t, 1)
+			original, _, peer, verifier, _ := newTaskTest(t, 1)
 			target := types.CopyHeader(original.target)
 			target.Number = test.number
-			task, err := NewSyncTask(t.Context(), target, 42, peer, env.shard, verifier, original.chainID, original.diffDivider, original.maxStaleness)
+			task := *original
+			task.target = target
+			err := checkHeader(target, original.chainID)
 			if err == nil {
 				err = task.Run(t.Context())
 			}
@@ -957,11 +962,8 @@ func TestSyncTaskPrecheckDoesNotGrantPoSWEligibility(t *testing.T) {
 	if sealed == nil {
 		t.Fatal("could not find a seal that requires the staking discount")
 	}
-	peer := &taskPeer{blocks: map[common.Hash]*types.Block{sealed.Hash(): sealed}}
-	task, err := NewSyncTask(t.Context(), sealed.Header(), 42, peer, env.shard, env.engine, config.ChainID, posw.DiffDivider, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
+	peer := &taskPeer{peerID: 42, blocks: map[common.Hash]*types.Block{sealed.Hash(): sealed}}
+	task := &SyncTask{lifetimeCtx: t.Context(), target: sealed.Header(), peerID: 42, client: peer, chain: env.shard, verifier: env.engine, chainID: config.ChainID, diffDivider: posw.DiffDivider, maxStaleness: 100}
 	err = task.Run(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "invalid Ethash proof of work") || len(peer.blockQueries) != 1 || env.shard.GetShardHeader(sealed.Hash()) != nil || env.committed(t, sealed.Hash()) {
 		t.Fatalf("optimistic precheck bypassed full PoSW validation: %v", err)

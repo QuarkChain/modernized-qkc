@@ -36,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -49,6 +50,7 @@ var (
 )
 
 type serviceBackend struct {
+	testutil.SlaveBackendAdapter
 	inits    atomic.Int32
 	initErr  error
 	rootErr  error
@@ -56,34 +58,35 @@ type serviceBackend struct {
 	deposits chan common.Hash
 	entered  chan struct{}
 	release  chan struct{}
+	closed   func(uint64)
 }
 
 type serviceShardBackend struct {
-	*shard.Shard
+	testutil.SlaveBackendAdapter
+	shard *shard.Shard
 }
 
-func (*serviceShardBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
-	return errors.New("unexpected HandleNewTip")
+func (b *serviceShardBackend) Init(root *qkctypes.RootBlock) error {
+	return b.shard.Init(root)
 }
 
-func (*serviceShardBackend) HandleNewTransactions(uint64, types.Transactions) error {
-	return errors.New("unexpected HandleNewTransactions")
+func (b *serviceShardBackend) GetUnconfirmedHeaderList() ([]*types.Header, error) {
+	return b.shard.GetUnconfirmedHeaderList()
 }
 
-func (*serviceBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
-	return errors.New("unexpected HandleNewTip")
+func (b *serviceBackend) HandlePeerClosed(peerID uint64) {
+	if b.closed != nil {
+		b.closed(peerID)
+	}
 }
 
-func (*serviceBackend) HandleNewTransactions(uint64, types.Transactions) error {
-	return errors.New("unexpected HandleNewTransactions")
-}
-
-func (*serviceBackend) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
-	return nil, errors.New("unexpected GetShardHeaders")
-}
-
-func (*serviceBackend) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
-	return nil, errors.New("unexpected GetShardBlocks")
+func (b *serviceBackend) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
+	if b.entered == nil {
+		return nil, errors.New("unexpected GetShardBlocks")
+	}
+	close(b.entered)
+	<-b.release
+	return nil, nil
 }
 
 func (b *serviceBackend) Init(*qkctypes.RootBlock) error { b.inits.Add(1); return b.initErr }
@@ -98,7 +101,9 @@ func (b *serviceBackend) AddRootBlock(*qkctypes.RootBlock) (bool, error) {
 func (b *serviceBackend) GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error) {
 	return uint256.NewInt(42), common.Address{1}, nil
 }
-func (b *serviceBackend) GetUnconfirmedHeaderList() ([]*types.Header, error) { return nil, nil }
+
+func (*serviceBackend) GetUnconfirmedHeaderList() ([]*types.Header, error) { return nil, nil }
+
 func (b *serviceBackend) AddXshardTxList(hash common.Hash, _ []*types.DepositTx) error {
 	if b.entered != nil {
 		close(b.entered)
@@ -175,7 +180,14 @@ func initializeService(t *testing.T, remote *conn.BaseConn) []byte {
 }
 
 func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
-	service := newTestService(t, 1, &serviceBackend{}, noopShutdown)
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	closed := make(chan uint64, 1)
+	backend := &serviceBackend{
+		entered: entered, release: release,
+		closed: func(peerID uint64) { closed <- peerID },
+	}
+	service := newTestService(t, 1, backend, noopShutdown)
 	master := serviceMaster(t, service, nil)
 	const peerID = 7
 	request := &wire.CreateVirtualConnRequest{ClusterPeerID: peerID}
@@ -184,7 +196,18 @@ func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
 	if old == nil {
 		t.Fatal("create response arrived before the route was registered")
 	}
+	payload, err := (&wire.GetShardBlocksRequest{Hashes: []common.Hash{{1}}}).MarshalSSZ()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.HandleFrame(&wire.ClusterFrame{ClusterPeerID: peerID, Opcode: byte(wire.CommandOpGetShardBlocksRequest), RPCID: 1, Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+	virtualAwait(t, entered)
 	serviceRPC(t, master, wire.ClusterOpDestroyVirtualConnRequest, &wire.DestroyVirtualConnRequest{ClusterPeerID: peerID})
+	if virtualAwait(t, closed) != peerID || !master.IsActive() {
+		t.Fatal("destroy lost the peer callback or closed the shared master connection")
+	}
 	if service.virtualManager.Lookup(peerID) != nil || !old.IsClosed() {
 		t.Fatal("destroy response arrived before the route was removed and closed")
 	}
@@ -196,7 +219,7 @@ func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
 
 func TestServiceBroadcastNewTip(t *testing.T) {
 	master, remote, _ := virtualMaster(t)
-	service := &Service{virtualManager: NewVirtualConnManager()}
+	service := &Service{backend: &serviceBackend{}, virtualManager: NewVirtualConnManager()}
 	t.Cleanup(func() {
 		service.virtualManager.Close()
 		service.virtualManager.WaitHandlers()
@@ -293,7 +316,7 @@ func TestServiceBroadcastNewTip(t *testing.T) {
 
 func TestServiceBroadcastTransactions(t *testing.T) {
 	master, remote, _ := virtualMaster(t)
-	service := &Service{virtualManager: NewVirtualConnManager()}
+	service := &Service{backend: &serviceBackend{}, virtualManager: NewVirtualConnManager()}
 	t.Cleanup(func() {
 		service.virtualManager.Close()
 		service.virtualManager.WaitHandlers()
@@ -450,8 +473,11 @@ func TestServiceBackendErrorClosesConnection(t *testing.T) {
 	root := initializeService(t, remote)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := remote.SendRPC(ctx, byte(wire.ClusterOpAddRootBlockRequest), &wire.AddRootBlockRequest{RootBlock: root}); err == nil {
-		t.Fatal("backend failure was not returned")
+	if _, err := remote.SendRPC(ctx, byte(wire.ClusterOpAddRootBlockRequest), &wire.AddRootBlockRequest{RootBlock: root}); !errors.Is(err, conn.ErrConnectionClosed) {
+		t.Fatalf("expected connection closure, got %v", err)
+	}
+	if got := backend.roots.Load(); got != 1 {
+		t.Fatalf("AddRootBlock called %d times, want 1", got)
 	}
 	select {
 	case <-remote.WaitUntilClosed():
@@ -925,7 +951,7 @@ func TestServiceWithShard(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Stop() })
-	handler.Shard = backend
+	handler.shard = backend
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
