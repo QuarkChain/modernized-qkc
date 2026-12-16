@@ -37,6 +37,8 @@ import (
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/mining"
+	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -83,11 +85,32 @@ func qkcBackendNode(t *testing.T, datadir string) *node.Node {
 	return stack
 }
 
+// mockClusterClient acknowledges shard headers without a master connection.
+type mockClusterClient struct {
+	testutil.SlaveClientAdapter
+	Backend slavenet.SlaveBackend
+}
+
+func (*mockClusterClient) Start() error     { return nil }
+func (*mockClusterClient) Stop() error      { return nil }
+func (*mockClusterClient) ClosePeer(uint64) {}
+func (*mockClusterClient) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
+	return nil, errors.New("mock cluster has no peers")
+}
+func (*mockClusterClient) SendGetShardBlocks(context.Context, uint64, []common.Hash) ([]*types.Block, error) {
+	return nil, errors.New("mock cluster has no peers")
+}
+func (*mockClusterClient) SendShardBlockHeaderToMaster(context.Context, *types.Header, *uint256.Int) error {
+	return nil
+}
+
 func startQKCBackend(t *testing.T, stack *node.Node, config *ethconfig.Config) *Ethereum {
 	t.Helper()
 	prepareQKCGenesis(t, stack, config)
 	privateHost := stack.Config().PrivateHost
-	backend, err := NewQKCBackendWithMockClient(stack, config)
+	backend, err := newBackend(stack, config, func(_ slavenet.ServiceConfig, backend slavenet.SlaveBackend) (clusterClient, error) {
+		return &mockClusterClient{Backend: backend}, nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

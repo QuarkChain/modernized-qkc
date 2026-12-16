@@ -98,7 +98,7 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Backend{
 		stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger,
-		mineLocally: cfg.StartLocalMining,
+		mineLocally: cfg.Node.StartLocalMining,
 	}
 	defer func() {
 		if err != nil {
@@ -140,7 +140,7 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	// Local mining currently uses simulated search: its random nonce and zero
 	// mix hash cannot satisfy Ethash. Check the rules recovered from the root DB.
 	// TODO(mining): Select nonce searches for other PoW consensus types.
-	if cfg.StartLocalMining && rules.ConsensusType != params.ConsensusSimulate {
+	if b.mineLocally && rules.ConsensusType != params.ConsensusSimulate {
 		return nil, fmt.Errorf("StartLocalMining requires POW_SIMULATE, root uses %s", rules.ConsensusType)
 	}
 	if rules.ConsensusType == params.ConsensusSimulate {
@@ -158,14 +158,14 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	for i, slave := range cfg.Slaves {
 		clusterCfg.SlaveInfos[i] = slave.Info
 	}
-	b.cluster, err = masternet.NewService(clusterCfg)
+	b.cluster, err = masternet.NewService(clusterCfg, b)
 	if err != nil {
 		return nil, err
 	}
 	b.p2pDiscovery = p2pnet.NewDiscovery(cfg.NetworkID, genesisHash)
 	b.p2pService, err = p2pnet.NewService(p2pnet.ServiceConfig{
 		NetworkID: cfg.NetworkID, GenesisHash: genesisHash, Logger: b.logger,
-	})
+	}, b)
 	if err != nil {
 		return nil, err
 	}
@@ -174,15 +174,12 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 		return nil, fmt.Errorf("initialize root chain: %w", err)
 	}
 	minerConfig := mining.PoWMinerConfig{Coinbase: cfg.Node.CoinbaseAddress}
-	if cfg.StartLocalMining {
+	if b.mineLocally {
 		minerConfig.Search = mining.NewSimulatedSearch(cfg.Node.SimulatedBlockTimeOrDefault(mining.DefaultSimulatedRootBlockTime))
 	}
 	b.powMiner = mining.NewPoWMiner(b.chain, minerConfig)
 	b.synchronizer, err = NewSynchronizer(ctx, rules.ChainIDs, b.p2pService, b.cluster, b.chain)
 	if err != nil {
-		return nil, err
-	}
-	if err := b.p2pService.BindBackend(b); err != nil {
 		return nil, err
 	}
 	b.logger.Info("")
@@ -217,7 +214,7 @@ func (b *Backend) InitCluster(ctx context.Context) (err error) {
 	if err := b.ctx.Err(); err != nil {
 		return err
 	}
-	if err := b.cluster.Start(b); err != nil {
+	if err := b.cluster.Start(); err != nil {
 		return err
 	}
 	// RootChain RPCs use b.ctx. Also close cluster connections on startup

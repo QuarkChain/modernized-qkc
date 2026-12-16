@@ -36,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -49,6 +50,7 @@ var (
 )
 
 type serviceBackend struct {
+	testutil.SlaveBackendAdapter
 	inits    atomic.Int32
 	initErr  error
 	rootErr  error
@@ -60,35 +62,22 @@ type serviceBackend struct {
 }
 
 type serviceShardBackend struct {
-	*shard.Shard
+	testutil.SlaveBackendAdapter
+	shard *shard.Shard
 }
 
-func (*serviceShardBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
-	return errors.New("unexpected HandleNewTip")
+func (b *serviceShardBackend) Init(root *qkctypes.RootBlock) error {
+	return b.shard.Init(root)
 }
 
-func (*serviceShardBackend) HandlePeerClosed(uint64) {}
-
-func (*serviceShardBackend) HandleNewTransactions(uint64, types.Transactions) error {
-	return errors.New("unexpected HandleNewTransactions")
-}
-
-func (*serviceBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
-	return errors.New("unexpected HandleNewTip")
+func (b *serviceShardBackend) GetUnconfirmedHeaderList() ([]*types.Header, error) {
+	return b.shard.GetUnconfirmedHeaderList()
 }
 
 func (b *serviceBackend) HandlePeerClosed(peerID uint64) {
 	if b.closed != nil {
 		b.closed(peerID)
 	}
-}
-
-func (*serviceBackend) HandleNewTransactions(uint64, types.Transactions) error {
-	return errors.New("unexpected HandleNewTransactions")
-}
-
-func (*serviceBackend) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
-	return nil, errors.New("unexpected GetShardHeaders")
 }
 
 func (b *serviceBackend) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
@@ -112,7 +101,9 @@ func (b *serviceBackend) AddRootBlock(*qkctypes.RootBlock) (bool, error) {
 func (b *serviceBackend) GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error) {
 	return uint256.NewInt(42), common.Address{1}, nil
 }
-func (b *serviceBackend) GetUnconfirmedHeaderList() ([]*types.Header, error) { return nil, nil }
+
+func (*serviceBackend) GetUnconfirmedHeaderList() ([]*types.Header, error) { return nil, nil }
+
 func (b *serviceBackend) AddXshardTxList(hash common.Hash, _ []*types.DepositTx) error {
 	if b.entered != nil {
 		close(b.entered)
@@ -482,8 +473,11 @@ func TestServiceBackendErrorClosesConnection(t *testing.T) {
 	root := initializeService(t, remote)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := remote.SendRPC(ctx, byte(wire.ClusterOpAddRootBlockRequest), &wire.AddRootBlockRequest{RootBlock: root}); err == nil {
-		t.Fatal("backend failure was not returned")
+	if _, err := remote.SendRPC(ctx, byte(wire.ClusterOpAddRootBlockRequest), &wire.AddRootBlockRequest{RootBlock: root}); !errors.Is(err, conn.ErrConnectionClosed) {
+		t.Fatalf("expected connection closure, got %v", err)
+	}
+	if got := backend.roots.Load(); got != 1 {
+		t.Fatalf("AddRootBlock called %d times, want 1", got)
 	}
 	select {
 	case <-remote.WaitUntilClosed():
@@ -957,7 +951,7 @@ func TestServiceWithShard(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Stop() })
-	handler.Shard = backend
+	handler.shard = backend
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}

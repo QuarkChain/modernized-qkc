@@ -33,6 +33,7 @@ import (
 	coretypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/qkc"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	"github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
@@ -106,6 +107,7 @@ func (c *syncTestChain) InsertBlock(block *types.RootBlock) error {
 }
 
 type syncTestPeer struct {
+	testutil.P2PClientAdapter
 	remote      []*types.RootBlock
 	byHash      map[common.Hash]*types.RootBlock
 	headerCalls int
@@ -117,11 +119,6 @@ type syncTestPeer struct {
 
 func (p *syncTestPeer) ClosePeer(peerID uint64) {
 	p.closed = append(p.closed, peerID)
-}
-
-// BroadcastNewTip rejects announcements because task execution must not broadcast.
-func (*syncTestPeer) BroadcastNewTip(*types.RootBlockHeader) error {
-	return errors.New("task must not broadcast tips")
 }
 
 // SendGetRootHeaders checks request routing and lets tests inject peer responses.

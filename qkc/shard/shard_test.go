@@ -36,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/trie"
@@ -44,6 +45,7 @@ import (
 
 // backendClusterClient exposes RPC calls so tests can check payloads, ordering and failures.
 type backendClusterClient struct {
+	testutil.SlaveClientAdapter
 	broadcast func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error
 	report    func(context.Context, *types.Header, *uint256.Int) error
 }
@@ -56,22 +58,6 @@ func (c *backendClusterClient) BroadcastXShardTxList(ctx context.Context, chainI
 
 func (c *backendClusterClient) SendShardBlockHeaderToMaster(ctx context.Context, header *types.Header, amount *uint256.Int) error {
 	return c.report(ctx, header, amount)
-}
-
-var errTestClusterNoPeers = errors.New("test cluster has no peers")
-
-func (*backendClusterClient) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) error {
-	return nil
-}
-
-func (*backendClusterClient) BroadcastTransactions(types.Transactions, ...uint64) error { return nil }
-
-func (*backendClusterClient) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
-	return nil, errTestClusterNoPeers
-}
-
-func (*backendClusterClient) SendGetShardBlocks(context.Context, uint64, []common.Hash) ([]*types.Block, error) {
-	return nil, errTestClusterNoPeers
 }
 
 // TestBackendLifecycle checks binding the supplied chain and client with Ethash
