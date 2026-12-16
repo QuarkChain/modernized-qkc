@@ -36,16 +36,28 @@ same data directory.
 
 ## External mining
 
-Set `RemoteMining = true` under `[Node]` in `master.toml` to let external miners
-request and submit root work. It defaults to `false` and is independent of
+Set `RemoteMining = true` under `[Node]` in `master.toml` to enable the root
+mining RPCs. The setting defaults to `false` and is independent of
 `StartLocalMining`. The dev preset enables it on the master.
 
-| Node | Namespace | Mining methods |
-| --- | --- | --- |
-| Master | `root` | `root_getWork`, `root_submitWork` |
+The master opens its `root` RPC endpoint after cluster initialization.
+Anyone with access to the mining RPCs can choose a reward address and submit work.
 
-Clients that can reach a mining endpoint can choose a reward address and
-submit work.
+| RPC | Parameters and result |
+| --- | --- |
+| `root_getWork` | `[coinbase?]` returns `sealHash`, `number`, base `difficulty`, `time`, and `diffDivider` when a PoSW discount is available. Numbers are hex quantities. An omitted or `null` coinbase uses the configured recipient. |
+| `root_submitWork` | `[sealHash, nonce, mixHash, signature?]` takes 32-byte hashes, an 8-byte nonce, and an optional 65-byte signature as hex strings. Returns `true` after local import and acknowledgements from all configured shards. |
+
+Unsigned work uses the base difficulty. An authorized signer can sign the raw
+`sealHash` and use `max(1, difficulty / diffDivider)` when a divider is present.
+
+Fetch and submit work on the same master because it caches candidates in memory.
+If the chain is not ready or the work is stale or unknown, the master returns
+JSON-RPC error `-32020`. Request fresh work before retrying.
+
+For local tests, use `cluster mine --root` to [mine one root block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain)
+or add `--loop` to keep mining. The client signs [discounted PoSW work](../docs/single-node-cluster-test-guide.md#test-root-posw-mining)
+with the [public Geth developer key](#test-accounts).
 
 ## Master configuration
 
@@ -92,27 +104,6 @@ peer handshake requires matching `Root.NetworkID` and root genesis hashes (R0).
 
 For bootnode setup and the command to retrieve its ENR, see
 [External P2P Networking](#external-p2p-networking).
-
-### Root external mining
-
-The master opens its `root` RPC endpoint after cluster initialization.
-With [external mining](#external-mining) enabled, it exposes these methods.
-
-| RPC | Parameters and result |
-| --- | --- |
-| `root_getWork` | `[coinbase?]` returns `sealHash`, `number`, base `difficulty`, `time`, and `diffDivider` when a PoSW discount is available. Numbers are hex quantities. An omitted or `null` coinbase uses the configured recipient. |
-| `root_submitWork` | `[sealHash, nonce, mixHash, signature?]` takes 32-byte hashes, an 8-byte nonce, and an optional 65-byte signature as hex strings. Returns `true` after local import and acknowledgements from all configured shards. |
-
-Unsigned work uses the base difficulty. An authorized signer can sign the raw
-`sealHash` and use `max(1, difficulty / diffDivider)` when a divider is present.
-
-Fetch and submit work on the same master because it caches candidates in memory.
-If the chain is not ready or the work is stale or unknown, the master returns
-JSON-RPC error `-32020`. Request fresh work before retrying.
-
-For local tests, use `cluster mine --root` to [mine one root block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain)
-or add `--loop` to keep mining. The client signs [discounted PoSW work](../docs/single-node-cluster-test-guide.md#test-root-posw-mining)
-with the [public Geth developer key](#test-accounts).
 
 ## Slave configuration
 
