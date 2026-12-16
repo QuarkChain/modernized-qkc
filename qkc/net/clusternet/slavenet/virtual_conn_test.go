@@ -234,8 +234,8 @@ func TestVirtualConnConstruction(t *testing.T) {
 	// Empty batches can be skipped even before the connection is active.
 	require.NoError(t, peer.SendTransactions(nil))
 	// A direct caller can bypass the pool's transaction size limit.
-	oversized := types.NewTx(&types.LegacyTx{Data: make([]byte, maxTransactionBatchSize)})
-	require.ErrorContains(t, peer.SendTransactions(types.Transactions{oversized}), "byte broadcast limit")
+	oversized := types.NewTx(&types.LegacyTx{Data: make([]byte, wire.MaxP2PPayloadLen)})
+	require.ErrorIs(t, peer.SendTransactions(types.Transactions{oversized}), wire.ErrInvalidFrame)
 	txs := types.Transactions{types.NewTx(&types.LegacyTx{Gas: 21000})}
 	if err := peer.SendTransactions(txs); !errors.Is(err, conn.ErrNotActive) {
 		t.Fatal(err)
@@ -374,9 +374,9 @@ func TestVirtualConnInbound(t *testing.T) {
 	}
 }
 
-// TestVirtualConnTransactionBatchLimits checks the count and size thresholds
-// independently, including when known transactions would make a batch split
-// early. It feeds each outbound batch back through inbound decoding.
+// TestVirtualConnTransactionBatchLimits checks the hard count limit and soft
+// byte target. It also checks that the receiver accepts a batch over the soft
+// target and known transactions do not cause batches to split early.
 func TestVirtualConnTransactionBatchLimits(t *testing.T) {
 	for _, test := range []struct {
 		name        string
@@ -385,9 +385,9 @@ func TestVirtualConnTransactionBatchLimits(t *testing.T) {
 		known       bool
 	}{
 		{"count limit", 0, []int{maxTransactionBatchCount, 1}, false},
-		{"byte limit", 120 * 1024, []int{8, 1}, false},
+		{"soft byte target", 120 * 1024, []int{9, 1}, false},
 		{"known transaction does not count toward the entry limit", 0, []int{maxTransactionBatchCount}, true},
-		{"known transaction does not count toward the byte limit", 120 * 1024, []int{8}, true},
+		{"known transaction does not count toward the byte target", 120 * 1024, []int{9}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			master, remote, registry := virtualMaster(t)
@@ -423,7 +423,10 @@ func TestVirtualConnTransactionBatchLimits(t *testing.T) {
 			for _, count := range test.batchCounts {
 				frame := virtualRead(t, remote)
 				require.Equal(t, byte(wire.CommandOpNewTransactions), frame.Opcode)
-				require.LessOrEqual(t, len(frame.Payload), maxTransactionBatchSize)
+				require.LessOrEqual(t, len(frame.Payload), wire.MaxP2PPayloadLen)
+				if test.dataSize != 0 && offset == 0 {
+					require.Greater(t, len(frame.Payload), targetTransactionBatchSize)
+				}
 				var command wire.NewTransactionsCommand
 				require.NoError(t, command.UnmarshalSSZ(frame.Payload))
 				virtualSend(t, remote, 7, byte(wire.CommandOpNewTransactions), 0, &command)
@@ -808,10 +811,6 @@ func TestVirtualConnInvalidCommands(t *testing.T) {
 	}
 	tooManyTransactions, err := rlp.EncodeToBytes(txs)
 	require.NoError(t, err)
-	oversizedBatch, err := rlp.EncodeToBytes(types.Transactions{
-		types.NewTx(&types.LegacyTx{Data: make([]byte, maxTransactionBatchSize)}),
-	})
-	require.NoError(t, err)
 	for _, test := range []struct {
 		name    string
 		opcode  byte
@@ -821,7 +820,6 @@ func TestVirtualConnInvalidCommands(t *testing.T) {
 		{"missing shard tip", byte(wire.CommandOpNewTip), &wire.NewTipCommand{RootTip: rootData}},
 		{"invalid transactions", byte(wire.CommandOpNewTransactions), &wire.NewTransactionsCommand{Transactions: wire.Data{0xff}}},
 		{"too many transactions", byte(wire.CommandOpNewTransactions), &wire.NewTransactionsCommand{Transactions: tooManyTransactions}},
-		{"oversized transaction batch", byte(wire.CommandOpNewTransactions), &wire.NewTransactionsCommand{Transactions: oversizedBatch}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			master, remote, registry := virtualMaster(t)

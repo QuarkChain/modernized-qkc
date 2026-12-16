@@ -56,14 +56,16 @@ const (
 	// Match the per-peer cache capacity in eth/protocols/eth/peer.go.
 	maxKnownTransactions = 32768
 
-	// Geth batches sends by bytes in eth/protocols/eth/broadcast.go (100 KiB).
-	// Here the 1 MiB limit applies to sent and received transaction batches.
+	// Like Geth's 100 KiB target in eth/protocols/eth/broadcast.go, stop adding
+	// transactions once their combined size reaches this target. The last
+	// transaction and encoding overhead may put the batch over the target.
+	// The wire frame limit applies to the actual encoded payload.
 	// The legacy pool caps a single transaction at 128 KiB (txMaxSize in
 	// core/txpool/legacypool).
 	// In signed samples, an RLP list item averaged 106.5 B for a Legacy
 	// transfer, 116.5 B for an EIP-1559 transfer, and 341.5 B for the signed
 	// transaction that initiates a cross-shard transfer.
-	maxTransactionBatchSize = 1024 * 1024
+	targetTransactionBatchSize = 1024 * 1024
 
 	// pyQuarkChain limits NEW_TRANSACTION_LIST to 1,000 entries
 	// (quarkchain/constants.py). QKC uses 1,024 on send and receive to bound
@@ -192,26 +194,16 @@ func (peer *VirtualConn) SendTransactions(transactions types.Transactions) error
 	if len(transactions) == 0 {
 		return nil
 	}
-	// The QKC payload contains an RLP transaction list inside an SSZ command.
-	// Include the list prefix and the command's fixed overhead in the size checks.
-	overhead := uint64((&wire.NewTransactionsCommand{}).SizeSSZ())
 	start := 0
 	var size uint64
 	for i, tx := range transactions {
-		txSize := tx.Size()
-		if tx.Type() != types.LegacyTxType {
-			// The RLP string around a typed transaction has the same
-			// prefix length as a list with the same payload size.
-			txSize = rlp.ListSize(txSize)
-		}
-		// Flush before this transaction would push the batch past either limit.
-		if i > start && (i-start == maxTransactionBatchCount || rlp.ListSize(size+txSize)+overhead > maxTransactionBatchSize) {
+		if i-start == maxTransactionBatchCount || size >= targetTransactionBatchSize {
 			if err := peer.sendTransactionBatch(transactions[start:i]); err != nil {
 				return err
 			}
 			start, size = i, 0
 		}
-		size += txSize
+		size += tx.Size()
 	}
 	return peer.sendTransactionBatch(transactions[start:])
 }
@@ -242,9 +234,10 @@ func (peer *VirtualConn) sendTransactionBatch(transactions types.Transactions) e
 		return fmt.Errorf("encode transactions: %w", err)
 	}
 	command := &wire.NewTransactionsCommand{Transactions: encoded}
-	// Direct callers can bypass the pool's per-transaction size limit.
-	if command.SizeSSZ() > maxTransactionBatchSize {
-		return fmt.Errorf("transaction batch exceeds the %d byte broadcast limit", maxTransactionBatchSize)
+	// Direct callers can bypass the pool's per-transaction size limit. Check
+	// the actual frame budget before marking the transactions as known.
+	if command.SizeSSZ() > wire.MaxP2PPayloadLen {
+		return fmt.Errorf("%w: transaction batch exceeds the %d byte frame payload limit", wire.ErrInvalidFrame, wire.MaxP2PPayloadLen)
 	}
 	// Mark this batch just before sending. Concurrent broadcasts may select
 	// the same hash before it is marked.
@@ -342,10 +335,7 @@ func (peer *VirtualConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, err
 
 func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMessage, error) {
 	command := req.(*wire.NewTransactionsCommand)
-	// Bound the input to RLP decoding with the transaction-specific byte limit.
-	if command.SizeSSZ() > maxTransactionBatchSize {
-		return nil, fmt.Errorf("transaction batch exceeds the %d byte limit", maxTransactionBatchSize)
-	}
+	// Frame decoding already enforces the wire payload limit.
 	var transactions types.Transactions
 	if err := rlp.DecodeBytes(command.Transactions, &transactions); err != nil {
 		return nil, fmt.Errorf("decode transactions: %w", err)
