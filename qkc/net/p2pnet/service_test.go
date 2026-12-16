@@ -313,7 +313,7 @@ func TestServiceAdvertisesCurrentRootTip(t *testing.T) {
 		return nil
 	}
 	id := enode.ID{0: 0x99, 23: 0xaa, 24: 0x10, 31: 0x42}
-	const clusterPeerID = 0x1000000000000042
+	const clusterPeerID uint64 = 0x1000000000000042
 	for _, height := range []uint32{12, 13} {
 		backend.tip.Store(&qkctypes.RootBlockHeader{Number: height})
 		remote, done := startServicePeer(t, service, id)

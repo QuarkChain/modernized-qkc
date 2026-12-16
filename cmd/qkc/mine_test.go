@@ -57,6 +57,9 @@ func m1TestConfig(t *testing.T, chainID int) string {
 }
 
 func TestMine(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping Ethash mining integration test in short mode")
+	}
 	path := m1TestConfig(t, 110001)
 	data, err := os.ReadFile(path)
 	if err != nil {

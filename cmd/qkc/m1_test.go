@@ -41,6 +41,9 @@ import (
 )
 
 func TestM1XShardTransfer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping Ethash mining integration test in short mode")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	control := &m1RootAPI{ctx: ctx}
