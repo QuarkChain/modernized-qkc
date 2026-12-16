@@ -28,9 +28,16 @@ import (
 
 var _ slavenet.SlaveBackend = (*Ethereum)(nil)
 
-// Init accepts the master's checkpoint and starts local mining if enabled.
+// Init handles Master's PING checkpoint and starts synchronization only after
+// shard initialization succeeds. Both operations acknowledge repeated calls.
 func (s *Ethereum) Init(root *qkctypes.RootBlock) error {
 	if err := s.shard.Init(root); err != nil {
+		return err
+	}
+	// Ethereum.Start opens the listener before Master sends PING to initialize
+	// the shard. Start synchronization here so its root checkpoint and shard
+	// history are ready before any sync task runs.
+	if err := s.synchronizer.Start(); err != nil {
 		return err
 	}
 	if s.mineLocally {
@@ -63,9 +70,17 @@ func (s *Ethereum) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) 
 	return s.shard.GetShardBlocks(hashes)
 }
 
-func (s *Ethereum) HandleNewTip(peerID uint64, rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
-	// TODO: Forward the announced tips and source peer ID to the shard synchronizer.
-	return nil
+func (s *Ethereum) HandleNewTip(peerID uint64, _ *qkctypes.RootBlockHeader, shardTip *types.Header) error {
+	return s.synchronizer.AddTask(shardTip, peerID)
+}
+
+func (s *Ethereum) HandlePeerClosed(peerID uint64) {
+	s.synchronizer.CancelPeerSync(peerID)
+}
+
+// IsSyncing reports queued or running shard sync work for mining coordination.
+func (s *Ethereum) IsSyncing() bool {
+	return s.synchronizer != nil && s.synchronizer.IsSyncing()
 }
 
 func (s *Ethereum) HandleNewTransactions(peerID uint64, transactions types.Transactions) error {

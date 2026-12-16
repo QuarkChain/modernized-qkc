@@ -31,6 +31,9 @@ import (
 // or wire-message encoders.
 // Implementations must support concurrent calls and honor context cancellation and deadlines.
 type ClusterClient interface {
+	// ClosePeer closes a virtual route without waiting or calling back synchronously.
+	ClosePeer(peerID uint64)
+
 	// BroadcastXShardTxList delivers depositTxList from shardBlockHash to the
 	// hosts serving chainID. An empty transaction list still advances that
 	// chain's inbox cursor. A send failure, a nonzero remote ErrorCode

@@ -47,6 +47,7 @@ type SlaveBackend interface {
 	GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error)
 	GetUnconfirmedHeaderList() ([]*types.Header, error)
 	AddXshardTxList(common.Hash, []*types.DepositTx) error
+	HandlePeerClosed(peerID uint64)
 	VirtualRequestHandler
 }
 
@@ -244,9 +245,21 @@ func (s *Service) CreateVirtualConn(clusterPeerID uint64) error {
 	})
 }
 
-// DestroyVirtualConn removes and closes the peer route before the RPC responds.
+// DestroyVirtualConn closes the peer route and cancels sync without waiting for handlers.
 func (s *Service) DestroyVirtualConn(clusterPeerID uint64) {
 	s.virtualManager.Destroy(clusterPeerID)
+	s.backend.HandlePeerClosed(clusterPeerID)
+}
+
+// ClosePeer closes one virtual route without waiting or calling the backend.
+// Master still owns the route's destruction and the peer ID's reuse.
+// TODO(sync): This only closes the slave's route. Master is not notified, so its P2P
+// connection stays up and the route is not re-created until the peer reconnects.
+// Same as pyquarkchain; add a slave-to-master close request.
+func (s *Service) ClosePeer(clusterPeerID uint64) {
+	if peer := s.virtualManager.Lookup(clusterPeerID); peer != nil {
+		peer.Close()
+	}
 }
 
 // -- Business calls into communication (shard.ClusterClient) ------------------
