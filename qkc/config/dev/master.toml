@@ -42,3 +42,6 @@ CoinbaseAmount = "123"
 EpochInterval = 3153600
 DecayFactor = "0.88"
 StakingEnabled = false
+WindowSize = 10
+StakePerBlock = "1000000000000000000"
+DiffDivider = 10
