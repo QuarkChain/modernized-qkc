@@ -21,10 +21,12 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/consensus"
 )
 
-// MiningWorkUnavailableCode tells a miner to fetch work again because the
-// chain is not ready or the candidate is stale or missing.
+// MiningWorkUnavailableCode tells miners to fetch fresh work when the chain
+// is not ready, the work is stale or unknown, or the candidate timestamp is too
+// far in the future.
 const MiningWorkUnavailableCode = -32020
 
 type workUnavailable struct{ error }
@@ -32,9 +34,10 @@ type workUnavailable struct{ error }
 func (workUnavailable) ErrorCode() int  { return MiningWorkUnavailableCode }
 func (e workUnavailable) Unwrap() error { return e.error }
 
-// RPCError marks stale or missing work and the chain's not-ready error as retryable.
+// RPCError marks temporary mining failures as retryable.
 func RPCError(err, notReady error) error {
-	if errors.Is(err, ErrStaleWork) || errors.Is(err, ErrUnknownWork) || errors.Is(err, notReady) {
+	if errors.Is(err, notReady) || errors.Is(err, consensus.ErrFutureBlock) ||
+		errors.Is(err, ErrStaleWork) || errors.Is(err, ErrUnknownWork) {
 		return workUnavailable{err}
 	}
 	return err

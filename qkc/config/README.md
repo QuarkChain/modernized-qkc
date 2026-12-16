@@ -36,9 +36,10 @@ same data directory.
 
 ## External mining
 
-The master and each shard register mining RPCs by default. Set
-`EnableMiningRPC = false` under `[Node]` in the corresponding TOML to disable
-them on that node. This setting is independent of `StartLocalMining`.
+Mining RPCs are disabled by default. To enable them on the master or a shard,
+set `EnableMiningRPC = true` under `[Node]` in that node's TOML. The dev preset
+enables them on the master and both shards. This setting is independent of
+`StartLocalMining`.
 
 For HTTP access, include `root` in the master's `HTTPModules` or `qkc` in
 the shard's `HTTPModules` under `[Node]`. Both dev shards include `qkc`,
@@ -48,8 +49,9 @@ Anyone with access to the mining RPCs can choose a reward address and submit wor
 Fetch and submit work on the same node because it caches candidates in memory.
 Both `getWork` methods use `CoinbaseAddress` under `[Node]` when you omit
 `coinbase` or pass `null`. An explicit address overrides it for that request.
-If the chain is still initializing or the work is stale or unknown, the node
-returns JSON-RPC error `-32020`. Request fresh work before retrying.
+The node returns JSON-RPC error `-32020` when the chain is not ready, the
+work is stale or unknown, or the candidate timestamp is too far in the future.
+Wait briefly, then request fresh work.
 
 ### Root mining RPC
 
