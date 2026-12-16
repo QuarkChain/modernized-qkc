@@ -55,8 +55,17 @@ Fetch and submit work on the same master because it caches candidates in memory.
 If the chain is not ready or the work is stale or unknown, the master returns
 JSON-RPC error `-32020`. Request fresh work before retrying.
 
-For local tests, use `cluster mine --root` to [mine one root block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain)
-or add `--loop` to keep mining. The client signs [discounted PoSW work](../docs/single-node-cluster-test-guide.md#test-root-posw-mining)
+The CPU test client `cluster mine` requires `--rpc <url>`. Build the URL
+from `HTTPHost` and `HTTPPort` under `[Node]` in the target node's TOML.
+
+- To [mine a shard block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-shard-110001),
+  use the shard's RPC endpoint and specify `--coinbase <address>`.
+- To [mine a root block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain),
+  add `--root` and use the master's RPC endpoint. The master uses
+  `Node.CoinbaseAddress` unless you pass `--coinbase <address>`. Add `--loop`
+  to keep mining.
+
+The client signs [discounted PoSW work](../docs/single-node-cluster-test-guide.md#test-root-posw-mining)
 with the [public Geth developer key](#test-accounts).
 
 ## Master configuration

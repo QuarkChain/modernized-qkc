@@ -100,9 +100,22 @@ func checkMine(t *testing.T, masterPath, endpoint string) {
 	t.Logf("Verified coinbase reward: subsidyAfterDecay=%s expected=%s credited=%s balanceAfter=%s (wei)", subsidy, wantReward, credited, balanceAfter.ToInt())
 }
 
+func TestMineRequiredFlags(t *testing.T) {
+	for _, args := range [][]string{{"cluster", "mine"}, {"cluster", "mine", "--root"}} {
+		err := newApp().Run(append(args, "--coinbase", utils.DeveloperAddr.Hex()))
+		if err == nil || !strings.Contains(err.Error(), "rpc") {
+			t.Fatalf("%v: expected missing --rpc error, got %v", args, err)
+		}
+	}
+	err := newApp().Run([]string{"cluster", "mine", "--rpc", "http://localhost"})
+	if err == nil || !strings.Contains(err.Error(), "--coinbase") {
+		t.Fatalf("expected missing --coinbase error for shard mining, got %v", err)
+	}
+}
+
 func TestMineInvalidCoinbase(t *testing.T) {
 	app := newApp()
-	err := app.Run([]string{"cluster", "mine", "--coinbase", "invalid"})
+	err := app.Run([]string{"cluster", "mine", "--rpc", "http://localhost", "--coinbase", "invalid"})
 	if err == nil || !strings.Contains(err.Error(), "invalid coinbase") {
 		t.Fatalf("invalid coinbase accepted: %v", err)
 	}

@@ -174,11 +174,13 @@ build/bin/cluster --dev
 ```
 
 Wait for `Cluster ready`. In a second terminal, check the shard height, mine
-one block with the CPU test client, then check the height again.
+one block with the CPU test client, then check the height again. Shard mining
+requires an explicit reward address (`--coinbase`).
 
 ```sh
 cast block-number --rpc-url http://127.0.0.1:18545
-build/bin/cluster mine --rpc http://127.0.0.1:18545
+build/bin/cluster mine --rpc http://127.0.0.1:18545 \
+  --coinbase 0x2222222222222222222222222222222222222222
 cast block-number --rpc-url http://127.0.0.1:18545
 ```
 
@@ -205,13 +207,15 @@ build/bin/cluster --dev
 ```
 
 Wait for `Cluster ready`, then mine one root block in a second terminal.
+Pass the master's HTTP endpoint with `--rpc`. If you omit `--coinbase`,
+the master uses `CoinbaseAddress` under `[Node]` in `master.toml`.
 
 ```sh
-build/bin/cluster mine --root
+build/bin/cluster mine --root --rpc http://127.0.0.1:18391
 ```
 
-The client should print `accepted: number=1`. To keep mining, run
-`build/bin/cluster mine --root --loop` and press Ctrl-C to stop the miner.
+The client should print `accepted: number=1`. To keep mining, add `--loop`
+to the command above. Press Ctrl-C to stop the miner.
 
 Stop the cluster. Keep these settings for the PoSW test below, or restore
 `StartLocalMining = true` and `ConsensusType = "POW_SIMULATE"`.
@@ -241,20 +245,21 @@ cast send 0x514b430000000000000000000000000000000001 --value 10ether \
 
 ### Confirm the stake and mine signed root blocks
 
-Wait for `status 1 (success)`. In the same terminal, mine with the default
-coinbase to confirm the deposit. Repeat these commands until `root_getWork`
+Wait for `status 1 (success)`. In the same terminal, mine with the dev master's
+reward address to confirm the deposit. Repeat these commands until `root_getWork`
 returns `"diffDivider":"0xa"` for the staking account.
 
 ```sh
-build/bin/cluster mine --root
-cast rpc root_getWork "$STAKER" --rpc-url http://127.0.0.1:18391
+ROOT_RPC=http://127.0.0.1:18391
+build/bin/cluster mine --root --rpc "$ROOT_RPC"
+cast rpc root_getWork "$STAKER" --rpc-url "$ROOT_RPC"
 ```
 
 Run this command twice with the staking account as coinbase. The client
 signs each block's work automatically with the Geth developer key.
 
 ```sh
-build/bin/cluster mine --root --coinbase "$STAKER"
+build/bin/cluster mine --root --rpc "$ROOT_RPC" --coinbase "$STAKER"
 ```
 
 Both runs should print one tenth of the base difficulty, rounded down
@@ -262,7 +267,7 @@ Both runs should print one tenth of the base difficulty, rounded down
 the latest header shows the staking address and a nonzero signature.
 
 ```sh
-cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
+cast rpc root_getHeaderByNumber latest --rpc-url "$ROOT_RPC" \
   | jq '{miner, signature}'
 ```
 

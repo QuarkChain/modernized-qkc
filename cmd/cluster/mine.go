@@ -50,8 +50,8 @@ var mineCommand = &cli.Command{
 	Name:  "mine",
 	Usage: "Mine a shard or root block over RPC with the CPU Ethash test client",
 	Flags: []cli.Flag{
-		&cli.StringFlag{Name: "rpc", Value: "http://127.0.0.1:18545", Usage: "Mining RPC endpoint (--root defaults to http://127.0.0.1:18391)"},
-		&cli.StringFlag{Name: "coinbase", Value: "0x2222222222222222222222222222222222222222", Usage: "Reward recipient (--root defaults to the master's coinbase)"},
+		&cli.StringFlag{Name: "rpc", Required: true, Usage: "Mining RPC endpoint (required)"},
+		&cli.StringFlag{Name: "coinbase", Usage: "Reward recipient (required for shards, defaults to the master's coinbase with --root)"},
 		&cli.BoolFlag{Name: "root", Usage: "Mine on the root chain and sign discounted work with the public Geth developer key (test only)"},
 		&cli.BoolFlag{Name: "loop", Usage: "Keep mining root blocks until stopped (requires --root)"},
 	},
@@ -67,24 +67,23 @@ func runMine(ctx *cli.Context) error {
 		return errors.New("--loop requires --root")
 	}
 	var coinbase *common.Address
-	if !root || ctx.IsSet("coinbase") {
+	if ctx.IsSet("coinbase") {
 		address := ctx.String("coinbase")
 		if !common.IsHexAddress(address) {
 			return errors.New("invalid coinbase address")
 		}
 		parsed := common.HexToAddress(address)
 		coinbase = &parsed
+	} else if !root {
+		return errors.New("--coinbase is required for shard mining")
 	}
-	endpoint, namespace := ctx.String("rpc"), "qkc"
+	namespace := "qkc"
 	if root {
 		namespace = "root"
-		if !ctx.IsSet("rpc") {
-			endpoint = "http://127.0.0.1:18391"
-		}
 	}
 	signalCtx, stop := signal.NotifyContext(ctx.Context, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	client, err := rpc.DialContext(signalCtx, endpoint)
+	client, err := rpc.DialContext(signalCtx, ctx.String("rpc"))
 	if err != nil {
 		return err
 	}
