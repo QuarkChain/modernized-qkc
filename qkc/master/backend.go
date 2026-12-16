@@ -63,7 +63,6 @@ type Backend struct {
 	powMiner        *mining.PoWMiner
 	mineLocally     bool
 	enableMiningRPC bool
-	miningMu        sync.Mutex // serializes mining RPC admission with Stop
 	engine          poswroot.RootEngine
 	db              ethdb.Database
 	logger          log.Logger
@@ -298,9 +297,7 @@ func (b *Backend) Done() <-chan struct{} { return b.ctx.Done() }
 // database. Repeated or concurrent Stop calls share one cleanup result.
 func (b *Backend) Stop() error {
 	b.stopOnce.Do(func() {
-		b.miningMu.Lock()
 		b.cancel()
-		b.miningMu.Unlock()
 		b.p2pDiscovery.Close()
 		clusterErr := b.cluster.Stop()
 		peerErr := b.p2pService.Close()
