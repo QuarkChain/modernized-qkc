@@ -368,7 +368,7 @@ func (b *EthAPIBackend) SendTx(ctx context.Context, signedTx *types.Transaction)
 	txs := types.Transactions{signedTx}
 	var err error
 	if b.eth.isQKC() {
-		err = b.eth.addAndBroadcastQKCTransactions(txs, false)[0]
+		err = b.eth.addAndBroadcastQKCTransactions(txs)[0]
 	} else {
 		err = b.eth.txPool.Add(txs, false)[0]
 	}

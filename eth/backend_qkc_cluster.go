@@ -22,7 +22,6 @@ import (
 	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
@@ -84,7 +83,7 @@ func (s *Ethereum) HandleNewTransactions(peerID uint64, transactions types.Trans
 			return fmt.Errorf("nil transaction at index %d", i)
 		}
 	}
-	s.addAndBroadcastQKCTransactions(transactions, false, peerID)
+	s.addAndBroadcastQKCTransactions(transactions, peerID)
 	return nil
 }
 
@@ -92,10 +91,10 @@ func (s *Ethereum) HandleNewTransactions(peerID uint64, transactions types.Trans
 // Use Add's per-transaction results so the pool decides which submission won
 // when the same transaction arrives concurrently. Queued transactions can be
 // relayed immediately, including transactions waiting to fill a nonce gap.
-func (s *Ethereum) addAndBroadcastQKCTransactions(transactions types.Transactions, sync bool, excludePeerIDs ...uint64) []error {
+func (s *Ethereum) addAndBroadcastQKCTransactions(transactions types.Transactions, excludePeerIDs ...uint64) []error {
 	results := make([]error, 0, len(transactions))
 	for batch := range slices.Chunk(transactions, qkcTxPoolBatchSize) {
-		results = append(results, s.txPool.Add(batch, sync)...)
+		results = append(results, s.txPool.Add(batch, false)...)
 	}
 	var accepted types.Transactions
 	for i, err := range results {
@@ -111,18 +110,7 @@ func (s *Ethereum) addAndBroadcastQKCTransactions(transactions types.Transaction
 		}
 	}
 	// If the local tracker is enabled, SendTx uses these results to hand it
-	// temporarily rejected RPC transactions. The tracker later resubmits
-	// the same transactions by calling TxPool.Add again.
+	// temporarily rejected RPC transactions. The tracker retries by calling
+	// TxPool.Add directly.
 	return results
-}
-
-// qkcLocalTxPool gives the local tracker its usual pool lookups while routing
-// resubmissions through the same admission and relay path as the QKC RPC.
-type qkcLocalTxPool struct {
-	*txpool.TxPool
-	backend *Ethereum
-}
-
-func (p qkcLocalTxPool) Add(txs []*types.Transaction, sync bool) []error {
-	return p.backend.addAndBroadcastQKCTransactions(txs, sync)
 }

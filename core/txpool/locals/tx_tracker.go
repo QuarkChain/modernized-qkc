@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
@@ -36,13 +37,6 @@ var (
 	localGauge      = metrics.GetOrRegisterGauge("txpool/local", nil)
 )
 
-// TxPool provides the pool lookups and resubmission path used by the tracker.
-type TxPool interface {
-	Nonce(common.Address) uint64
-	Has(common.Hash) bool
-	Add([]*types.Transaction, bool) []error
-}
-
 // TxTracker is a struct used to track priority transactions; it will check from
 // time to time if the main pool has forgotten about any of the transaction
 // it is tracking, and if so, submit it again.
@@ -53,9 +47,9 @@ type TxTracker struct {
 	all    map[common.Hash]*types.Transaction       // All tracked transactions
 	byAddr map[common.Address]*legacypool.SortedMap // Transactions by address
 
-	journal   *journal      // Journal of local transaction to back up to disk
-	rejournal time.Duration // How often to rotate journal
-	pool      TxPool        // The tx pool to interact with
+	journal   *journal       // Journal of local transaction to back up to disk
+	rejournal time.Duration  // How often to rotate journal
+	pool      *txpool.TxPool // The tx pool to interact with
 	signer    types.Signer
 
 	shutdownCh chan struct{}
@@ -64,7 +58,7 @@ type TxTracker struct {
 }
 
 // New creates a new TxTracker
-func New(journalPath string, journalTime time.Duration, chainConfig *params.ChainConfig, next TxPool) *TxTracker {
+func New(journalPath string, journalTime time.Duration, chainConfig *params.ChainConfig, next *txpool.TxPool) *TxTracker {
 	pool := &TxTracker{
 		all:        make(map[common.Hash]*types.Transaction),
 		byAddr:     make(map[common.Address]*legacypool.SortedMap),

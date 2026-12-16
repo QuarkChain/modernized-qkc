@@ -233,8 +233,7 @@ func (c *qkcBroadcastClient) BroadcastTransactions(txs types.Transactions, exclu
 
 // TestQKCBackendBroadcastsAcceptedTransactions checks immediate relay of a
 // queued peer transaction, exclusion of its source, and relay of local RPC
-// submissions and tracker retries. Rejected and duplicate entries stay out
-// of the broadcast.
+// submissions. Rejections, duplicates, and tracker retries produce no relay.
 func TestQKCBackendBroadcastsAcceptedTransactions(t *testing.T) {
 	config := qkcBackendConfig()
 	stack := qkcBackendNode(t, "")
@@ -301,14 +300,30 @@ func TestQKCBackendBroadcastsAcceptedTransactions(t *testing.T) {
 	}
 	expectNoBroadcast()
 
-	// Raising the minimum tip evicts the tracked transaction. Lowering it
-	// lets the local tracker resubmit and relay the same signed transaction.
+	// Raising the minimum tip evicts the tracked transaction. Lowering it lets
+	// the tracker restore it to the pool without broadcasting it again.
 	pool.SetGasTip(big.NewInt(3 * params.InitialBaseFee))
 	if pool.Has(local.Hash()) {
 		t.Fatal("raising the minimum tip did not evict the local transaction")
 	}
+	events := make(chan core.NewTxsEvent, 1)
+	sub := pool.SubscribeTransactions(events, false)
+	defer sub.Unsubscribe()
 	pool.SetGasTip(big.NewInt(1))
-	expectBroadcast(local)
+	select {
+	case event := <-events:
+		if len(event.Txs) != 1 || event.Txs[0].Hash() != local.Hash() {
+			t.Fatalf("unexpected pool event after tracker retry: %v", event.Txs)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("tracker did not restore the local transaction")
+	}
+	sub.Unsubscribe()
+	// Wait for the tracker to finish before checking for a delayed broadcast.
+	if err := stack.Close(); err != nil {
+		t.Fatal(err)
+	}
+	expectNoBroadcast()
 }
 
 // An accepted genesis checkpoint starts dev mining.
