@@ -438,6 +438,12 @@ func (s *Service) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error {
 	return s.backend.ForwardToPeer(peerID, frame)
 }
 
+// ClosePeer forwards a slave's request to disconnect an external peer to the
+// master backend. peerID identifies the external peer, not the slave connection.
+func (s *Service) ClosePeer(peerID uint64) {
+	s.backend.ClosePeer(peerID)
+}
+
 // AddShardBlockHeader forwards reports after cluster identity checks and interconnection.
 func (s *Service) AddShardBlockHeader(chainID *big.Int, header *types.Header, amount *uint256.Int) error {
 	if !s.IsActive() {
