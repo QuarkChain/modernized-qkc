@@ -97,46 +97,32 @@ func (b *APIBackend) BlockByHash(ctx context.Context, hash common.Hash) (*types.
 
 // GetWork returns work for coinbase, or for the node's configured recipient if nil.
 func (b *APIBackend) GetWork(ctx context.Context, coinbase *common.Address) (*mining.MiningWork, error) {
-	if err := b.beginMiningRPC(ctx); err != nil {
+	if err := b.checkMining(ctx); err != nil {
 		return nil, err
 	}
-	defer b.backend.tasks.Done()
 	recipient := b.backend.stack.Config().CoinbaseAddress
 	if coinbase != nil {
 		recipient = *coinbase
 	}
-	// Stop also cancels calls waiting for the miner's build slot.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(b.backend.ctx, cancel)
-	defer stop()
 	return b.backend.powMiner.GetWork(ctx, recipient)
 }
 
-// SubmitWork imports a served candidate and waits for shard delivery. After
-// admission, the import uses the backend lifetime even if the caller disconnects.
+// SubmitWork imports a served candidate and waits for shard delivery.
+// The import uses the backend lifetime even if the caller disconnects.
 func (b *APIBackend) SubmitWork(ctx context.Context, sealHash common.Hash, nonce coretypes.BlockNonce, mixHash common.Hash, signature *[65]byte) error {
-	if err := b.beginMiningRPC(ctx); err != nil {
+	if err := b.checkMining(ctx); err != nil {
 		return err
 	}
-	defer b.backend.tasks.Done()
 	return b.backend.powMiner.SubmitWorkWithSignature(sealHash, nonce, mixHash, signature)
 }
 
-func (b *APIBackend) beginMiningRPC(ctx context.Context) error {
-	backend := b.backend
-	backend.miningMu.Lock()
-	defer backend.miningMu.Unlock()
+func (b *APIBackend) checkMining(ctx context.Context) error {
 	if err := b.checkContext(ctx); err != nil {
 		return err
 	}
-	if !backend.remoteMining {
-		return errors.New("root remote mining is disabled")
-	}
-	if !backend.Ready() {
+	if !b.backend.Ready() {
 		return errMiningNotReady
 	}
-	backend.tasks.Add(1)
 	return nil
 }
 

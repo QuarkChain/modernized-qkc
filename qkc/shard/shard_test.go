@@ -50,6 +50,8 @@ type backendClusterClient struct {
 	report    func(context.Context, *types.Header, *uint256.Int) error
 }
 
+func (*backendClusterClient) ClosePeer(uint64) {}
+
 func (c *backendClusterClient) BroadcastXShardTxList(ctx context.Context, chainID *big.Int, hash common.Hash, list []*types.DepositTx) error {
 	return c.broadcast(ctx, chainID, hash, list)
 }

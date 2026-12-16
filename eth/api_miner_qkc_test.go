@@ -62,8 +62,8 @@ func TestQKCMinerRPC(t *testing.T) {
 		// which cannot be shared between separate synctest bubbles.
 		stack, err := node.New(&node.Config{
 			Name: "qkc-miner-test", HTTPHost: "127.0.0.1", HTTPModules: []string{"eth", "qkc"},
-			RemoteMining: true,
-			P2P:          p2p.Config{NoDiscovery: true, NoDial: true},
+			EnableMiningRPC: true,
+			P2P:             p2p.Config{NoDiscovery: true, NoDial: true},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -161,9 +161,10 @@ func TestQKCMinerRPC(t *testing.T) {
 	})
 }
 
-func TestQKCMinerRPCDisabledByDefault(t *testing.T) {
+func TestQKCMinerRPCDisabled(t *testing.T) {
 	config := qkcBackendConfig()
 	stack := qkcBackendNode(t, "")
+	stack.Config().EnableMiningRPC = false
 	startQKCBackend(t, stack, &config)
 	client := stack.Attach()
 	defer client.Close()
@@ -180,7 +181,7 @@ func TestMinerRPCRequiresQKC(t *testing.T) {
 	config := qkcBackendConfig()
 	config.Genesis = core.DeveloperGenesisBlock(config.Genesis.GasLimit, nil)
 	stack := qkcBackendNode(t, "")
-	stack.Config().RemoteMining = true
+	stack.Config().EnableMiningRPC = true
 	startQKCBackend(t, stack, &config)
 	client := stack.Attach()
 	defer client.Close()

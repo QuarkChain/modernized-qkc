@@ -36,10 +36,9 @@ same data directory.
 
 ## External mining
 
-Set `RemoteMining = true` under `[Node]` in `master.toml` for the root chain
-or in a slave TOML for that shard. The setting defaults to `false` on each
-node and is independent of `StartLocalMining`. The dev preset enables it
-on the master and both shards.
+The master and each shard enable mining RPCs by default. Set
+`EnableMiningRPC = false` under `[Node]` in the corresponding TOML to disable
+them on that node. This setting is independent of `StartLocalMining`.
 
 Anyone with access to the mining RPCs can choose a reward address and submit work.
 Fetch and submit work on the same node because it caches candidates in memory.
@@ -59,10 +58,6 @@ Unsigned work uses the base difficulty. An authorized signer can sign the raw
 If the chain is not ready or the work is stale or unknown, the master returns
 JSON-RPC error `-32020`. Request fresh work before retrying.
 
-For local tests, use `cluster mine --root` to [mine one root block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain)
-or add `--loop` to keep mining. The client signs [discounted PoSW work](../docs/single-node-cluster-test-guide.md#test-root-posw-mining)
-with the [public Geth developer key](#test-accounts).
-
 ### Shard mining RPC
 
 | RPC | Parameters and result |
@@ -70,7 +65,19 @@ with the [public Geth developer key](#test-accounts).
 | `qkc_getWork` | `[coinbase]` requires a reward address. Returns `sealHash`, `number`, `difficulty`, and `time`. The difficulty already includes any PoSW discount. |
 | `qkc_submitWork` | `[sealHash, nonce, mixHash]` returns `true` when the shard imports the block. Check root confirmation separately. |
 
-For local tests, use `cluster mine` to [mine one shard block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-shard-110001).
+### CPU test client
+
+The CPU test client `cluster mine` requires `--rpc <url>`. Build the URL
+from `HTTPHost` and `HTTPPort` under `[Node]` in the target node's TOML.
+
+- To [mine a shard block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-shard-110001),
+  use the shard's RPC endpoint and specify `--coinbase <address>`.
+- To [mine a root block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain),
+  add `--root` and use the master's RPC endpoint. The master uses
+  `Node.CoinbaseAddress` unless you pass `--coinbase <address>`. Add `--loop`
+  to keep mining.
+
+For staking and signing instructions, see [Test root PoSW mining](../docs/single-node-cluster-test-guide.md#test-root-posw-mining).
 
 ## Master configuration
 

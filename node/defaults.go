@@ -56,6 +56,7 @@ var (
 // DefaultConfig contains reasonable default settings.
 var DefaultConfig = Config{
 	DataDir:              DefaultDataDir(),
+	EnableMiningRPC:      true,
 	HTTPPort:             DefaultHTTPPort,
 	AuthAddr:             DefaultAuthHost,
 	AuthPort:             DefaultAuthPort,

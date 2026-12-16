@@ -172,8 +172,8 @@ func (t *SyncTask) findAncestor(ctx context.Context, tip *types.RootBlockHeader)
 	// Like Python, the window bounds the common ancestor itself, even when
 	// InsertBlock could individually admit its child from a deeper fork.
 	floor := uint64(0)
-	if tip.Number > root.MaxStaleRootBlockHeightDiff {
-		floor = uint64(tip.Number - root.MaxStaleRootBlockHeightDiff)
+	if tip.Number > qkc.MaxStaleRootBlockHeightDiff {
+		floor = uint64(tip.Number - qkc.MaxStaleRootBlockHeightDiff)
 	}
 	// If the target's direct parent is known, no ancestry search is needed.
 	parent, err := t.rootChain.GetRootHeader(t.targetHeader.ParentHash)

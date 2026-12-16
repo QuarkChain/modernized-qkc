@@ -137,6 +137,7 @@ func nextAPITestBlock(t *testing.T, b *Backend, cfg *config.MasterConfig) *qkcty
 func TestMasterRPCQueries(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	cfg, _ := newTestConfig(t, new(testShard))
+	cfg.Node.EnableMiningRPC = false
 	genesis := seedRoot(t, stack, cfg)
 	b := newTestBackend(t, stack, cfg)
 	if err := startTestBackend(t, b); err != nil {
@@ -240,7 +241,7 @@ func TestMasterMiningRPC(t *testing.T) {
 			return new(uint256.Int), common.Address{}, nil
 		},
 	})
-	cfg.Node.RemoteMining = true
+	cfg.Node.EnableMiningRPC = true
 	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
 	posw := cfg.Genesis.Config.PoSW
 	posw.StakingEnabled = true
@@ -372,7 +373,7 @@ func TestBackendStopDuringMiningRPC(t *testing.T) {
 		close(entered)
 		<-release
 	}})
-	cfg.Node.RemoteMining = true
+	cfg.Node.EnableMiningRPC = true
 	stack := newTestNode(t, "pebble")
 	b := newTestBackend(t, stack, cfg)
 	if err := startTestBackend(t, b); err != nil {

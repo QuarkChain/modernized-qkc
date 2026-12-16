@@ -174,11 +174,13 @@ build/bin/cluster --dev
 ```
 
 Wait for `Cluster ready`. In a second terminal, check the shard height, mine
-one block with the CPU test client, then check the height again.
+one block with the CPU test client, then check the height again. Shard mining
+requires an explicit reward address (`--coinbase`).
 
 ```sh
 cast block-number --rpc-url http://127.0.0.1:18545
-build/bin/cluster mine --rpc http://127.0.0.1:18545
+build/bin/cluster mine --rpc http://127.0.0.1:18545 \
+  --coinbase 0x2222222222222222222222222222222222222222
 cast block-number --rpc-url http://127.0.0.1:18545
 ```
 
@@ -205,13 +207,15 @@ build/bin/cluster --dev
 ```
 
 Wait for `Cluster ready`, then mine one root block in a second terminal.
+Pass the master's HTTP endpoint with `--rpc`. If you omit `--coinbase`,
+the master uses `CoinbaseAddress` under `[Node]` in `master.toml`.
 
 ```sh
-build/bin/cluster mine --root
+build/bin/cluster mine --root --rpc http://127.0.0.1:18391
 ```
 
-The client should print `accepted: number=1`. To keep mining, run
-`build/bin/cluster mine --root --loop` and press Ctrl-C to stop the miner.
+The client should print `accepted: number=1`. To keep mining, add `--loop`
+to the command above. Press Ctrl-C to stop the miner.
 
 Stop the cluster. Keep these settings for the PoSW test below, or restore
 `StartLocalMining = true` and `ConsensusType = "POW_SIMULATE"`.
@@ -219,58 +223,63 @@ Stop the cluster. Keep these settings for the PoSW test below, or restore
 ## Test root PoSW mining
 
 Start with the [root Ethash settings above](#test-external-ethash-mining-on-the-root-chain).
-In `master.toml`, replace `StakingEnabled = false` under
-`[Root.Genesis.Config.PoSW]` with the following settings.
+In `master.toml`, set `StakingEnabled = true` under `[Root.Genesis.Config.PoSW]`.
 
-```toml
-StakingEnabled = true
-WindowSize = 10
-StakePerBlock = "1000000000000000000"
-DiffDivider = 10
-```
+To get the PoSW discount, the staking account (`--coinbase`) must have
+confirmed stake and unused quota in the current window. Its authorized
+signer must sign the `sealHash` returned by the master. Use only test keys
+and a trusted master.
 
-### Stake 1 QKC on shard 110001
+### Stake 10 QKC on shard 110001
 
-Run `build/bin/cluster --dev`. After `Cluster ready`, use a second terminal
-to send 1 QKC (`1ether` in `cast` units) to the root staking contract.
-Use the [public Geth developer account](../config/README.md#test-accounts)
-for local testing only.
+Run `build/bin/cluster --dev`. Wait for `Cluster ready` and the first
+`[110001] Mined block` log entry so the shard can index transactions.
+
+In a second terminal, send 10 QKC (`10ether`) to the root staking contract.
+At 1 QKC per block, this covers all 10 blocks in the sliding window.
+This example uses the dev preset's [first test account](../config/README.md#test-accounts).
+Its private key is public. You can replace `STAKER_KEY` below with the key
+for any test account that has enough QKC on shard 110001 for the deposit
+and gas.
 
 ```sh
 STAKER_KEY=0xb71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291
 STAKER=$(cast wallet address --private-key "$STAKER_KEY")
-cast send 0x514b430000000000000000000000000000000001 --value 1ether \
+cast send 0x514b430000000000000000000000000000000001 --value 10ether \
   --rpc-url http://127.0.0.1:18545 --private-key "$STAKER_KEY" \
   --gas-limit 100000 --gas-price 2gwei --priority-gas-price 2gwei
 ```
 
-### Confirm the stake and mine a signed root block
+### Confirm the stake and mine signed root blocks
 
-Wait for `status 1 (success)`. In the same terminal, mine with the default
-coinbase to confirm the deposit. Repeat these commands until `root_getWork`
+Wait for `status 1 (success)`. In the same terminal, mine with the dev master's
+reward address to confirm the deposit. Repeat these commands until `root_getWork`
 returns `"diffDivider":"0xa"` for the staking account.
 
 ```sh
-build/bin/cluster mine --root
-cast rpc root_getWork "$STAKER" --rpc-url http://127.0.0.1:18391
+ROOT_RPC=http://127.0.0.1:18391
+build/bin/cluster mine --root --rpc "$ROOT_RPC"
+cast rpc root_getWork "$STAKER" --rpc-url "$ROOT_RPC"
 ```
 
-Use the staking account as coinbase. The client signs the work automatically
-with the Geth developer key.
+Run the command below twice. The client signs with the key for the dev
+preset's first account by default. If you staked from another account,
+add `--privateKey "$STAKER_KEY"` (32 bytes in hex, with or without `0x`).
+If the staking account authorized a separate signer, pass that signer's
+key instead and keep `--coinbase "$STAKER"`.
 
 ```sh
-build/bin/cluster mine --root --coinbase "$STAKER"
+build/bin/cluster mine --root --rpc "$ROOT_RPC" --coinbase "$STAKER"
 ```
 
-The miner should print one tenth of the base difficulty, rounded down
+Both runs should print one tenth of the base difficulty, rounded down
 (e.g. `difficulty=102` for 1024), then `accepted: number=...`. Check that
 the latest header shows the staking address and a nonzero signature.
 
 ```sh
-cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
+cast rpc root_getHeaderByNumber latest --rpc-url "$ROOT_RPC" \
   | jq '{miner, signature}'
 ```
 
 After the test, stop the cluster. Restore `StartLocalMining = true`,
-`ConsensusType = "POW_SIMULATE"` and `StakingEnabled = false`, then remove
-`WindowSize`, `StakePerBlock` and `DiffDivider`.
+`ConsensusType = "POW_SIMULATE"` and `StakingEnabled = false`.
