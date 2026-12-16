@@ -266,6 +266,24 @@ func (s *Shard) AddShardBlock(ctx context.Context, block *types.Block) error {
 	return nil
 }
 
+// GetShardHeader reads a stored header on any branch. The result is read-only;
+// nil means unavailable, following the underlying blockchain's lookup contract.
+func (s *Shard) GetShardHeader(hash common.Hash) *types.Header {
+	return s.chain.chain.GetHeaderByHash(hash)
+}
+
+// GetShardBlock reads a stored block on any branch. The result is read-only;
+// its presence alone does not imply completed cross-shard delivery and reporting.
+func (s *Shard) GetShardBlock(hash common.Hash) *types.Block {
+	return s.chain.chain.GetBlockByHash(hash)
+}
+
+// HasRootBlock reports whether master has supplied this root, on any branch.
+// ShardChain separately validates root ancestry and selects the canonical head.
+func (s *Shard) HasRootBlock(hash common.Hash) bool {
+	return rawdb.HasRootBlock(s.chain.db, hash)
+}
+
 // CurrentBlock returns the canonical shard head.
 func (s *Shard) CurrentBlock() *types.Header {
 	return s.chain.chain.CurrentBlock()
