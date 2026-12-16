@@ -24,6 +24,7 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/qkc/mining"
+	"github.com/ethereum/go-ethereum/qkc/shard"
 )
 
 // qkcMiningAPI serves external miners on QuarkChain shards.
@@ -45,20 +46,22 @@ func (api *qkcMiningAPI) begin() error {
 // MiningWork is the JSON-RPC result of qkc_getWork.
 type MiningWork = mining.RPCMiningWork
 
-// GetWork returns a QKC candidate for an external miner. Difficulty is the
-// effective PoSW difficulty; Number selects the Ethash epoch.
-func (api *qkcMiningAPI) GetWork(ctx context.Context, coinbase common.Address) (*MiningWork, error) {
+// GetWork uses the shard's configured coinbase when omitted. Difficulty is
+// the effective PoSW difficulty; Number selects the Ethash epoch.
+func (api *qkcMiningAPI) GetWork(ctx context.Context, coinbase *common.Address) (*MiningWork, error) {
 	if err := api.begin(); err != nil {
 		return nil, err
 	}
 	defer api.e.miningRPCs.Done()
 
 	chainID := api.e.BlockChain().Config().ChainID
-	work, err := api.e.PoWMiner().GetWork(ctx, coinbase)
+	miner := api.e.PoWMiner()
+	recipient := miner.ResolveCoinbase(coinbase)
+	work, err := miner.GetWork(ctx, recipient)
 	if err != nil {
-		return nil, err
+		return nil, mining.RPCError(err, shard.ErrRootChainUninitialized)
 	}
-	log.Debug("Served shard mining work", "chain", chainID, "coinbase", coinbase, "number", work.Number, "sealhash", work.SealHash, "difficulty", work.Difficulty)
+	log.Debug("Served shard mining work", "chain", chainID, "coinbase", recipient, "number", work.Number, "sealhash", work.SealHash, "difficulty", work.Difficulty)
 	return work.ToRPC(), nil
 }
 
@@ -72,7 +75,7 @@ func (api *qkcMiningAPI) SubmitWork(sealHash common.Hash, nonce types.BlockNonce
 
 	chainID := api.e.BlockChain().Config().ChainID
 	if err := api.e.PoWMiner().SubmitWork(sealHash, nonce, mixHash); err != nil {
-		return false, err
+		return false, mining.RPCError(err, shard.ErrRootChainUninitialized)
 	}
 	log.Info("Accepted shard mining work", "chain", chainID, "sealhash", sealHash, "nonce", nonce.Uint64())
 	return true, nil

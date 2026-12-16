@@ -20,8 +20,8 @@ package main
 
 // TEST ONLY.
 // This CPU miner fetches work and submits Ethash seals over RPC.
-// It mines one shard block by default, one root block with --root,
-// or root blocks continuously with --root --loop.
+// It mines one shard block by default or a root block with --root.
+// Use --loop to keep mining on either chain.
 
 import (
 	"context"
@@ -53,10 +53,10 @@ var mineCommand = &cli.Command{
 	Usage: "Mine a shard or root block over RPC with the CPU Ethash test client",
 	Flags: []cli.Flag{
 		&cli.StringFlag{Name: "rpc", Required: true, Usage: "Mining RPC endpoint (required)"},
-		&cli.StringFlag{Name: "coinbase", Usage: "Reward recipient (required for shards, defaults to the master's coinbase with --root)"},
+		&cli.StringFlag{Name: "coinbase", Usage: "Reward recipient (defaults to the node's configured coinbase)"},
 		&cli.BoolFlag{Name: "root", Usage: "Mine on the root chain"},
 		&cli.StringFlag{Name: "privateKey", Usage: "Root PoSW signing key in hex (test only, defaults to the key for the dev preset's first account)"},
-		&cli.BoolFlag{Name: "loop", Usage: "Keep mining root blocks until stopped (requires --root)"},
+		&cli.BoolFlag{Name: "loop", Usage: "Keep mining until stopped"},
 	},
 	Action: runMine,
 }
@@ -66,9 +66,6 @@ func runMine(ctx *cli.Context) error {
 		return errors.New("mine takes no positional arguments")
 	}
 	root, loop := ctx.Bool("root"), ctx.Bool("loop")
-	if loop && !root {
-		return errors.New("--loop requires --root")
-	}
 	var signer *ecdsa.PrivateKey
 	if ctx.IsSet("privateKey") {
 		if !root {
@@ -90,8 +87,6 @@ func runMine(ctx *cli.Context) error {
 		}
 		parsed := common.HexToAddress(address)
 		coinbase = &parsed
-	} else if !root {
-		return errors.New("--coinbase is required for shard mining")
 	}
 	namespace := "qkc"
 	if root {

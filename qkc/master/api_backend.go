@@ -100,11 +100,8 @@ func (b *APIBackend) GetWork(ctx context.Context, coinbase *common.Address) (*mi
 	if err := b.checkMining(ctx); err != nil {
 		return nil, err
 	}
-	recipient := b.backend.stack.Config().CoinbaseAddress
-	if coinbase != nil {
-		recipient = *coinbase
-	}
-	return b.backend.powMiner.GetWork(ctx, recipient)
+	miner := b.backend.powMiner
+	return miner.GetWork(ctx, miner.ResolveCoinbase(coinbase))
 }
 
 // SubmitWork imports a served candidate and waits for shard delivery.

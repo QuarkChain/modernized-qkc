@@ -242,6 +242,7 @@ func TestMasterMiningRPC(t *testing.T) {
 		},
 	})
 	cfg.Node.EnableMiningRPC = true
+	cfg.Node.CoinbaseAddress = defaultCoinbase
 	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
 	posw := cfg.Genesis.Config.PoSW
 	posw.StakingEnabled = true
@@ -250,7 +251,6 @@ func TestMasterMiningRPC(t *testing.T) {
 	stack := newTestNode(t, "pebble", func(cfg *node.Config) {
 		cfg.HTTPHost = "127.0.0.1"
 		cfg.HTTPModules = []string{"root"}
-		cfg.CoinbaseAddress = defaultCoinbase
 	})
 	b := newTestBackend(t, stack, cfg)
 	// Master HTTP opens only after InitCluster. Check earlier calls directly.

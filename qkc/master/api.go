@@ -18,7 +18,6 @@ package master
 
 import (
 	"context"
-	"errors"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -80,7 +79,7 @@ type miningAPI struct {
 func (api *miningAPI) GetWork(ctx context.Context, coinbase *common.Address) (*mining.RPCMiningWork, error) {
 	work, err := api.backend.GetWork(ctx, coinbase)
 	if err != nil {
-		return nil, miningRPCError(err)
+		return nil, mining.RPCError(err, errMiningNotReady)
 	}
 	return work.ToRPC(), nil
 }
@@ -93,20 +92,9 @@ func (s *miningSignature) UnmarshalText(input []byte) error {
 
 func (api *miningAPI) SubmitWork(ctx context.Context, sealHash common.Hash, nonce coretypes.BlockNonce, mixHash common.Hash, signature *miningSignature) (bool, error) {
 	if err := api.backend.SubmitWork(ctx, sealHash, nonce, mixHash, (*[crypto.SignatureLength]byte)(signature)); err != nil {
-		return false, miningRPCError(err)
+		return false, mining.RPCError(err, errMiningNotReady)
 	}
 	return true, nil
-}
-
-type miningWorkUnavailable struct{ error }
-
-func (miningWorkUnavailable) ErrorCode() int { return mining.MiningWorkUnavailableCode }
-
-func miningRPCError(err error) error {
-	if errors.Is(err, errMiningNotReady) || errors.Is(err, mining.ErrStaleWork) || errors.Is(err, mining.ErrUnknownWork) {
-		return miningWorkUnavailable{err}
-	}
-	return err
 }
 
 // rpcMarshalRootHeader keeps RootBlockHeader's JSON field names and uses geth's

@@ -58,11 +58,13 @@ func TestQKCMinerRPC(t *testing.T) {
 		config.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusEthash
 		config.Genesis.Config.QuarkChain.PoSW.MinimumDifficulty = big.NewInt(2)
 		config.Genesis.Mixhash = common.BigToHash(big.NewInt(2))
+		coinbase := common.Address{0xaa}
 		// Keep the chain in memory: Pebble pools workers across databases,
 		// which cannot be shared between separate synctest bubbles.
 		stack, err := node.New(&node.Config{
 			Name: "qkc-miner-test", HTTPHost: "127.0.0.1", HTTPModules: []string{"eth", "qkc"},
 			EnableMiningRPC: true,
+			CoinbaseAddress: coinbase,
 			P2P:             p2p.Config{NoDiscovery: true, NoDial: true},
 		})
 		if err != nil {
@@ -86,20 +88,32 @@ func TestQKCMinerRPC(t *testing.T) {
 		if _, ok := modules["miner"]; ok {
 			t.Fatal("mining HTTP endpoint exposes miner administration")
 		}
-		coinbase := common.Address{0xaa}
-		if err := client.Call(nil, "qkc_getWork", coinbase); err == nil || !strings.Contains(err.Error(), shard.ErrRootChainUninitialized.Error()) {
-			t.Fatalf("work before R0 initialization: %v", err)
+		requireUnavailable := func(want error, method string, args ...any) {
+			t.Helper()
+			err := client.Call(nil, method, args...)
+			var rpcErr rpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != mining.MiningWorkUnavailableCode || !strings.Contains(err.Error(), want.Error()) {
+				t.Fatalf("%s: got %v, want retryable %v", method, err, want)
+			}
 		}
+		requireUnavailable(shard.ErrRootChainUninitialized, "qkc_getWork")
 		initQKCBackend(t, backend)
 		t.Logf("GetWork rejected before initialization; initialized R0=%s", backend.Shard().RootTip().TerminalString())
 		var result map[string]string
-		if err := client.Call(&result, "qkc_getWork", coinbase); err != nil {
+		if err := client.Call(&result, "qkc_getWork"); err != nil {
 			t.Fatal(err)
 		}
 		sealHash := common.HexToHash("0x114b8254cd8786627fc377b4c561b99819c20f0346a6f0108f1eb290003430ba")
 		want := map[string]string{"sealHash": sealHash.Hex(), "number": "0x1", "difficulty": "0x2", "time": "0x386d4380"}
 		if !maps.Equal(result, want) {
 			t.Fatalf("getWork result: got %v, want %v", result, want)
+		}
+		var work, other MiningWork
+		if err := client.Call(&work, "qkc_getWork", nil); err != nil || work.SealHash != sealHash {
+			t.Fatalf("null coinbase did not use the configured recipient: %+v, %v", work, err)
+		}
+		if err := client.Call(&other, "qkc_getWork", common.Address{}); err != nil || other.SealHash == sealHash {
+			t.Fatalf("explicit zero coinbase did not override the configured recipient: %+v, %v", other, err)
 		}
 		// Generated with full epoch-0 hashimotoLight from consensus/posw:
 		// nonce 1's result starts 0x7297 (< 2^255); nonce 2's starts
@@ -125,7 +139,6 @@ func TestQKCMinerRPC(t *testing.T) {
 			}
 			t.Logf("Rejected %s: nonce=%d error=%v; head remains at genesis", test.name, test.nonce.Uint64(), err)
 		}
-		var work MiningWork
 		if err := client.Call(&work, "qkc_getWork", coinbase); err != nil || work.SealHash != sealHash {
 			t.Fatalf("invalid submission discarded work: %+v, %v", work, err)
 		}
@@ -150,9 +163,8 @@ func TestQKCMinerRPC(t *testing.T) {
 			t.Fatal("sealed block and state were not imported")
 		}
 		t.Logf("Imported sealed block and state: number=%s hash=%s coinbase=%s", head.Number, head.Hash().TerminalString(), head.Coinbase)
-		if err := client.Call(&accepted, "qkc_submitWork", sealHash, nonce, mixHash); err == nil || !strings.Contains(err.Error(), mining.ErrUnknownWork.Error()) {
-			t.Fatalf("imported work accepted again: %v", err)
-		}
+		requireUnavailable(mining.ErrUnknownWork, "qkc_submitWork", sealHash, nonce, mixHash)
+		requireUnavailable(mining.ErrStaleWork, "qkc_submitWork", other.SealHash, nonce, mixHash)
 		t.Logf("Rejected replay of imported work: sealHash=%s", sealHash.TerminalString())
 		if err := client.Call(&work, "qkc_getWork", coinbase); err != nil || work.Number != 2 || work.SealHash == sealHash {
 			t.Fatalf("work did not advance: %+v, %v", work, err)
@@ -224,7 +236,7 @@ func TestMiningRPCShutdown(t *testing.T) {
 	defer release()
 	backend.powMiner = mining.NewPoWMiner(imp, mining.PoWMinerConfig{})
 	api := &qkcMiningAPI{backend}
-	work, err := api.GetWork(t.Context(), address)
+	work, err := api.GetWork(t.Context(), &address)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +255,7 @@ func TestMiningRPCShutdown(t *testing.T) {
 
 	// Bypass the RPC transport to exercise admission while the first call drains.
 	for deadline := time.Now().Add(5 * time.Second); ; {
-		_, err := api.GetWork(t.Context(), address)
+		_, err := api.GetWork(t.Context(), &address)
 		if errors.Is(err, node.ErrNodeStopped) {
 			break
 		}

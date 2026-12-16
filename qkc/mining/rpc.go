@@ -17,13 +17,28 @@
 package mining
 
 import (
+	"errors"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )
 
-// MiningWorkUnavailableCode tells a miner to fetch work again because the root
+// MiningWorkUnavailableCode tells a miner to fetch work again because the
 // chain is not ready or the candidate is stale or missing.
 const MiningWorkUnavailableCode = -32020
+
+type workUnavailable struct{ error }
+
+func (workUnavailable) ErrorCode() int  { return MiningWorkUnavailableCode }
+func (e workUnavailable) Unwrap() error { return e.error }
+
+// RPCError marks stale or missing work and the chain's not-ready error as retryable.
+func RPCError(err, notReady error) error {
+	if errors.Is(err, ErrStaleWork) || errors.Is(err, ErrUnknownWork) || errors.Is(err, notReady) {
+		return workUnavailable{err}
+	}
+	return err
+}
 
 // RPCMiningWork is the JSON-RPC result of qkc_getWork and root_getWork.
 // Shards return the effective difficulty. Roots return the base difficulty

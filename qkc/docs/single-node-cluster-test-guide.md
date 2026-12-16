@@ -174,13 +174,12 @@ build/bin/cluster --dev
 ```
 
 Wait for `Cluster ready`. In a second terminal, check the shard height, mine
-one block with the CPU test client, then check the height again. Shard mining
-requires an explicit reward address (`--coinbase`).
+one block with the CPU test client, then check the height again. The shard
+uses `CoinbaseAddress` from `slave-110001.toml` unless you pass `--coinbase <address>`.
 
 ```sh
 cast block-number --rpc-url http://127.0.0.1:18545
-build/bin/cluster mine --rpc http://127.0.0.1:18545 \
-  --coinbase 0x2222222222222222222222222222222222222222
+build/bin/cluster mine --rpc http://127.0.0.1:18545
 cast block-number --rpc-url http://127.0.0.1:18545
 ```
 
@@ -189,7 +188,8 @@ from 0 to 1. In the launch terminal, wait for a `[ROOT]` log entry with
 `110001:[1]` in `shardHeights`. This means the root chain has confirmed the
 shard block.
 
-Stop the cluster and restore both settings to their defaults after the test.
+To keep mining, add `--loop` to the `cluster mine` command. Press Ctrl-C to
+stop the miner. Stop the cluster and restore both settings after the test.
 
 ## Test external Ethash mining on the root chain
 

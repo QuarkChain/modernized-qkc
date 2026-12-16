@@ -100,7 +100,7 @@ type NonceSearch interface {
 
 // PoWMinerConfig configures a PoWMiner.
 type PoWMinerConfig struct {
-	Coinbase    common.Address // Recipient of locally mined blocks
+	Coinbase    common.Address // Local mining recipient and default for external miners
 	WorkRefresh time.Duration  // Work refresh interval (zero selects DefaultWorkRefresh)
 	Search      NonceSearch    // Local seal search; nil disables StartLocalMining
 }
@@ -137,6 +137,14 @@ func NewPoWMiner(backend MinerBackend, config PoWMinerConfig) *PoWMiner {
 		works:   lru.NewBasicLRU[common.Hash, *Candidate](miningWorkCacheSize),
 		current: lru.NewBasicLRU[common.Address, common.Hash](miningWorkCacheSize),
 	}
+}
+
+// ResolveCoinbase uses the configured recipient only when the caller omits it.
+func (m *PoWMiner) ResolveCoinbase(coinbase *common.Address) common.Address {
+	if coinbase == nil {
+		return m.config.Coinbase
+	}
+	return *coinbase
 }
 
 // GetWork returns the current work for coinbase, building it on the chain head
