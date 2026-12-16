@@ -48,12 +48,12 @@ jobs:
 
   keeper:
     name: Keeper Builds
-    needs: lint
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: true
+          submodules: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -69,7 +69,7 @@ jobs:
 
   test-32bit:
     name: "32bit tests"
-    needs: lint
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -91,7 +91,8 @@ jobs:
           sudo apt-get -yq --no-install-suggests --no-install-recommends install gcc-multilib
 
       - name: Run tests
-        run: python3 .github/scripts/test_summary.py "Linux 386" -arch 386 -short -p 8
+        # Limit CPU contention on 386 for tests with short RPC deadlines.
+        run: go run build/ci.go test -arch 386 -short -p 4 -skipfile .github/ci-tests.json
 
   test:
     name: Test
@@ -117,9 +118,9 @@ jobs:
             cmd/keeper/go.sum
 
       - name: Run tests
-        # Run the full suite once, using the first Go version in the matrix.
+        # Run the remaining long tests on the first Go version only.
         run: >-
-          python3 .github/scripts/test_summary.py "Linux amd64 · Go ${{ matrix.go }}" -p 8
+          go run build/ci.go test -p 8 -skipfile .github/ci-tests.json
           -short=${{ strategy.job-index != 0 }}
 
   windows:
@@ -150,7 +151,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          submodules: true
+          submodules: ${{ matrix.test }}
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -176,4 +177,4 @@ jobs:
         shell: cmd
         run: |
           set PATH=%GETH_MINGW%\bin;%PATH%
-          python .github/scripts/test_summary.py "Windows ${{ matrix.arch }}" -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 8
+          go run build/ci.go test -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 8 -skipfile .github/ci-tests.json

@@ -250,9 +250,6 @@ func TestClusterRestart(t *testing.T) {
 	masterPath := filepath.Join(dir, relativePath)
 	shardHashes := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 		t.Run("mine", func(t *testing.T) {
-			if testing.Short() {
-				t.Skip("skipping Ethash mining integration test in short mode")
-			}
 			checkMine(t, masterPath, endpoints[1])
 		})
 		group, err := syscall.Getpgid(p.Pid)

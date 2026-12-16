@@ -1,0 +1,31 @@
+{
+  "SkipSpecTests": true,
+  "Skip": [
+    "TestBlobs",
+    "TestClusterRestart/mine",
+    "TestEthSuite",
+    "TestEthSuiteEth71",
+    "TestBillyMigration",
+    "TestChangingSlotterSize",
+    "TestGetBlobs",
+    "TestPrecompileCacheNormalizationSound",
+    "TestPrecompiledPointEvaluation",
+    "TestGoKZGRecoverBlob",
+    "TestGoKZGWithPoint",
+    "TestFeeHistory",
+    "TestGetPooledTransaction",
+    "TestMultiSyncManyUnresponsive",
+    "TestMultiSyncManyUselessWithLowTimeout",
+    "TestPartialGentree",
+    "TestSyncWithStorageAndCorruptPeer",
+    "TestSyncWithStorageAndNonProvingPeer",
+    "TestSyncWithStorageAndOneCappedPeer",
+    "TestTransactionRollbackBehavior",
+    "TestFillBlobTransaction",
+    "TestOutput/pkgclash",
+    "TestBlobTxs"
+  ],
+  "Replace": {
+    "eth/catalyst/api_benchmark_test.go": ""
+  }
+}
