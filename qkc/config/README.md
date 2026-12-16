@@ -52,8 +52,9 @@ Unsigned work uses the base difficulty. An authorized signer can sign the raw
 `sealHash` and use `max(1, difficulty / diffDivider)` when a divider is present.
 
 Fetch and submit work on the same master because it caches candidates in memory.
-If the chain is not ready or the work is stale or unknown, the master returns
-JSON-RPC error `-32020`. Request fresh work before retrying.
+The master returns JSON-RPC error `-32020` when the chain is not ready, the
+work is stale or unknown, or the candidate timestamp is too far in the future.
+Wait briefly, then request fresh work with `root_getWork`.
 
 The CPU test client `cluster mine` requires `--rpc <url>`. Build the URL
 from `HTTPHost` and `HTTPPort` under `[Node]` in the target node's TOML.

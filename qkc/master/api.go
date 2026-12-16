@@ -22,6 +22,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/consensus"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/qkc/mining"
@@ -114,8 +115,9 @@ func (api *miningAPI) SubmitWork(ctx context.Context, sealHash common.Hash, nonc
 	return true, nil
 }
 
-// MiningWorkUnavailableCode tells a miner to fetch work again because the root
-// chain is not ready or the candidate is stale or missing.
+// MiningWorkUnavailableCode tells miners to fetch fresh work when the root chain
+// is not ready, the work is stale or unknown, or the candidate timestamp is too
+// far in the future.
 const MiningWorkUnavailableCode = -32020
 
 type miningWorkUnavailable struct{ error }
@@ -123,7 +125,8 @@ type miningWorkUnavailable struct{ error }
 func (miningWorkUnavailable) ErrorCode() int { return MiningWorkUnavailableCode }
 
 func miningRPCError(err error) error {
-	if errors.Is(err, errMiningNotReady) || errors.Is(err, mining.ErrStaleWork) || errors.Is(err, mining.ErrUnknownWork) {
+	if errors.Is(err, errMiningNotReady) || errors.Is(err, consensus.ErrFutureBlock) ||
+		errors.Is(err, mining.ErrStaleWork) || errors.Is(err, mining.ErrUnknownWork) {
 		return miningWorkUnavailable{err}
 	}
 	return err

@@ -26,6 +26,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/poswshard"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -362,6 +363,28 @@ func TestMasterMiningRPC(t *testing.T) {
 	verifySubmission(work, nonce, mix, stakedCoinbase, valid)
 	if tip := b.RootTip(); tip.Signature != [65]byte(valid) || tip.Difficulty.ToBig().Cmp(work.Difficulty.ToInt()) != 0 {
 		t.Fatalf("root tip lost the signature or base difficulty: %+v", tip)
+	}
+}
+
+func TestMasterMiningRPCFutureBlock(t *testing.T) {
+	cfg, _ := newTestConfig(t, new(testShard))
+	cfg.Node.EnableMiningRPC = true
+	// Start with the root tip ahead of the clock so Prepare rejects the next candidate.
+	cfg.Genesis.Timestamp = uint64(time.Now().Add(time.Minute).Unix())
+	stack := newTestNode(t, "pebble")
+	b := newTestBackend(t, stack, cfg)
+	if err := startTestBackend(t, b); err != nil {
+		t.Fatal(err)
+	}
+	client := stack.Attach()
+	defer client.Close()
+	err := client.CallContext(testContext(t), nil, "root_getWork")
+	var rpcErr rpc.Error
+	if !errors.As(err, &rpcErr) || !strings.Contains(err.Error(), consensus.ErrFutureBlock.Error()) {
+		t.Fatalf("root_getWork: got %v, want %v", err, consensus.ErrFutureBlock)
+	}
+	if code := rpcErr.ErrorCode(); code != MiningWorkUnavailableCode {
+		t.Fatalf("root_getWork: got RPC code %d, want %d", code, MiningWorkUnavailableCode)
 	}
 }
 
