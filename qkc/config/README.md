@@ -36,9 +36,13 @@ same data directory.
 
 ## External mining
 
-The master and each shard enable mining RPCs by default. Set
+The master and each shard register mining RPCs by default. Set
 `EnableMiningRPC = false` under `[Node]` in the corresponding TOML to disable
 them on that node. This setting is independent of `StartLocalMining`.
+
+For HTTP access, include `root` in the master's `HTTPModules` or `qkc` in
+the shard's `HTTPModules` under `[Node]`. Both dev shards include `qkc`,
+which Geth omits by default.
 
 Anyone with access to the mining RPCs can choose a reward address and submit work.
 Fetch and submit work on the same node because it caches candidates in memory.
