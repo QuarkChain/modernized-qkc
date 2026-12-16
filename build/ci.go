@@ -157,12 +157,12 @@ var (
 
 	// Distros for which packages are created
 	debDistros = []string{
-		"xenial",    // 16.04, EOL: 04/2026
-		"bionic",    // 18.04, EOL: 04/2028
-		"focal",     // 20.04, EOL: 04/2030
-		"jammy",     // 22.04, EOL: 04/2032
-		"noble",     // 24.04, EOL: 04/2034
-		"resolute",  // 26.04, EOL: 04/2036
+		"xenial",   // 16.04, EOL: 04/2026
+		"bionic",   // 18.04, EOL: 04/2028
+		"focal",    // 20.04, EOL: 04/2030
+		"jammy",    // 22.04, EOL: 04/2032
+		"noble",    // 24.04, EOL: 04/2034
+		"resolute", // 26.04, EOL: 04/2036
 	}
 
 	// COPR chroots the source RPM is built for. The builder Go is shipped in the
@@ -412,6 +412,7 @@ func doTest(cmdline []string) {
 		cc       = flag.String("cc", "", "Sets C compiler binary")
 		coverage = flag.Bool("coverage", false, "Whether to record code coverage")
 		verbose  = flag.Bool("v", false, "Whether to log verbosely")
+		jsonOut  = flag.Bool("json", false, "Pass -json to go test")
 		race     = flag.Bool("race", false, "Execute the race detector")
 		short    = flag.Bool("short", false, "Pass the 'short'-flag to go test")
 		cachedir = flag.String("cachedir", "./build/cache", "directory for caching downloads")
@@ -452,6 +453,9 @@ func doTest(cmdline []string) {
 	}
 	if *verbose {
 		gotest.Args = append(gotest.Args, "-v")
+	}
+	if *jsonOut {
+		gotest.Args = append(gotest.Args, "-json")
 	}
 	if *race {
 		gotest.Args = append(gotest.Args, "-race")

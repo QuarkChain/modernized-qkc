@@ -48,7 +48,7 @@ jobs:
 
   keeper:
     name: Keeper Builds
-    needs: test
+    needs: lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,7 +69,7 @@ jobs:
 
   test-32bit:
     name: "32bit tests"
-    needs: test
+    needs: lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -90,8 +90,8 @@ jobs:
           sudo apt-get update
           sudo apt-get -yq --no-install-suggests --no-install-recommends install gcc-multilib
 
-      - name: Build
-        run: go run build/ci.go test -arch 386 -short -p 8
+      - name: Run tests
+        run: python3 .github/scripts/test_summary.py "Linux 386" -arch 386 -short -p 8
 
   test:
     name: Test
@@ -118,7 +118,9 @@ jobs:
 
       - name: Run tests
         # Run the full suite once, using the first Go version in the matrix.
-        run: go run build/ci.go test -p 8 -short=${{ strategy.job-index != 0 }}
+        run: >-
+          python3 .github/scripts/test_summary.py "Linux amd64 · Go ${{ matrix.go }}" -p 8
+          -short=${{ strategy.job-index != 0 }}
 
   windows:
     name: Windows ${{ matrix.arch }}
@@ -174,4 +176,4 @@ jobs:
         shell: cmd
         run: |
           set PATH=%GETH_MINGW%\bin;%PATH%
-          go run build/ci.go test -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 8
+          python .github/scripts/test_summary.py "Windows ${{ matrix.arch }}" -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 8
