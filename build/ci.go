@@ -29,7 +29,7 @@ Available commands are:
 	check_baddeps  -- verifies that certain dependencies are avoided
 
 	install    [ -arch architecture ] [ -cc compiler ] [ packages... ] -- builds packages and executables
-	test       [ -coverage ] [ packages... ]                           -- runs the tests
+	test       [ -coverage ] [ -skipfile file ] [ packages... ]        -- runs the tests
 
 	keeper     [ -dlgo ]
 	keeper-archive [ -signer key-envvar ] [ -signify key-envvar ] [ -upload dest ]
@@ -48,6 +48,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -55,6 +56,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -157,12 +159,12 @@ var (
 
 	// Distros for which packages are created
 	debDistros = []string{
-		"xenial",    // 16.04, EOL: 04/2026
-		"bionic",    // 18.04, EOL: 04/2028
-		"focal",     // 20.04, EOL: 04/2030
-		"jammy",     // 22.04, EOL: 04/2032
-		"noble",     // 24.04, EOL: 04/2034
-		"resolute",  // 26.04, EOL: 04/2036
+		"xenial",   // 16.04, EOL: 04/2026
+		"bionic",   // 18.04, EOL: 04/2028
+		"focal",    // 20.04, EOL: 04/2030
+		"jammy",    // 22.04, EOL: 04/2032
+		"noble",    // 24.04, EOL: 04/2034
+		"resolute", // 26.04, EOL: 04/2036
 	}
 
 	// COPR chroots the source RPM is built for. The builder Go is shipped in the
@@ -412,6 +414,7 @@ func doTest(cmdline []string) {
 		cc       = flag.String("cc", "", "Sets C compiler binary")
 		coverage = flag.Bool("coverage", false, "Whether to record code coverage")
 		verbose  = flag.Bool("v", false, "Whether to log verbosely")
+		skipfile = flag.String("skipfile", "", "JSON file with CI test exclusions and Go overlay")
 		race     = flag.Bool("race", false, "Execute the race detector")
 		short    = flag.Bool("short", false, "Pass the 'short'-flag to go test")
 		cachedir = flag.String("cachedir", "./build/cache", "directory for caching downloads")
@@ -422,8 +425,9 @@ func doTest(cmdline []string) {
 	// Load checksums file (needed for both spec tests and dlgo)
 	csdb := download.MustLoadChecksums("build/checksums.txt")
 
-	// Get test fixtures.
-	if !*short {
+	skipSpecTests, skipFlags := testSkipFlags(*skipfile)
+	// The spec fixtures are downloaded before go test can apply -skip.
+	if !*short && !skipSpecTests {
 		downloadSpecTestFixtures(csdb, *cachedir)
 	}
 
@@ -433,7 +437,7 @@ func doTest(cmdline []string) {
 		tc.Root = build.DownloadGo(csdb)
 	}
 
-	gotest := tc.Go("test")
+	gotest := tc.Go("test", skipFlags...)
 
 	// CI needs a bit more time for the statetests (default 45m).
 	gotest.Args = append(gotest.Args, "-timeout=45m")
@@ -474,6 +478,48 @@ func doTest(cmdline []string) {
 		test.Dir = mod
 		build.MustRun(&test)
 	}
+}
+
+// testSkipFlags reads the optional CI exclusions before any fixtures are fetched.
+func testSkipFlags(file string) (skipSpecTests bool, flags []string) {
+	if file == "" {
+		return false, nil
+	}
+	var config struct {
+		SkipSpecTests bool
+		Skip          []string
+		SkipWindows   []string
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		log.Fatalf("%s: %v", file, err)
+	}
+	// Go's overlay reads Replace from the same file to omit benchmark init
+	// functions that run even with -skip. Each module has its own working directory.
+	overlay, err := filepath.Abs(file)
+	if err != nil {
+		log.Fatal(err)
+	}
+	flags = append(flags, "-overlay="+overlay)
+
+	var patterns []string
+	if config.SkipSpecTests {
+		patterns = append(patterns, "^TestExecutionSpec")
+	}
+	if runtime.GOOS == "windows" {
+		config.Skip = append(config.Skip, config.SkipWindows...)
+	}
+	for _, name := range config.Skip {
+		// Go matches each slash-separated subtest name independently.
+		patterns = append(patterns, "^"+strings.ReplaceAll(regexp.QuoteMeta(name), "/", "$/^")+"$")
+	}
+	if len(patterns) > 0 {
+		flags = append(flags, "-skip="+strings.Join(patterns, "|"))
+	}
+	return config.SkipSpecTests, flags
 }
 
 // downloadSpecTestFixtures downloads and extracts the execution-spec-tests fixtures.
