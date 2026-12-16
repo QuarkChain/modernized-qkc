@@ -157,8 +157,6 @@ func (*taskClient) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) err
 	return nil
 }
 
-func (*taskClient) BroadcastTransactions(types.Transactions, ...uint64) error { return nil }
-
 func (*taskClient) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
 	return nil, errors.New("unexpected cluster shard header request")
 }

@@ -56,12 +56,6 @@ type ClusterClient interface {
 	// Per-peer encoding and delivery failures are logged, not returned.
 	BroadcastNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
 
-	// BroadcastTransactions sends accepted transactions to active peers that
-	// do not already know them, with optional explicit peer exclusions.
-	// Delivery is asynchronous; transactions and the slice must remain immutable
-	// after the call. Per-peer failures are logged, not returned.
-	BroadcastTransactions(transactions types.Transactions, excludePeerIDs ...uint64) error
-
 	SendGetShardHeaders(ctx context.Context, peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error)
 	SendGetShardBlocks(ctx context.Context, peerID uint64, hashes []common.Hash) ([]*types.Block, error)
 }

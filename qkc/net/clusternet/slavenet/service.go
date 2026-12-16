@@ -336,11 +336,11 @@ func (s *Service) transactionBroadcastLoop(txs <-chan core.NewTxsEvent) {
 }
 
 // BroadcastTransactions sends accepted transactions to active virtual peers
-// that do not already know them, subject to optional peer exclusions.
+// that do not already know them.
 // Delivery is best-effort and asynchronous; transactions and the slice must
 // remain immutable after the call. Per-peer failures are logged, not returned.
-func (s *Service) BroadcastTransactions(transactions types.Transactions, excludePeerIDs ...uint64) error {
-	return s.virtualManager.BroadcastTransactions(transactions, excludePeerIDs)
+func (s *Service) BroadcastTransactions(transactions types.Transactions) error {
+	return s.virtualManager.BroadcastTransactions(transactions)
 }
 
 func (s *Service) SendGetShardHeaders(ctx context.Context, clusterPeerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {

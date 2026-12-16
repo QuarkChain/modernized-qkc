@@ -386,15 +386,18 @@ func TestServiceBroadcastTransactions(t *testing.T) {
 	service.DestroyVirtualConn(9)
 	var transactions types.Transactions
 	for nonce, test := range []struct {
-		exclude []uint64
-		want    map[uint64]bool
+		knownPeer uint64
+		want      map[uint64]bool
 	}{
-		{exclude: []uint64{7}, want: map[uint64]bool{8: true}},
+		{knownPeer: 7, want: map[uint64]bool{8: true}},
 		{want: map[uint64]bool{7: true, 8: true}},
 	} {
 		transactions = types.Transactions{types.NewTx(&types.LegacyTx{Gas: 21000, Nonce: uint64(nonce)})}
+		if test.knownPeer != 0 {
+			service.virtualManager.Lookup(test.knownPeer).markTransactionsKnown(transactions)
+		}
 		result := make(chan error, 1)
-		go func() { result <- service.BroadcastTransactions(transactions, test.exclude...) }()
+		go func() { result <- service.BroadcastTransactions(transactions) }()
 		if err := virtualAwait(t, result); err != nil {
 			t.Fatal(err)
 		}
@@ -419,11 +422,11 @@ func TestServiceBroadcastTransactions(t *testing.T) {
 func TestVirtualConnManagerBroadcastIgnoresPeerErrors(t *testing.T) {
 	master, _, registry := virtualMaster(t)
 	manager := NewVirtualConnManager()
-	for _, peerID := range []uint64{7, 8, 9, 10} {
+	for _, peerID := range []uint64{7, 8, 9} {
 		manager.conns[peerID] = virtualConn(t, master, registry, peerID, &virtualConnHandler{})
 	}
 	manager.conns[9].Close()
-	started := make(chan uint64, 4)
+	started := make(chan uint64, 3)
 	release := make(chan struct{})
 	defer close(release)
 	result := make(chan error, 1)
@@ -434,7 +437,7 @@ func TestVirtualConnManagerBroadcastIgnoresPeerErrors(t *testing.T) {
 				<-release
 			}
 			return errors.New("broadcast failed")
-		}, []uint64{10})
+		})
 	}()
 	if err := virtualAwait(t, result); err != nil {
 		t.Fatal(err)

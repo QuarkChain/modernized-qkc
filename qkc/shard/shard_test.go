@@ -73,8 +73,6 @@ func (c *backendClusterClient) BroadcastNewTip(root *qkctypes.RootBlockHeader, h
 	return nil
 }
 
-func (*backendClusterClient) BroadcastTransactions(types.Transactions, ...uint64) error { return nil }
-
 func (*backendClusterClient) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
 	return nil, errTestClusterNoPeers
 }

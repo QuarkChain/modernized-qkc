@@ -18,7 +18,6 @@ package slavenet
 
 import (
 	"errors"
-	"slices"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/core/types"
@@ -86,31 +85,29 @@ func (manager *VirtualConnManager) BroadcastNewTip(rootTip *qkctypes.RootBlockHe
 	if rootTip == nil || shardTip == nil {
 		return errors.New("root and shard tips must not be nil")
 	}
-	return manager.broadcast(func(peer *VirtualConn) error { return peer.SendNewTip(rootTip, shardTip) }, nil)
+	return manager.broadcast(func(peer *VirtualConn) error { return peer.SendNewTip(rootTip, shardTip) })
 }
 
-func (manager *VirtualConnManager) BroadcastTransactions(transactions types.Transactions, excludePeerIDs []uint64) error {
+func (manager *VirtualConnManager) BroadcastTransactions(transactions types.Transactions) error {
 	if len(transactions) == 0 {
 		return nil
 	}
-	return manager.broadcast(func(peer *VirtualConn) error { return peer.SendTransactions(transactions) }, excludePeerIDs)
+	return manager.broadcast(func(peer *VirtualConn) error { return peer.SendTransactions(transactions) })
 }
 
 // broadcast starts independent send goroutines on each call, so consecutive
 // broadcasts to the same peer may be delivered out of order. An older tip may
 // arrive after a newer one; receivers must not treat a decreasing tip alone as
 // a protocol violation.
-func (manager *VirtualConnManager) broadcast(send func(*VirtualConn) error, excludePeerIDs []uint64) error {
+func (manager *VirtualConnManager) broadcast(send func(*VirtualConn) error) error {
 	manager.mu.RLock()
 	if manager.closed {
 		manager.mu.RUnlock()
 		return conn.ErrConnectionClosed
 	}
 	recipients := make([]*VirtualConn, 0, len(manager.conns))
-	for peerID, peer := range manager.conns {
-		if !slices.Contains(excludePeerIDs, peerID) {
-			recipients = append(recipients, peer)
-		}
+	for _, peer := range manager.conns {
+		recipients = append(recipients, peer)
 	}
 	manager.mu.RUnlock()
 

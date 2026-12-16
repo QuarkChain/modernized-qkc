@@ -346,6 +346,12 @@ func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMes
 	// Like eth/handler_eth.go, mark the source peer before handing transactions
 	// to the pool. The broadcast event can then skip the source peer.
 	peer.markTransactionsKnown(transactions)
+	// TODO: Handle transaction frames from one peer in order. BaseConn dispatches
+	// each frame in its own goroutine, so a later batch can reach the pool first,
+	// look nonce-gapped and lose everything beyond AccountQueue. Nothing resends
+	// those transactions: they are still in the sender's pool, so no new pool
+	// event fires. The planned virtual connection backpressure change should fix
+	// this.
 	return nil, peer.handler.HandleNewTransactions(peer.ClusterPeerID(), transactions)
 }
 
