@@ -61,6 +61,7 @@ func writeMasterDeployment(t *testing.T, filename string, edit func(string) stri
 func TestLoadMaster(t *testing.T) {
 	path := writeMasterDeployment(t, "master.toml", func(s string) string {
 		s = strings.Replace(s, `"slave-110001.toml", "slave-110002.toml"`, `"slave-110002.toml", "slave-110001.toml"`, 1)
+		s = strings.Replace(s, "[Node]", "[Node]\nEnableMiningRPC = false", 1)
 		s = strings.Replace(s, "SimulatedBlockTime = 10", "SimulatedBlockTime = 17", 1)
 		// Loading genesis does not apply platform-specific IPC listener limits.
 		return strings.Replace(s, "qkc-master.ipc", strings.Repeat("a", 108)+".ipc", 1)
@@ -80,6 +81,9 @@ func TestLoadMaster(t *testing.T) {
 	}
 	if !cfg.Node.StartLocalMining {
 		t.Fatal("local mining disabled on the simulated root")
+	}
+	if cfg.Node.EnableMiningRPC {
+		t.Fatal("root mining RPCs enabled despite EnableMiningRPC = false")
 	}
 	if got := cfg.Node.SimulatedBlockTimeOrDefault(mining.DefaultSimulatedRootBlockTime); got != 17*time.Second {
 		t.Fatalf("root simulated block time = %v, want 17s", got)
@@ -120,8 +124,8 @@ func TestDevPreset(t *testing.T) {
 		}
 	}
 	check("master.toml", cfg.Node, cfg.Genesis.Config.ConsensusType, 10)
-	if !cfg.Node.RemoteMining {
-		t.Error("master.toml must enable external mining")
+	if !cfg.Node.EnableMiningRPC {
+		t.Error("root mining RPCs should be enabled by default")
 	}
 	for _, slave := range cfg.Slaves {
 		var spec struct {

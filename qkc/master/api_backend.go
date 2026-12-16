@@ -130,8 +130,8 @@ func (b *APIBackend) beginMiningRPC(ctx context.Context) error {
 	if err := b.checkContext(ctx); err != nil {
 		return err
 	}
-	if !backend.remoteMining {
-		return errors.New("root remote mining is disabled")
+	if !backend.enableMiningRPC {
+		return errors.New("root mining RPC is disabled")
 	}
 	if !backend.Ready() {
 		return errMiningNotReady

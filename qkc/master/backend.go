@@ -53,20 +53,20 @@ const rootHeadChanSize = 128
 // Done and closes the node. Stop also releases construction resources when node
 // startup fails or never runs. The creator serializes InitCluster, Start and Stop.
 type Backend struct {
-	stack        *node.Node
-	ctx          context.Context
-	cancel       context.CancelFunc
-	cluster      *masternet.Service
-	p2pService   *p2pnet.Service
-	p2pDiscovery *p2pnet.Discovery
-	chain        *root.RootChain
-	powMiner     *mining.PoWMiner
-	mineLocally  bool
-	remoteMining bool
-	miningMu     sync.Mutex // serializes mining RPC admission with Stop
-	engine       poswroot.RootEngine
-	db           ethdb.Database
-	logger       log.Logger
+	stack           *node.Node
+	ctx             context.Context
+	cancel          context.CancelFunc
+	cluster         *masternet.Service
+	p2pService      *p2pnet.Service
+	p2pDiscovery    *p2pnet.Discovery
+	chain           *root.RootChain
+	powMiner        *mining.PoWMiner
+	mineLocally     bool
+	enableMiningRPC bool
+	miningMu        sync.Mutex // serializes mining RPC admission with Stop
+	engine          poswroot.RootEngine
+	db              ethdb.Database
+	logger          log.Logger
 
 	APIBackend *APIBackend
 
@@ -100,8 +100,8 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Backend{
 		stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger,
-		mineLocally:  cfg.Node.StartLocalMining,
-		remoteMining: cfg.Node.RemoteMining,
+		mineLocally:     cfg.Node.StartLocalMining,
+		enableMiningRPC: cfg.Node.EnableMiningRPC,
 	}
 	defer func() {
 		if err != nil {
@@ -324,10 +324,10 @@ func (b *Backend) requestShutdown() {
 func (b *Backend) RootChain() *root.RootChain  { return b.chain }
 func (b *Backend) Engine() poswroot.RootEngine { return b.engine }
 
-// APIs exposes root queries and, when enabled, remote mining.
+// APIs exposes root queries and, when enabled, mining RPCs.
 func (b *Backend) APIs() []rpc.API {
 	apis := []rpc.API{{Namespace: "root", Service: &API{backend: b.APIBackend}}}
-	if b.remoteMining {
+	if b.enableMiningRPC {
 		apis = append(apis, rpc.API{Namespace: "root", Service: &miningAPI{backend: b.APIBackend}})
 	}
 	return apis

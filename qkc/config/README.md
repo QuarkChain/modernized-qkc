@@ -36,9 +36,9 @@ same data directory.
 
 ## External mining
 
-Set `RemoteMining = true` under `[Node]` in `master.toml` to enable the root
-mining RPCs. The setting defaults to `false` and is independent of
-`StartLocalMining`. The dev preset enables it on the master.
+The master enables `root_getWork` and `root_submitWork` by default.
+Set `EnableMiningRPC = false` under `[Node]` in `master.toml` to disable
+both methods. This setting is independent of `StartLocalMining`.
 
 The master opens its `root` RPC endpoint after cluster initialization.
 Anyone with access to the mining RPCs can choose a reward address and submit work.
