@@ -26,7 +26,9 @@ import (
 	"syscall"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/log"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -64,6 +66,10 @@ type ServiceConfig struct {
 	// schedule shutdown asynchronously. The owner stops Service before releasing
 	// shard resources; Master's owner stops the cluster.
 	Shutdown func()
+
+	// SubscribeTransactions supplies the backend's pool events. A nil callback
+	// disables automatic transaction broadcasts.
+	SubscribeTransactions func(chan<- core.NewTxsEvent, bool) event.Subscription
 }
 
 // Service owns the slave listener and cluster connections, not shard resources.
@@ -81,6 +87,8 @@ type Service struct {
 	virtualManager *VirtualConnManager
 	master         *MasterConn
 	listener       net.Listener
+	txSub          event.Subscription
+	txDone         chan struct{}
 
 	mu           sync.Mutex // protects lifecycle
 	stopOnce     sync.Once
@@ -125,6 +133,10 @@ func NewService(cfg ServiceConfig, backend SlaveBackend) (*Service, error) {
 // Start listens without waiting for Master or root
 // initialization.
 func (s *Service) Start() error {
+	// Publish the listener and transaction subscription together so Stop can
+	// close both even when it races with Start.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.listener != nil || s.stopping {
 		return errors.New("slave service already started or stopped")
 	}
@@ -133,6 +145,14 @@ func (s *Service) Start() error {
 		return err
 	}
 	s.listener = listener
+	if s.cfg.SubscribeTransactions != nil {
+		// A peer transaction can publish an event as soon as its route is active.
+		// Subscribe before acceptLoop and use the same buffer size as eth.txChanSize.
+		txs := make(chan core.NewTxsEvent, 4096)
+		s.txSub = s.cfg.SubscribeTransactions(txs, false)
+		s.txDone = make(chan struct{})
+		go s.transactionBroadcastLoop(txs)
+	}
 	go s.acceptLoop(listener)
 	return nil
 }
@@ -145,9 +165,10 @@ func (s *Service) Addr() net.Addr {
 	return s.listener.Addr()
 }
 
-// Stop closes the listener and connections, then waits for admitted request
-// handlers to finish. It does not cancel handlers; topology handlers may finish
-// pending dials before returning. Late dial results are closed by the manager.
+// Stop closes the listener and connections, then waits for the transaction
+// broadcast loop and admitted request handlers to finish. It does not cancel
+// handlers; topology handlers may finish pending dials before returning. Late
+// dial results are closed by the manager.
 // The owner may release shard resources after Stop returns. Normal Stop does not
 // request Shutdown. Stop must not be called from a request handler.
 func (s *Service) Stop() error {
@@ -155,8 +176,12 @@ func (s *Service) Stop() error {
 		s.mu.Lock()
 		s.stopping = true
 		listener, master := s.listener, s.master
+		txSub, txDone := s.txSub, s.txDone
 		s.mu.Unlock()
 
+		if txSub != nil {
+			txSub.Unsubscribe()
+		}
 		if listener != nil {
 			listener.Close()
 		}
@@ -168,6 +193,9 @@ func (s *Service) Stop() error {
 		}
 		s.xshardManager.WaitHandlers()
 		s.virtualManager.WaitHandlers()
+		if txDone != nil {
+			<-txDone
+		}
 	})
 	return nil
 }
@@ -294,13 +322,29 @@ func (s *Service) BroadcastNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *t
 	return s.virtualManager.BroadcastNewTip(rootTip, shardTip)
 }
 
-// BroadcastTransactions sends accepted transactions to all active virtual peers
-// except those in excludePeerIDs. Omit exclusions for locally submitted
-// transactions, and pass the source peer ID when relaying received transactions.
+// transactionBroadcastLoop follows the pool-event broadcast pattern in
+// eth/handler.go. The service owns the subscription and waits for the loop
+// after closing the listener and connections.
+func (s *Service) transactionBroadcastLoop(txs <-chan core.NewTxsEvent) {
+	defer close(s.txDone)
+	for {
+		select {
+		case <-s.txSub.Err():
+			return
+		case event := <-txs:
+			if err := s.BroadcastTransactions(event.Txs); err != nil {
+				s.cfg.Logger.Debug("Failed to broadcast transactions", "err", err)
+			}
+		}
+	}
+}
+
+// BroadcastTransactions sends accepted transactions to active virtual peers
+// that do not already know them.
 // Delivery is best-effort and asynchronous; transactions and the slice must
 // remain immutable after the call. Per-peer failures are logged, not returned.
-func (s *Service) BroadcastTransactions(transactions types.Transactions, excludePeerIDs ...uint64) error {
-	return s.virtualManager.BroadcastTransactions(transactions, excludePeerIDs)
+func (s *Service) BroadcastTransactions(transactions types.Transactions) error {
+	return s.virtualManager.BroadcastTransactions(transactions)
 }
 
 func (s *Service) SendGetShardHeaders(ctx context.Context, clusterPeerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {

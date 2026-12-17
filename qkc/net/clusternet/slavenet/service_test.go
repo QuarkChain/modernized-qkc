@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/params"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
@@ -424,6 +425,60 @@ func TestServiceBroadcastNewTip(t *testing.T) {
 	}
 }
 
+// TestServiceBroadcastsTransactionEvents verifies that the slave service
+// forwards pool events as transaction announcements and unsubscribes from
+// the pool on shutdown.
+func TestServiceBroadcastsTransactionEvents(t *testing.T) {
+	master, remote, _ := virtualMaster(t)
+	var events event.Feed
+	chainID := big.NewInt(1)
+	service, err := NewService(ServiceConfig{
+		ListenAddr: "127.0.0.1:0", LocalChainID: chainID,
+		ConfiguredChainIDs: []*big.Int{chainID},
+		Shutdown:           func() {},
+		SubscribeTransactions: func(ch chan<- core.NewTxsEvent, _ bool) event.Subscription {
+			return events.Subscribe(ch)
+		},
+	}, &serviceBackend{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { service.Stop() })
+	if err := service.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.virtualManager.Create(VirtualConnConfig{
+		ClusterPeerID: 7, MasterConn: master, Handler: &virtualConnHandler{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tx := types.NewTx(&types.LegacyTx{Gas: 21000})
+	poolEvent := core.NewTxsEvent{Txs: types.Transactions{tx}}
+	if n := events.Send(poolEvent); n != 1 {
+		t.Fatalf("pool event reached %d subscribers, want 1", n)
+	}
+	frame := virtualRead(t, remote)
+	if frame.ClusterPeerID != 7 || frame.Opcode != byte(wire.CommandOpNewTransactions) || frame.RPCID != 0 {
+		t.Fatalf("unexpected transaction frame: %+v", frame)
+	}
+	var command wire.NewTransactionsCommand
+	if err := command.UnmarshalSSZ(frame.Payload); err != nil {
+		t.Fatal(err)
+	}
+	var txs types.Transactions
+	if err := rlp.DecodeBytes(command.Transactions, &txs); err != nil {
+		t.Fatal(err)
+	}
+	if len(txs) != 1 || txs[0].Hash() != tx.Hash() {
+		t.Fatalf("unexpected transactions: %v", txs)
+	}
+	service.Stop()
+	if n := events.Send(poolEvent); n != 0 {
+		t.Fatalf("pool event reached %d subscribers after shutdown, want 0", n)
+	}
+}
+
 func TestServiceBroadcastTransactions(t *testing.T) {
 	master, remote, _ := virtualMaster(t)
 	service := &Service{backend: &serviceBackend{}, virtualManager: NewVirtualConnManager()}
@@ -439,16 +494,20 @@ func TestServiceBroadcastTransactions(t *testing.T) {
 		}
 	}
 	service.DestroyVirtualConn(9)
-	transactions := types.Transactions{types.NewTx(&types.LegacyTx{Gas: 21000})}
-	for _, test := range []struct {
-		exclude []uint64
-		want    map[uint64]bool
+	var transactions types.Transactions
+	for nonce, test := range []struct {
+		knownPeer uint64
+		want      map[uint64]bool
 	}{
-		{exclude: []uint64{7}, want: map[uint64]bool{8: true}},
+		{knownPeer: 7, want: map[uint64]bool{8: true}},
 		{want: map[uint64]bool{7: true, 8: true}},
 	} {
+		transactions = types.Transactions{types.NewTx(&types.LegacyTx{Gas: 21000, Nonce: uint64(nonce)})}
+		if test.knownPeer != 0 {
+			service.virtualManager.Lookup(test.knownPeer).markTransactionsKnown(transactions)
+		}
 		result := make(chan error, 1)
-		go func() { result <- service.BroadcastTransactions(transactions, test.exclude...) }()
+		go func() { result <- service.BroadcastTransactions(transactions) }()
 		if err := virtualAwait(t, result); err != nil {
 			t.Fatal(err)
 		}
@@ -473,11 +532,11 @@ func TestServiceBroadcastTransactions(t *testing.T) {
 func TestVirtualConnManagerBroadcastIgnoresPeerErrors(t *testing.T) {
 	master, _, registry := virtualMaster(t)
 	manager := NewVirtualConnManager()
-	for _, peerID := range []uint64{7, 8, 9, 10} {
+	for _, peerID := range []uint64{7, 8, 9} {
 		manager.conns[peerID] = virtualConn(t, master, registry, peerID, &virtualConnHandler{})
 	}
 	manager.conns[9].Close()
-	started := make(chan uint64, 4)
+	started := make(chan uint64, 3)
 	release := make(chan struct{})
 	defer close(release)
 	result := make(chan error, 1)
@@ -488,7 +547,7 @@ func TestVirtualConnManagerBroadcastIgnoresPeerErrors(t *testing.T) {
 				<-release
 			}
 			return errors.New("broadcast failed")
-		}, []uint64{10})
+		})
 	}()
 	if err := virtualAwait(t, result); err != nil {
 		t.Fatal(err)

@@ -54,11 +54,12 @@ import (
 // installed before Start and channels coordinate initialization without sleeps.
 type testShard struct {
 	testutil.SlaveBackendAdapter
-	inits       atomic.Int32
-	init        func(*qkctypes.RootBlock) error
-	addRoot     func(*qkctypes.RootBlock)
-	stakes      func(common.Address, common.Hash) (*uint256.Int, common.Address, error)
-	unconfirmed func()
+	inits        atomic.Int32
+	init         func(*qkctypes.RootBlock) error
+	transactions func(uint64, coretypes.Transactions) error
+	addRoot      func(*qkctypes.RootBlock)
+	stakes       func(common.Address, common.Hash) (*uint256.Int, common.Address, error)
+	unconfirmed  func()
 }
 
 func (s *testShard) Init(block *qkctypes.RootBlock) error {
@@ -88,6 +89,13 @@ func (s *testShard) GetUnconfirmedHeaderList() ([]*coretypes.Header, error) {
 		s.unconfirmed()
 	}
 	return nil, nil
+}
+
+func (s *testShard) HandleNewTransactions(peerID uint64, txs coretypes.Transactions) error {
+	if s.transactions != nil {
+		return s.transactions(peerID, txs)
+	}
+	return s.SlaveBackendAdapter.HandleNewTransactions(peerID, txs)
 }
 
 func newTestNode(t *testing.T, engine string, configure ...func(*node.Config)) *node.Node {
@@ -612,6 +620,69 @@ func TestBackendAcceptsPeerBeforeLifecycleStart(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("Node startup did not finish")
+	}
+}
+
+// TestBackendRelaysShardTransactions follows an announcement from one shard
+// through both masters over devp2p and checks the transaction hash and source
+// peer ID at the receiving shard. The eth backend tests cover admission and
+// pool events separately.
+func TestBackendRelaysShardTransactions(t *testing.T) {
+	type announcement struct {
+		source uint64
+		txs    coretypes.Transactions
+	}
+	received := make(chan announcement, 1)
+	configure := func(cfg *node.Config) {
+		cfg.P2P.NoDial = false
+		cfg.P2P.ListenAddr = "127.0.0.1:0"
+		cfg.P2P.MaxPeers = 2
+	}
+	start := func(shard *testShard) (*Backend, *slavenet.Service) {
+		stack := newTestNode(t, "pebble", configure)
+		cfg, slave := newTestConfig(t, shard)
+		backend := newTestBackend(t, stack, cfg)
+		if err := startTestBackend(t, backend); err != nil {
+			t.Fatal(err)
+		}
+		return backend, slave
+	}
+	sender, slave := start(new(testShard))
+	receiver, _ := start(&testShard{transactions: func(peerID uint64, txs coretypes.Transactions) error {
+		received <- announcement{source: peerID, txs: txs}
+		return nil
+	}})
+	sender.stack.Server().AddPeer(receiver.stack.Server().Self())
+
+	ctx := testContext(t)
+	id := receiver.stack.Server().Self().ID()
+	receiverID := binary.BigEndian.Uint64(id[len(id)-8:])
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		_, err := sender.p2pService.SendGetRootHeaders(ctx, receiverID, common.Hash{}, big.NewInt(0), 1, 0, false)
+		if err == nil {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatalf("peer connection not ready: %v", err)
+		}
+	}
+	tx := coretypes.NewTx(&coretypes.LegacyTx{Gas: 21000})
+	if err := slave.BroadcastTransactions(coretypes.Transactions{tx}); err != nil {
+		t.Fatal(err)
+	}
+	id = sender.stack.Server().Self().ID()
+	senderID := binary.BigEndian.Uint64(id[len(id)-8:])
+	select {
+	case event := <-received:
+		if event.source != senderID || len(event.txs) != 1 || event.txs[0].Hash() != tx.Hash() {
+			t.Fatalf("unexpected transaction announcement: %+v", event)
+		}
+	case <-ctx.Done():
+		t.Fatal("transaction did not reach the remote shard")
 	}
 }
 
