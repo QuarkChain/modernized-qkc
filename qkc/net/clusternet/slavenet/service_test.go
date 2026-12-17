@@ -52,14 +52,44 @@ var (
 
 type serviceBackend struct {
 	testutil.SlaveBackendAdapter
-	inits    atomic.Int32
-	initErr  error
-	rootErr  error
-	roots    atomic.Int32
-	deposits chan common.Hash
-	entered  chan struct{}
-	release  chan struct{}
-	closed   func(uint64)
+	inits      atomic.Int32
+	initErr    error
+	rootErr    error
+	roots      atomic.Int32
+	deposits   chan common.Hash
+	entered    chan struct{}
+	release    chan struct{}
+	closed     func(uint64)
+	syncBlocks func(context.Context, []common.Hash, uint64) error
+}
+
+func (b *serviceBackend) SyncShardBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) error {
+	return b.syncBlocks(ctx, hashes, peerID)
+}
+
+func TestServiceSyncShardBlocksCancelsOnMasterClose(t *testing.T) {
+	entered := make(chan struct{})
+	finished := make(chan struct{})
+	backend := &serviceBackend{syncBlocks: func(ctx context.Context, _ []common.Hash, _ uint64) error {
+		close(entered)
+		<-ctx.Done()
+		close(finished)
+		return ctx.Err()
+	}}
+	s := newTestService(t, 1, backend, func() {})
+	master := serviceMaster(t, s, nil)
+	go master.SendRPC(t.Context(), byte(wire.ClusterOpSyncShardBlocksRequest), &wire.SyncShardBlocksRequest{ClusterPeerID: 42})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sync handler did not start")
+	}
+	master.Close()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("master close did not cancel sync handler")
+	}
 }
 
 type serviceShardBackend struct {

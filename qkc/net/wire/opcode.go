@@ -59,6 +59,10 @@ const (
 	ClusterOpAddXshardTxListRequest  ClusterOp = 19 + ClusterOpBase // 0x93
 	ClusterOpAddXshardTxListResponse ClusterOp = 20 + ClusterOpBase // 0x94
 
+	// Master-to-slave shard block sync.
+	ClusterOpSyncShardBlocksRequest  ClusterOp = 21 + ClusterOpBase // 0x95
+	ClusterOpSyncShardBlocksResponse ClusterOp = 22 + ClusterOpBase // 0x96
+
 	// Master-to-slave p2p virtual connection.
 	ClusterOpCreateVirtualConnRequest   ClusterOp = 25 + ClusterOpBase // 0x99
 	ClusterOpCreateVirtualConnResponse  ClusterOp = 26 + ClusterOpBase // 0x9a
