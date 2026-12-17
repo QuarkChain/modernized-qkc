@@ -14,22 +14,22 @@
 // You should have received a copy of the GNU Lesser General Public License
 // along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
 
-//go:build unix && e2e
+//go:build e2e
 
 // Package e2e tests a local QKC cluster over RPC.
-// TestCluster builds the cluster and geth binaries once per run. Each scenario
+// TestCluster builds the cluster and geth binaries once per run. Each e2e case
 // calls startCluster to launch a fresh master and two shards from the dev preset.
 // Test cleanup stops the processes and removes the temporary data.
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -50,11 +50,11 @@ func TestCluster(t *testing.T) {
 	}
 
 	t.Run("RootConfirmationAndRewards", func(t *testing.T) {
-		t.Log("Issue #81, Scenario 1 — Root chain confirmation loop")
+		t.Log("e2e case 1 — Root chain confirmation loop")
 		testRootConfirmationAndRewards(t, binDir)
 	})
 	t.Run("Reorgs", func(t *testing.T) {
-		t.Log("Issue #81, Scenario 2 — Reorgs in one cluster")
+		t.Log("e2e case 2 — Reorgs in one cluster")
 		testReorgs(t, binDir)
 	})
 }
@@ -100,11 +100,14 @@ func startCluster(t *testing.T, ctx context.Context, binDir string, overrides ma
 	dir := t.TempDir()
 	endpoints := writeConfigs(t, dir, overrides)
 
-	var logs bytes.Buffer
+	// A surviving slave must not keep cmd.Wait blocked on an output pipe.
+	logs, err := os.Create(filepath.Join(dir, "cluster.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { logs.Close() })
 	cmd := exec.Command(filepath.Join(binDir, "cluster"), "--config", "master.toml")
-	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &logs, &logs
-	// Keep the launcher and its shards together for forced cleanup on timeout.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, logs, logs
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -115,23 +118,37 @@ func startCluster(t *testing.T, ctx context.Context, binDir string, overrides ma
 		close(done)
 	}()
 	t.Cleanup(func() {
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Error("stop cluster:", err)
+		var stopErr error
+		if runtime.GOOS == "windows" {
+			// Windows cannot send SIGTERM. Connected shards stop on master disconnect.
+			stopErr = cmd.Process.Kill()
+		} else {
+			stopErr = cmd.Process.Signal(syscall.SIGTERM)
+		}
+		if stopErr != nil {
+			t.Error("stop cluster:", stopErr)
 		}
 		select {
 		case <-done:
 		case <-time.After(15 * time.Second):
 			t.Error("cluster shutdown timed out")
-			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
-				t.Error("kill cluster process group:", err)
+			if err := cmd.Process.Kill(); err != nil {
+				t.Error("kill cluster:", err)
 			}
 			<-done
 		}
-		if runErr != nil {
+		// On Windows Go's Process.Kill terminates the process with exit code 1.
+		exitErr, exited := runErr.(*exec.ExitError)
+		killed := runtime.GOOS == "windows" && stopErr == nil && exited && exitErr.ExitCode() == 1
+		if runErr != nil && !killed {
 			t.Error("cluster exited:", runErr)
 		}
 		if t.Failed() {
-			t.Log(logs.String())
+			data, err := os.ReadFile(logs.Name())
+			if err != nil {
+				t.Error(err)
+			}
+			t.Log(string(data))
 		}
 	})
 

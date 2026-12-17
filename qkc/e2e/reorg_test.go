@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Lesser General Public License
 // along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
 
-//go:build unix && e2e
+//go:build e2e
 
 package e2e
 
@@ -34,7 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Scenario 2 — Reorgs in one cluster
+// e2e case 2 — Reorgs in one cluster
 func testReorgs(t *testing.T, binDir string) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()

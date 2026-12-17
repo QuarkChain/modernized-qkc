@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Lesser General Public License
 // along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
 
-//go:build unix && e2e
+//go:build e2e
 
 package e2e
 
@@ -30,7 +30,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
-// Scenario 1 — Root chain confirmation loop
+// e2e case 1 — Root chain confirmation loop
 func testRootConfirmationAndRewards(t *testing.T, binDir string) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()

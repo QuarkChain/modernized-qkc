@@ -2,7 +2,7 @@
 
 ## Objectives
 
-Automate the five groups of single-cluster tests in [Issue #81](https://github.com/QuarkChain/modernized-qkc/issues/81).
+Automate five groups of single-cluster tests.
 
 1. **Root confirmation and rewards** — Verify that both shards apply root confirmations and only the first shard credits the root subsidy plus shard taxes.
 2. **Reorgs** — Check that shards follow the root-selected fork and deposits roll back and replay without double credit.
@@ -16,18 +16,18 @@ Run one local master and two geth shards, A (`110001`) and B (`110002`). Keep in
 
 ## Design Principles
 
-- **Isolate scenarios.** Share binaries only. Reuse data directories solely for restarts within a scenario.
+- **Isolate e2e cases.** Share binaries only. Reuse data directories solely for restarts within the same e2e case.
 - **Control block order.** Nodes retain responsibility for validation, propagation and fork choice.
 - **Verify by hash.** Wait for RPC results with deadlines. Match each deposit to its source block hash and log index.
 
 ## Test Architecture
 
-The Go test harness builds `cluster` and `geth` once per run. It starts a fresh three-process cluster from the [dev preset](../config/dev) for each scenario and tears it down on exit.
+The Go test harness builds `cluster` and `geth` once per run. It starts a fresh three-process cluster from the [dev preset](../config/dev) for each e2e case and tears it down on exit.
 
 ```mermaid
 flowchart TB
     subgraph suite["Go test process · qkc/e2e"]
-        cases["Scenarios and assertions"]
+        cases["e2e cases and assertions"]
         cases --> lifecycle["Cluster lifecycle"]
         cases --> clients["Root and shard clients"]
     end
@@ -42,13 +42,13 @@ flowchart TB
     clients <-->|HTTP JSON-RPC| network
 ```
 
-Scenarios use the same HTTP clients for transactions, mining, fork control and assertions. The test cluster listens on dynamic ports on `127.0.0.1`. Binaries built with `-tags=e2e` include test RPCs to propose competing blocks that [mining RPCs would reject as stale](../mining/pow_miner.go). The cluster still enforces consensus.
+All e2e cases use the same HTTP clients for transactions, mining, fork control and assertions. The test cluster listens on dynamic ports on `127.0.0.1`. Binaries built with `-tags=e2e` include test RPCs to propose competing blocks that [mining RPCs would reject as stale](../mining/pow_miner.go). The cluster still enforces consensus.
 
 Each shard reports headers to the master and sends deposits directly to the other shard. The master broadcasts root blocks to both shards. A destination can execute a deposit only after the root chain confirms its source block.
 
-## Test Scenarios
+## e2e cases
 
-Run all scenarios from the repository root on Unix.
+Run all e2e cases from the repository root on Unix.
 
 ```sh
 go test -tags=e2e -count=1 -v ./qkc/e2e
@@ -56,7 +56,7 @@ go test -tags=e2e -count=1 -v ./qkc/e2e
 
 The proposed Linux amd64 job would run the same suite for non-draft PRs targeting `qkc`, pushes to `qkc`, scheduled runs and manual runs. The target is five minutes including the build. The `e2e` tag keeps the suite out of the [regular CI matrix](../../build/ci.go).
 
-| Scenario | Planned checks |
+| e2e case | Planned checks |
 | --- | --- |
 | Lifecycle | The root confirms blocks from both shards. Clean restart restores the confirmed state. Recover from master or shard failure. Restart during delivery and verify one final credit. |
 | Transactions | Check receipts, nonces, balances and fees. Reject invalid signatures, wrong chain IDs, low fees, insufficient funds and stale nonces. Deploy a contract, verify events and check state rollback on revert. |
@@ -66,7 +66,7 @@ The proposed Linux amd64 job would run the same suite for non-draft PRs targetin
 
 ### Root confirmation and rewards
 
-Run the [scenario](../e2e/root_test.go) from the repository root on Unix.
+Run [e2e case 1](../e2e/root_test.go) from the repository root on Unix.
 
 ```sh
 go test -tags=e2e -count=1 -v -run '^TestCluster$/^RootConfirmationAndRewards$' ./qkc/e2e
@@ -74,11 +74,11 @@ go test -tags=e2e -count=1 -v -run '^TestCluster$/^RootConfirmationAndRewards$' 
 
 1. Mine A1 and B1, then R1. Match both headers by hash. R1 pays 184 wei, comprising the 123 wei root subsidy and 61 wei in shard taxes.
 2. Mine A2 and B2. Both must reference R1. Only A2 may contain the deposit from `(R1 hash, 0)`. The root miner's balance rises from zero to 184 wei on A and stays zero on B.
-3. Mine R2 and match its headers to A2 and B2. The scenario sets `MaxBlocksPerRootBlock = 1` so each [shard reports only its oldest unconfirmed header](../shard/shardchain.go). A stale confirmation would keep that shard's second header out of R2.
+3. Mine R2 and match its headers to A2 and B2. The e2e case sets `MaxBlocksPerRootBlock = 1` so each [shard reports only its oldest unconfirmed header](../shard/shardchain.go). A stale confirmation would keep that shard's second header out of R2.
 
 ### Reorgs in one cluster
 
-Run [Scenario 2](../e2e/reorg_test.go) on its own.
+Run [e2e case 2](../e2e/reorg_test.go) on its own.
 
 ```sh
 go test -tags=e2e -count=1 -v -run '^TestCluster$/^Reorgs$' ./qkc/e2e
