@@ -22,15 +22,22 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/consensus"
+	"github.com/ethereum/go-ethereum/consensus/poswshard"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/node"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/holiman/uint256"
 )
 
 // TestAPIBackendQueries covers canonical selectors, side-branch hash lookups,
@@ -109,8 +116,7 @@ func TestAPIBackendQueries(t *testing.T) {
 	}
 }
 
-// Build valid root fixtures through the existing builder, without adding a
-// master mining API or bypassing consensus validation on import.
+// Build valid query fixtures through the existing builder.
 func nextAPITestBlock(t *testing.T, b *Backend, cfg *config.MasterConfig) *qkctypes.RootBlock {
 	t.Helper()
 	builder, err := root.NewRootBlockBuilder(cfg.Genesis.Config, b.chain, b.engine, nil)
@@ -131,6 +137,7 @@ func nextAPITestBlock(t *testing.T, b *Backend, cfg *config.MasterConfig) *qkcty
 func TestMasterRPCQueries(t *testing.T) {
 	stack := newTestNode(t, "pebble")
 	cfg, _ := newTestConfig(t, new(testShard))
+	cfg.Node.EnableMiningRPC = false
 	genesis := seedRoot(t, stack, cfg)
 	b := newTestBackend(t, stack, cfg)
 	if err := startTestBackend(t, b); err != nil {
@@ -197,11 +204,11 @@ func TestMasterRPCQueries(t *testing.T) {
 			t.Fatalf("unsupported selector accepted: %s", selector)
 		}
 	}
-	for _, method := range []string{"root_insertMinedBlock", "root_setHead"} {
+	for _, method := range []string{"root_insertMinedBlock", "root_setHead", "root_getWork", "root_submitWork"} {
 		err := client.CallContext(testContext(t), &result, method)
 		var rpcErr rpc.Error
 		if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != -32601 {
-			t.Fatalf("internal method exposed: %s: %v", method, err)
+			t.Fatalf("unexpected method enabled: %s: %v", method, err)
 		}
 	}
 	waitBackendReady(t, b)
@@ -215,5 +222,215 @@ func TestMasterRPCQueries(t *testing.T) {
 	}
 	if got["hash"] != block.Hash().Hex() || got["number"] != "0x1" || len(got["shardBlockHeaders"].([]interface{})) != 0 {
 		t.Fatal("latest block or empty shard header list encoded incorrectly")
+	}
+}
+
+func TestMasterMiningRPC(t *testing.T) {
+	defaultCoinbase, stakedCoinbase := common.Address{1}, common.Address{2}
+	signer, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivered := make(chan common.Hash, 2)
+	cfg, _ := newTestConfig(t, &testShard{
+		addRoot: func(block *qkctypes.RootBlock) { delivered <- block.Hash() },
+		stakes: func(address common.Address, _ common.Hash) (*uint256.Int, common.Address, error) {
+			if address == stakedCoinbase {
+				return uint256.NewInt(100), crypto.PubkeyToAddress(signer.PublicKey), nil
+			}
+			return new(uint256.Int), common.Address{}, nil
+		},
+	})
+	cfg.Node.EnableMiningRPC = true
+	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
+	posw := cfg.Genesis.Config.PoSW
+	posw.StakingEnabled = true
+	posw.WindowSize, posw.DiffDivider = 2, 100
+	posw.StakePerBlock = uint256.NewInt(100).ToBig()
+	stack := newTestNode(t, "pebble", func(cfg *node.Config) {
+		cfg.HTTPHost = "127.0.0.1"
+		cfg.HTTPModules = []string{"root"}
+		cfg.CoinbaseAddress = defaultCoinbase
+	})
+	b := newTestBackend(t, stack, cfg)
+	// Master HTTP opens only after InitCluster. Check earlier calls directly.
+	if _, err := b.APIBackend.GetWork(t.Context(), nil); !errors.Is(err, errMiningNotReady) {
+		t.Fatalf("getWork before initialization: %v", err)
+	}
+	if err := b.APIBackend.SubmitWork(t.Context(), common.Hash{}, coretypes.BlockNonce{}, common.Hash{}, nil); !errors.Is(err, errMiningNotReady) {
+		t.Fatalf("submitWork before initialization: %v", err)
+	}
+	if err := startTestBackend(t, b); err != nil {
+		t.Fatal(err)
+	}
+	// The client and server each build an Ethash cache, including under -race.
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	client, err := rpc.DialContext(ctx, stack.HTTPEndpoint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	requireError := func(code int, method string, args ...any) {
+		t.Helper()
+		var rpcErr rpc.Error
+		err := client.CallContext(ctx, nil, method, args...)
+		if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != code {
+			t.Fatalf("%s: got %v, want RPC code %d", method, err, code)
+		}
+	}
+	requireError(MiningWorkUnavailableCode, "root_submitWork", common.Hash{}, coretypes.BlockNonce{}, common.Hash{})
+	getWork := func(args ...any) MiningWork {
+		t.Helper()
+		var work MiningWork
+		if err := client.CallContext(ctx, &work, "root_getWork", args...); err != nil || work.Difficulty == nil || work.SealHash == (common.Hash{}) {
+			t.Fatalf("getWork: %+v, %v", work, err)
+		}
+		return work
+	}
+	search := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
+	defer search.Close()
+	verifySubmission := func(work MiningWork, nonce coretypes.BlockNonce, mix common.Hash, coinbase common.Address, sig ...hexutil.Bytes) {
+		t.Helper()
+		args := []any{work.SealHash, nonce, mix}
+		if len(sig) != 0 {
+			args = append(args, sig[0])
+		}
+		var accepted bool
+		if err := client.CallContext(ctx, &accepted, "root_submitWork", args...); err != nil || !accepted {
+			t.Fatalf("submitWork: accepted %v, %v", accepted, err)
+		}
+		tip := b.RootTip()
+		if tip.SealHash() != work.SealHash || tip.Coinbase != coinbase || tip.MixDigest != mix || tip.Nonce != nonce.Uint64() {
+			t.Fatalf("root tip does not match the proposed work: %+v", tip)
+		}
+		select {
+		case hash := <-delivered:
+			if hash != tip.Hash() {
+				t.Fatalf("shard received %s, want %s", hash, tip.Hash())
+			}
+		default:
+			t.Fatal("submitWork returned before delivery to the shard")
+		}
+	}
+	work := getWork()
+	stale := getWork(stakedCoinbase)
+	if work.Number != 1 || work.DiffDivider != 0 || stale.DiffDivider != 100 || stale.SealHash == work.SealHash {
+		t.Fatalf("unexpected ordinary and PoSW work: %+v, %+v", work, stale)
+	}
+	if cached := getWork(nil); cached.SealHash != work.SealHash {
+		t.Fatal("null coinbase did not use the same template as an omitted coinbase")
+	}
+	requireError(-32602, "root_submitWork", work.SealHash, "0x1", common.Hash{})
+	requireError(-32602, "root_submitWork", work.SealHash, coretypes.BlockNonce{}, common.Hash{}, "0x01")
+	nonce, mix, ok := search.SearchNonce(ctx, uint64(work.Number), work.SealHash, work.Difficulty.ToInt(), 0)
+	if !ok {
+		t.Fatal("Ethash search failed")
+	}
+	verifySubmission(work, nonce, mix, defaultCoinbase)
+	requireError(MiningWorkUnavailableCode, "root_submitWork", work.SealHash, nonce, mix)
+	requireError(MiningWorkUnavailableCode, "root_submitWork", stale.SealHash, nonce, mix)
+
+	work = getWork(stakedCoinbase)
+	if work.Number != 2 || work.DiffDivider != 100 {
+		t.Fatalf("unexpected next PoSW work: %+v", work)
+	}
+	discounted := poswshard.DiscountDifficulty(uint64(work.DiffDivider), work.Difficulty.ToInt())
+	for start := uint64(0); ; start = nonce.Uint64() + 1 {
+		nonce, mix, ok = search.SearchNonce(ctx, uint64(work.Number), work.SealHash, discounted, start)
+		if !ok {
+			t.Fatal("discounted Ethash search failed")
+		}
+		if search.Verify(uint64(work.Number), work.SealHash, nonce.Uint64(), mix, work.Difficulty.ToInt()) != nil {
+			break
+		}
+	}
+	other, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := crypto.Sign(work.SealHash[:], other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.CallContext(ctx, nil, "root_submitWork", work.SealHash, nonce, mix, hexutil.Bytes(wrong)); err == nil {
+		t.Fatal("accepted a discounted seal from the wrong signer")
+	}
+	valid, err := crypto.Sign(work.SealHash[:], signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifySubmission(work, nonce, mix, stakedCoinbase, valid)
+	if tip := b.RootTip(); tip.Signature != [65]byte(valid) || tip.Difficulty.ToBig().Cmp(work.Difficulty.ToInt()) != 0 {
+		t.Fatalf("root tip lost the signature or base difficulty: %+v", tip)
+	}
+}
+
+func TestMasterMiningRPCFutureBlock(t *testing.T) {
+	cfg, _ := newTestConfig(t, new(testShard))
+	cfg.Node.EnableMiningRPC = true
+	// Start with the root tip ahead of the clock so Prepare rejects the next candidate.
+	cfg.Genesis.Timestamp = uint64(time.Now().Add(time.Minute).Unix())
+	stack := newTestNode(t, "pebble")
+	b := newTestBackend(t, stack, cfg)
+	if err := startTestBackend(t, b); err != nil {
+		t.Fatal(err)
+	}
+	client := stack.Attach()
+	defer client.Close()
+	err := client.CallContext(testContext(t), nil, "root_getWork")
+	var rpcErr rpc.Error
+	if !errors.As(err, &rpcErr) || !strings.Contains(err.Error(), consensus.ErrFutureBlock.Error()) {
+		t.Fatalf("root_getWork: got %v, want %v", err, consensus.ErrFutureBlock)
+	}
+	if code := rpcErr.ErrorCode(); code != MiningWorkUnavailableCode {
+		t.Fatalf("root_getWork: got RPC code %d, want %d", code, MiningWorkUnavailableCode)
+	}
+}
+
+func TestBackendStopDuringMiningRPC(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	cfg, _ := newTestConfig(t, &testShard{unconfirmed: func() {
+		close(entered)
+		<-release
+	}})
+	cfg.Node.EnableMiningRPC = true
+	stack := newTestNode(t, "pebble")
+	b := newTestBackend(t, stack, cfg)
+	if err := startTestBackend(t, b); err != nil {
+		t.Fatal(err)
+	}
+	ctx := testContext(t)
+	workErr := make(chan error, 1)
+	go func() {
+		_, err := b.APIBackend.GetWork(t.Context(), nil)
+		workErr <- err
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("getWork did not query the shard")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- stack.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("master shutdown was blocked by getWork")
+	}
+	select {
+	case err := <-workErr:
+		if err == nil {
+			t.Fatal("getWork succeeded during shutdown")
+		}
+	case <-ctx.Done():
+		t.Fatal("getWork did not return after shutdown")
+	}
+	if _, err := b.APIBackend.GetWork(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("getWork after shutdown: %v", err)
 	}
 }

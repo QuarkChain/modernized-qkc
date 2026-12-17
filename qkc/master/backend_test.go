@@ -54,8 +54,11 @@ import (
 // installed before Start and channels coordinate initialization without sleeps.
 type testShard struct {
 	testutil.SlaveBackendAdapter
-	inits atomic.Int32
-	init  func(*qkctypes.RootBlock) error
+	inits       atomic.Int32
+	init        func(*qkctypes.RootBlock) error
+	addRoot     func(*qkctypes.RootBlock)
+	stakes      func(common.Address, common.Hash) (*uint256.Int, common.Address, error)
+	unconfirmed func()
 }
 
 func (s *testShard) Init(block *qkctypes.RootBlock) error {
@@ -66,7 +69,26 @@ func (s *testShard) Init(block *qkctypes.RootBlock) error {
 	return nil
 }
 
-func (*testShard) AddRootBlock(*qkctypes.RootBlock) (bool, error) { return true, nil }
+func (s *testShard) AddRootBlock(block *qkctypes.RootBlock) (bool, error) {
+	if s.addRoot != nil {
+		s.addRoot(block)
+	}
+	return true, nil
+}
+
+func (s *testShard) GetRootChainStakes(address common.Address, hash common.Hash) (*uint256.Int, common.Address, error) {
+	if s.stakes != nil {
+		return s.stakes(address, hash)
+	}
+	return new(uint256.Int), common.Address{}, nil
+}
+
+func (s *testShard) GetUnconfirmedHeaderList() ([]*coretypes.Header, error) {
+	if s.unconfirmed != nil {
+		s.unconfirmed()
+	}
+	return nil, nil
+}
 
 func newTestNode(t *testing.T, engine string, configure ...func(*node.Config)) *node.Node {
 	t.Helper()
