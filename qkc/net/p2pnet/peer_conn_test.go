@@ -45,7 +45,7 @@ type receivedFrame struct {
 	frame   *wire.ClusterFrame
 }
 
-func (r *receivedFrame) check(t *testing.T, peerID uint64, frame *wire.P2PFrame) {
+func (r receivedFrame) check(t *testing.T, peerID uint64, frame *wire.P2PFrame) {
 	t.Helper()
 	if r.frame.ClusterPeerID != peerID || r.chainID.Cmp(frame.ChainID) != 0 ||
 		r.frame.Opcode != frame.Opcode || r.frame.RPCID != frame.RPCID || !bytes.Equal(r.frame.Payload, frame.Payload) {
@@ -259,6 +259,16 @@ func newTestPeer(t *testing.T, cfg PeerConnConfig) *PeerConn {
 	return peer
 }
 
+func checkChainSlots(t *testing.T, peer *PeerConn, want int) {
+	t.Helper()
+	peer.inflightMu.Lock()
+	got := len(peer.chainSlots)
+	peer.inflightMu.Unlock()
+	if got != want {
+		t.Fatalf("busy chain slots = %d, want %d", got, want)
+	}
+}
+
 func rawPeer(t *testing.T) (*PeerConn, *p2p.MsgPipeRW) {
 	t.Helper()
 	local, remote := p2p.MsgPipe()
@@ -325,7 +335,6 @@ func TestPeerConnConstructionAndIdentity(t *testing.T) {
 	}
 }
 
-// MsgPipe writes complete only when the reader consumes the payload.
 func TestPeerIngressRootAndShards(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		local, remote := p2p.MsgPipe()
@@ -337,6 +346,63 @@ func TestPeerIngressRootAndShards(t *testing.T) {
 			<-release
 			return nil, nil
 		}
+		tips := make(chan struct{}, 2)
+		cfg.Handler.(*peerTestHandler).newTip = func(uint64, *qkctypes.RootBlockHeader) error {
+			tips <- struct{}{}
+			return nil
+		}
+		forwarded := make(chan receivedFrame, 1)
+		cfg.Handler.(*peerTestHandler).forwardToSlave = func(id *big.Int, f *wire.ClusterFrame) error {
+			forwarded <- receivedFrame{id, f}
+			return nil
+		}
+		peer := newTestPeer(t, cfg)
+		peer.Start()
+		transport := &Transport{rw: remote}
+
+		// Keep the root handler and all eight shards busy at the same time.
+		sendRaw(t, remote, byte(wire.CommandOpGetRootBlocksRequest), 1, &wire.GetRootBlocksRequest{})
+		await(t, entered)
+		for i := int64(1); i <= 8; i++ {
+			frame := &wire.P2PFrame{ChainID: big.NewInt(i), Opcode: byte(wire.CommandOpGetShardBlocksRequest), RPCID: 1}
+			if err := transport.WriteFrame(frame); err != nil {
+				t.Fatal(err)
+			}
+			await(t, forwarded).check(t, 1, frame)
+		}
+
+		// A second root message waits through both the handler and reply write.
+		header, err := new(qkctypes.RootBlockHeader).MarshalSSZ()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tip := &wire.NewTipCommand{RootTip: header}
+		sendRaw(t, remote, byte(wire.CommandOpNewTip), 0, tip)
+		peer.shardMessageHandled(wire.RootChainID())
+		peer.shardMessageHandled(big.NewInt(1))
+		synctest.Wait()
+		if len(tips) != 0 {
+			t.Fatal("root tip ran while root handler was busy")
+		}
+		close(release)
+		synctest.Wait()
+		if len(tips) != 0 {
+			t.Fatal("root tip ran before the previous reply was written")
+		}
+		if reply, err := transport.ReadFrame(); err != nil || reply.GetOpcode() != byte(wire.CommandOpGetRootBlocksResponse) {
+			t.Fatalf("root reply: %v, %v", reply, err)
+		}
+		await(t, tips)
+		sendRaw(t, remote, byte(wire.CommandOpNewTip), 0, tip)
+		await(t, tips)
+	})
+}
+
+func TestPeerIngressBusyShard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local, remote := p2p.MsgPipe()
+		defer remote.Close()
+		cfg := testPeerConfig(local, 1)
 		forwarded := make(chan receivedFrame, 3)
 		cfg.Handler.(*peerTestHandler).forwardToSlave = func(id *big.Int, f *wire.ClusterFrame) error {
 			forwarded <- receivedFrame{id, f}
@@ -345,54 +411,59 @@ func TestPeerIngressRootAndShards(t *testing.T) {
 		peer := newTestPeer(t, cfg)
 		peer.Start()
 		transport := &Transport{rw: remote}
-		written := make(chan error, 1)
-		checkBlocked := func() {
-			t.Helper()
-			synctest.Wait()
-			if len(written) != 0 || len(forwarded) != 0 {
-				t.Fatal("read the next frame before completion")
-			}
-		}
-		write := func(f *wire.P2PFrame) { written <- transport.WriteFrame(f) }
-		checkForwarded := func(f *wire.P2PFrame) {
-			t.Helper()
-			if err := await(t, written); err != nil {
+		a := &wire.P2PFrame{ChainID: big.NewInt(1), Opcode: byte(wire.CommandOpGetShardBlocksRequest), RPCID: 1}
+		b := &wire.P2PFrame{ChainID: big.NewInt(2), Opcode: byte(wire.CommandOpNewTip)}
+		next := &wire.P2PFrame{ChainID: a.ChainID, Opcode: byte(wire.CommandOpNewTransactions)}
+		for _, frame := range []*wire.P2PFrame{a, b} {
+			if err := transport.WriteFrame(frame); err != nil {
 				t.Fatal(err)
 			}
-			got := await(t, forwarded)
-			got.check(t, 1, f)
+			await(t, forwarded).check(t, 1, frame)
 		}
-		sendRaw(t, remote, byte(wire.CommandOpGetRootBlocksRequest), 1, &wire.GetRootBlocksRequest{})
-		await(t, entered)
-		a := &wire.P2PFrame{ChainID: big.NewInt(1), Opcode: byte(wire.CommandOpNewTip)}
-		b := &wire.P2PFrame{ChainID: big.NewInt(2), Opcode: byte(wire.CommandOpGetShardBlocksRequest), RPCID: 1}
-		go write(a)
-		checkBlocked()
-		close(release)
-		checkBlocked()
-		if reply, err := transport.ReadFrame(); err != nil || reply.GetOpcode() != byte(wire.CommandOpGetRootBlocksResponse) {
-			t.Fatalf("root reply: %v, %v", reply, err)
+		if err := transport.WriteFrame(next); err != nil {
+			t.Fatal(err)
 		}
-		checkForwarded(a)
-		go write(b)
-		checkBlocked()
+		// MsgPipe writes complete only when the reader consumes the payload.
+		written := make(chan error, 1)
+		go func() { written <- transport.WriteFrame(b) }()
 		peer.shardMessageHandled(b.ChainID)
-		checkBlocked()
-		peer.shardMessageHandled(a.ChainID)
-		checkForwarded(b)
-		go write(a)
-		// An ordinary reply must never release the reader.
-		if err := peer.EnqueueFrame(&wire.P2PFrame{ChainID: b.ChainID, Opcode: byte(wire.CommandOpGetShardBlocksResponse), RPCID: 1}); err != nil {
+		if err := peer.EnqueueFrame(&wire.P2PFrame{ChainID: a.ChainID, Opcode: byte(wire.CommandOpGetShardBlocksResponse), RPCID: 1}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := transport.ReadFrame(); err != nil {
 			t.Fatal(err)
 		}
-		checkBlocked()
-		peer.shardMessageHandled(b.ChainID)
-		checkForwarded(a)
+		synctest.Wait()
+		if len(forwarded) != 0 || len(written) != 0 {
+			t.Fatal("another shard's ACK or an ordinary reply released the busy shard")
+		}
+		peer.shardMessageHandled(a.ChainID)
+		await(t, forwarded).check(t, 1, next)
+		if err := await(t, written); err != nil {
+			t.Fatal(err)
+		}
+		await(t, forwarded).check(t, 1, b)
+
+		// Closing wakes the reader without forwarding the blocked frame.
+		if err := transport.WriteFrame(next); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		peer.inflightMu.Lock()
+		timer := peer.chainSlots[a.ChainID.String()].ackTimer
+		peer.inflightMu.Unlock()
+		if timer == nil {
+			t.Fatal("busy shard has no ACK timer")
+		}
 		peer.Close()
+		checkChainSlots(t, peer, 0)
+		if timer.Stop() {
+			t.Fatal("Close left a shard ACK timer active")
+		}
 		peer.WaitHandlers()
+		if len(forwarded) != 0 {
+			t.Fatal("closed peer forwarded the blocked frame")
+		}
 	})
 }
 
@@ -424,10 +495,7 @@ func TestPeerRejectInvalidShardOpcode(t *testing.T) {
 				if !peer.IsClosed() {
 					t.Fatal("invalid shard opcode did not close peer")
 				}
-				peer.WaitHandlers()
-				if peer.waitingChain != nil || peer.messageHandled != nil {
-					t.Fatal("invalid shard opcode armed inbound wait")
-				}
+				checkChainSlots(t, peer, 0)
 			})
 		})
 	}
@@ -509,18 +577,28 @@ func TestPeerIngressTimeout(t *testing.T) {
 		local, remote := p2p.MsgPipe()
 		defer remote.Close()
 		cfg := testPeerConfig(local, 1)
-		cfg.Handler.(*peerTestHandler).forwardToSlave = func(*big.Int, *wire.ClusterFrame) error { return nil }
 		peer := newTestPeer(t, cfg)
+		cfg.Handler.(*peerTestHandler).forwardToSlave = func(chain *big.Int, _ *wire.ClusterFrame) error {
+			if chain.Cmp(big.NewInt(1)) == 0 {
+				peer.shardMessageHandled(chain) // ACK arrives before forwarding returns.
+			}
+			return nil
+		}
 		peer.Start()
 		sendRawToChain(t, remote, big.NewInt(1), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
 		synctest.Wait()
+		time.Sleep(shardAckTimeout / 2)
+		sendRawToChain(t, remote, big.NewInt(2), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
+		synctest.Wait()
+		time.Sleep(shardAckTimeout / 2)
+		synctest.Wait()
 		if peer.IsClosed() {
-			t.Fatal("closed before timeout")
+			t.Fatal("acknowledged shard closed peer before the other shard timed out")
 		}
-		time.Sleep(inboundFrameTimeout)
+		time.Sleep(shardAckTimeout / 2)
 		synctest.Wait()
 		if !peer.IsClosed() {
-			t.Fatal("missing ACK left reader blocked")
+			t.Fatal("missing ACK did not close peer")
 		}
 	})
 }
@@ -720,6 +798,13 @@ func TestPeerShardResponseDoesNotConsumeRootRPC(t *testing.T) {
 	local, remote := p2p.MsgPipe()
 	defer remote.Close()
 	cfg := testPeerConfig(local, 42)
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	cfg.Handler.(*peerTestHandler).getRootBlocks = func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error) {
+		close(entered)
+		<-release
+		return nil, nil
+	}
 	frames := make(chan receivedFrame, 1)
 	cfg.Handler.(*peerTestHandler).forwardToSlave = func(chainID *big.Int, frame *wire.ClusterFrame) error {
 		frames <- receivedFrame{chainID, frame}
@@ -745,6 +830,11 @@ func TestPeerShardResponseDoesNotConsumeRootRPC(t *testing.T) {
 	if _, err := transport.ReadFrame(); err != nil {
 		t.Fatal(err)
 	}
+	// Both replies must bypass the busy slot on their own chain.
+	sendRaw(t, remote, byte(wire.CommandOpGetRootBlocksRequest), 1, &wire.GetRootBlocksRequest{})
+	await(t, entered)
+	sendRawToChain(t, remote, chain, byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
+	await(t, frames)
 	frame := &wire.P2PFrame{ChainID: chain, Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: request.RPCID, Payload: []byte{0xff}}
 	if err := transport.WriteFrame(frame); err != nil {
 		t.Fatal(err)

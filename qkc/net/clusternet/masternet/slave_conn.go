@@ -45,7 +45,7 @@ type SlaveHandler interface {
 	// ClosePeer asks the backend to disconnect the target peer.
 	ClosePeer(peerID uint64)
 
-	// PeerMessageHandled releases the peer reader waiting for this slave.
+	// PeerMessageHandled releases this slave's inbound slot on the peer.
 	PeerMessageHandled(peerID uint64, sourceChainID *big.Int)
 
 	AddShardBlockHeader(sourceChainID *big.Int, header *types.Header, coinbaseAmount *uint256.Int) error

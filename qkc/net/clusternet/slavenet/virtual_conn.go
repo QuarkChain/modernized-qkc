@@ -99,7 +99,7 @@ func NewVirtualConn(cfg VirtualConnConfig) (*VirtualConn, error) {
 	return peer, nil
 }
 
-// withHandledNotification releases the peer reader after a successful request or broadcast.
+// withHandledNotification releases this shard's slot after a successful request or broadcast.
 // BaseConn writes the RPC reply separately. Handler errors close the route.
 func (peer *VirtualConn) withHandledNotification(handler conn.TypedHandler) conn.TypedHandler {
 	return func(req wire.SSZMessage) (wire.SSZMessage, error) {
@@ -127,7 +127,7 @@ func (peer *VirtualConn) tipSnapshot() peerTip {
 // HandleFrame queues a frame already routed by MasterConn without executing
 // business logic or blocking its reader. The caller transfers ownership of the
 // frame and its payload.
-// Master waits for completion of requests and broadcasts, but not responses.
+// Master admits one request or broadcast per peer on this shard. Replies bypass that limit.
 func (peer *VirtualConn) HandleFrame(frame *wire.ClusterFrame) error {
 	return peer.transport.receive(frame)
 }

@@ -1020,6 +1020,7 @@ func TestServiceVirtualConnACKWait(t *testing.T) {
 func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, backend := newTestService(t)
+		backend.forwardToSlave = func(*big.Int, *wire.ClusterFrame) error { return nil }
 		entered := make(chan struct{})
 		notified := make(chan uint64, 1)
 		backend.peerClosed = func(peerID uint64) { notified <- peerID }
@@ -1036,11 +1037,20 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 		replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 		sendRaw(t, remote, byte(wire.CommandOpGetRootBlocksRequest), 1, &wire.GetRootBlocksRequest{})
 		await(t, entered)
+		// Leave a shard ACK outstanding while the root handler is blocked.
+		peer, err := service.peerForSend(2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sendRawToChain(t, remote, big.NewInt(1), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
+		synctest.Wait()
+		checkChainSlots(t, peer, 2)
 		remote.Close()
-		// The serial reader is inside the handler and cannot observe EOF yet.
-		service.ClosePeer(2)
 		synctest.Wait()
 
+		// Passive shutdown reaches PeerConn.Close through Service.cleanupPeer
+		// before WaitHandlers can return.
+		checkChainSlots(t, peer, 0)
 		select {
 		case <-notified:
 			t.Fatal("backend notified before handlers drained")

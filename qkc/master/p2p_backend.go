@@ -42,7 +42,7 @@ func (b *Backend) HandlePeerClosed(peerID uint64) {
 	b.synchronizer.CancelPeerSync(peerID)
 }
 
-// PeerMessageHandled resumes the external reader waiting for the source slave.
+// PeerMessageHandled releases the source shard's inbound slot on the external peer.
 func (b *Backend) PeerMessageHandled(peerID uint64, sourceChainID *big.Int) {
 	b.p2pService.PeerMessageHandled(peerID, sourceChainID)
 }

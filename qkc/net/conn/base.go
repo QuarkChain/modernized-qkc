@@ -36,8 +36,8 @@ import (
 // RPC handlers must return a non-nil response. Business rejections belong in
 // the response (for example, ErrorCode), with a nil error. A non-nil error or
 // panic is fatal to the connection. Non-RPC handlers may return a nil response.
-// Handlers run concurrently unless SerialDispatch is set. Close neither
-// cancels nor waits for handlers.
+// Handlers run concurrently, without an execution-order guarantee, and are
+// neither canceled nor awaited by Close.
 type TypedHandler func(req wire.SSZMessage) (resp wire.SSZMessage, err error)
 
 // OpSerializer describes how to deserialize a request and serialize a response
@@ -117,7 +117,7 @@ type BaseConn struct {
 	typedHandlers       map[byte]TypedHandler
 	nonRPCOps           map[byte]struct{}
 	forwarder           func(wire.Frame) bool
-	serialDispatch      bool
+	onHandled           func()
 
 	// -- Protocol state (mu) --
 	mu        sync.RWMutex
@@ -184,7 +184,7 @@ func NewBaseConn(cfg Config) *BaseConn {
 		responseSerializers: responseSerializers,
 		nonRPCOps:           nonRPCOps,
 		forwarder:           cfg.Forwarder,
-		serialDispatch:      cfg.SerialDispatch,
+		onHandled:           cfg.OnHandled,
 		activeChan:          make(chan struct{}),
 		closedChan:          make(chan struct{}),
 		pending:             make(map[uint64]*pendingRPC),
@@ -573,17 +573,16 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 	c.handlers.Add(1)
 	c.mu.Unlock()
 
-	if c.serialDispatch {
-		c.dispatch(frame, handler, ser)
-	} else {
-		go c.dispatch(frame, handler, ser)
-	}
+	go c.dispatch(frame, handler, ser)
 }
 
 // -- dispatch (handler execution + response write) ----------------------------
 
 func (c *BaseConn) dispatch(frame wire.Frame, handler TypedHandler, ser *OpSerializer) {
 	defer c.handlers.Done()
+	if c.onHandled != nil {
+		defer c.onHandled()
+	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			c.shutdown(fmt.Errorf("handler panic (opcode=0x%x): %v", frame.GetOpcode(), recovered))
