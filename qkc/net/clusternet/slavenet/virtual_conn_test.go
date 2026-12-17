@@ -311,7 +311,7 @@ func TestVirtualConnInbound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transactionData, err := rlp.EncodeToBytes(types.Transactions{transaction})
+	transactionData, err := rlp.EncodeToBytes(types.Transactions{transaction, transaction})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,11 +323,10 @@ func TestVirtualConnInbound(t *testing.T) {
 	if virtualAwait(t, calls) != "transactions" {
 		t.Fatal("transactions not delivered")
 	}
-	// A pool event that includes the inbound transaction must skip it for
-	// this peer while still delivering any other transaction in the batch.
+	// Skip the inbound transaction and send the new transaction only once.
 	newTx := types.NewTx(&types.LegacyTx{Gas: 21000, Nonce: transaction.Nonce() + 1})
 	sent := make(chan error, 1)
-	go func() { sent <- peer.SendTransactions(types.Transactions{transaction, newTx}) }()
+	go func() { sent <- peer.SendTransactions(types.Transactions{transaction, newTx, newTx}) }()
 	broadcast := virtualRead(t, remote)
 	var txCommand wire.NewTransactionsCommand
 	require.NoError(t, txCommand.UnmarshalSSZ(broadcast.Payload))

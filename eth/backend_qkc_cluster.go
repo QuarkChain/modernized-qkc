@@ -24,7 +24,10 @@ import (
 	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/txpool"
+	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	"github.com/ethereum/go-ethereum/qkc/slave"
@@ -116,7 +119,7 @@ func (s *Ethereum) IsSyncing() bool {
 
 // HandleNewTransactions submits peer transactions to the same pool as local RPC
 // submissions. Both paths rely on the pool's new-transaction events for relay.
-func (s *Ethereum) HandleNewTransactions(_ uint64, transactions types.Transactions) error {
+func (s *Ethereum) HandleNewTransactions(peerID uint64, transactions types.Transactions) error {
 	for i, tx := range transactions {
 		if tx == nil {
 			return fmt.Errorf("nil transaction at index %d", i)
@@ -125,8 +128,25 @@ func (s *Ethereum) HandleNewTransactions(_ uint64, transactions types.Transactio
 	// As in eth/fetcher.TxFetcher.Enqueue, the pool validates each transaction.
 	// A stale, invalid or already known transaction is a per-item rejection.
 	// Returning it as a handler error would close the virtual connection.
+	var accepted, known, capacity, rejected int
 	for batch := range slices.Chunk(transactions, qkcTxPoolBatchSize) {
-		s.txPool.Add(batch, false)
+		for _, err := range s.txPool.Add(batch, false) {
+			switch {
+			case err == nil:
+				accepted++
+			case errors.Is(err, txpool.ErrAlreadyKnown):
+				known++
+			case errors.Is(err, txpool.ErrOutOfCapacity), errors.Is(err, legacypool.ErrTxPoolOverflow):
+				capacity++
+			default:
+				rejected++
+			}
+		}
+	}
+	// Log packet acceptance below 75%, excluding already-known transactions.
+	if accepted*4 < (len(transactions)-known)*3 {
+		// TODO: Use sustained low acceptance to limit inbound transactions per peer.
+		log.Debug("Low peer transaction acceptance", "peer", peerID, "accepted", accepted, "known", known, "capacity", capacity, "rejected", rejected)
 	}
 	return nil
 }

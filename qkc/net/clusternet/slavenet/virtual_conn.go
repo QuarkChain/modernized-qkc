@@ -189,7 +189,7 @@ func (peer *VirtualConn) SendTransactions(transactions types.Transactions) error
 			return fmt.Errorf("nil transaction at index %d", index)
 		}
 	}
-	// Filter before sizing so known transactions do not use up the batch limits.
+	// Filter known and duplicate transactions before sizing the batches.
 	transactions = peer.unknownTransactions(transactions)
 	if len(transactions) == 0 {
 		return nil
@@ -216,11 +216,16 @@ func (peer *VirtualConn) unknownTransactions(transactions types.Transactions) ty
 		hashes[i] = tx.Hash()
 	}
 
+	seen := make(map[common.Hash]struct{}, len(hashes))
 	peer.txMu.Lock()
 	defer peer.txMu.Unlock()
 
 	var unknown types.Transactions
 	for i, hash := range hashes {
+		if _, duplicate := seen[hash]; duplicate {
+			continue
+		}
+		seen[hash] = struct{}{}
 		if _, known := peer.knownTxs.Get(hash); !known {
 			unknown = append(unknown, transactions[i])
 		}
@@ -343,16 +348,25 @@ func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMes
 	if len(transactions) > maxTransactionBatchCount {
 		return nil, fmt.Errorf("transaction batch exceeds the %d entry limit", maxTransactionBatchCount)
 	}
+	seen := make(map[common.Hash]struct{}, len(transactions))
+	unique := transactions[:0]
+	for _, tx := range transactions {
+		hash := tx.Hash()
+		if _, duplicate := seen[hash]; !duplicate {
+			seen[hash] = struct{}{}
+			unique = append(unique, tx)
+		}
+	}
 	// Like eth/handler_eth.go, mark the source peer before handing transactions
 	// to the pool. The broadcast event can then skip the source peer.
-	peer.markTransactionsKnown(transactions)
+	peer.markTransactionsKnown(unique)
 	// TODO: Handle transaction frames from one peer in order. BaseConn dispatches
 	// each frame in its own goroutine, so a later batch can reach the pool first,
 	// look nonce-gapped and lose everything beyond AccountQueue. Nothing resends
 	// those transactions: they are still in the sender's pool, so no new pool
 	// event fires. The planned virtual connection backpressure change should fix
 	// this.
-	return nil, peer.handler.HandleNewTransactions(peer.ClusterPeerID(), transactions)
+	return nil, peer.handler.HandleNewTransactions(peer.ClusterPeerID(), unique)
 }
 
 func (peer *VirtualConn) handleGetShardHeaders(req wire.SSZMessage) (wire.SSZMessage, error) {

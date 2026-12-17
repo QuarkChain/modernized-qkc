@@ -164,9 +164,10 @@ func (s *Service) Addr() net.Addr {
 	return s.listener.Addr()
 }
 
-// Stop closes the listener and connections, then waits for admitted request
-// handlers to finish. It does not cancel handlers; topology handlers may finish
-// pending dials before returning. Late dial results are closed by the manager.
+// Stop closes the listener and connections, then waits for the transaction
+// broadcast loop and admitted request handlers to finish. It does not cancel
+// handlers; topology handlers may finish pending dials before returning. Late
+// dial results are closed by the manager.
 // The owner may release shard resources after Stop returns. Normal Stop does not
 // request Shutdown. Stop must not be called from a request handler.
 func (s *Service) Stop() error {
@@ -179,7 +180,6 @@ func (s *Service) Stop() error {
 
 		if txSub != nil {
 			txSub.Unsubscribe()
-			<-txDone
 		}
 		if listener != nil {
 			listener.Close()
@@ -192,6 +192,9 @@ func (s *Service) Stop() error {
 		}
 		s.xshardManager.WaitHandlers()
 		s.virtualManager.WaitHandlers()
+		if txDone != nil {
+			<-txDone
+		}
 	})
 	return nil
 }
@@ -319,8 +322,8 @@ func (s *Service) BroadcastNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *t
 }
 
 // transactionBroadcastLoop follows the pool-event broadcast pattern in
-// eth/handler.go. The service manages the virtual peer routes, so it owns the
-// subscription and waits for the loop to exit before closing those routes.
+// eth/handler.go. The service owns the subscription and waits for the loop
+// after closing the listener and connections.
 func (s *Service) transactionBroadcastLoop(txs <-chan core.NewTxsEvent) {
 	defer close(s.txDone)
 	for {
