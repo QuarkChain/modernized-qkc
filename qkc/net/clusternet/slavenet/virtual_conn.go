@@ -24,6 +24,7 @@ import (
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
@@ -51,6 +52,27 @@ type VirtualConnConfig struct {
 	Logger        log.Logger
 }
 
+const (
+	// Match the per-peer cache capacity in eth/protocols/eth/peer.go.
+	maxKnownTransactions = 32768
+
+	// Like Geth's 100 KiB target in eth/protocols/eth/broadcast.go, stop adding
+	// transactions once their combined size reaches this target. The last
+	// transaction and encoding overhead may put the batch over the target.
+	// The wire frame limit applies to the actual encoded payload.
+	// The legacy pool caps a single transaction at 128 KiB (txMaxSize in
+	// core/txpool/legacypool).
+	// In signed samples, an RLP list item averaged 106.5 B for a Legacy
+	// transfer, 116.5 B for an EIP-1559 transfer, and 341.5 B for the signed
+	// transaction that initiates a cross-shard transfer.
+	targetTransactionBatchSize = 1024 * 1024
+
+	// pyQuarkChain limits NEW_TRANSACTION_LIST to 1,000 entries
+	// (quarkchain/constants.py). QKC uses 1,024 on send and receive to bound
+	// the work even when small transactions fit well below the byte limit.
+	maxTransactionBatchCount = 1024
+)
+
 type peerTip struct {
 	RootTip  *qkctypes.RootBlockHeader
 	ShardTip *types.Header
@@ -69,6 +91,12 @@ type VirtualConn struct {
 
 	tipMu   sync.Mutex
 	lastTip peerTip
+
+	// Track transactions received from or selected for sending to this peer
+	// on the local shard.
+	// txMu protects the LRU, including lookups that update recency.
+	txMu     sync.Mutex
+	knownTxs lru.BasicLRU[common.Hash, struct{}]
 }
 
 // NewVirtualConn wraps a peer route without starting its reader. The caller must
@@ -83,7 +111,11 @@ func NewVirtualConn(cfg VirtualConnConfig) (*VirtualConn, error) {
 	if cfg.Handler == nil {
 		return nil, errors.New("peer handler must not be nil")
 	}
-	peer := &VirtualConn{transport: newVirtualTransport(cfg.ClusterPeerID, cfg.MasterConn), handler: cfg.Handler}
+	peer := &VirtualConn{
+		transport: newVirtualTransport(cfg.ClusterPeerID, cfg.MasterConn),
+		handler:   cfg.Handler,
+		knownTxs:  lru.NewBasicLRU[common.Hash, struct{}](maxKnownTransactions),
+	}
 	peer.BaseConn = conn.NewBaseConn(conn.Config{
 		Transport:   peer.transport,
 		Serializers: conn.ShardP2PSerializers(),
@@ -158,17 +190,89 @@ func (peer *VirtualConn) SendNewTip(rootTip *qkctypes.RootBlockHeader, shardTip 
 	return peer.SendCommand(byte(wire.CommandOpNewTip), &wire.NewTipCommand{RootTip: rootData, ShardTip: shardData})
 }
 
+// SendTransactions sends full transactions to the peer. Empty batches are a no-op.
 func (peer *VirtualConn) SendTransactions(transactions types.Transactions) error {
+	if len(transactions) == 0 {
+		return nil
+	}
 	for index, transaction := range transactions {
 		if transaction == nil {
 			return fmt.Errorf("nil transaction at index %d", index)
 		}
 	}
+	// Filter known and duplicate transactions before sizing the batches.
+	transactions = peer.unknownTransactions(transactions)
+	if len(transactions) == 0 {
+		return nil
+	}
+	start := 0
+	var size uint64
+	for i, tx := range transactions {
+		if i-start == maxTransactionBatchCount || size >= targetTransactionBatchSize {
+			if err := peer.sendTransactionBatch(transactions[start:i]); err != nil {
+				return err
+			}
+			start, size = i, 0
+		}
+		size += tx.Size()
+	}
+	return peer.sendTransactionBatch(transactions[start:])
+}
+
+func (peer *VirtualConn) unknownTransactions(transactions types.Transactions) types.Transactions {
+	// Compute hashes before taking txMu to keep first-time hashing out of
+	// the critical section.
+	hashes := make([]common.Hash, len(transactions))
+	for i, tx := range transactions {
+		hashes[i] = tx.Hash()
+	}
+
+	seen := make(map[common.Hash]struct{}, len(hashes))
+	peer.txMu.Lock()
+	defer peer.txMu.Unlock()
+
+	var unknown types.Transactions
+	for i, hash := range hashes {
+		if _, duplicate := seen[hash]; duplicate {
+			continue
+		}
+		seen[hash] = struct{}{}
+		if _, known := peer.knownTxs.Get(hash); !known {
+			unknown = append(unknown, transactions[i])
+		}
+	}
+	return unknown
+}
+
+func (peer *VirtualConn) sendTransactionBatch(transactions types.Transactions) error {
 	encoded, err := rlp.EncodeToBytes(transactions)
 	if err != nil {
 		return fmt.Errorf("encode transactions: %w", err)
 	}
-	return peer.SendCommand(byte(wire.CommandOpNewTransactions), &wire.NewTransactionsCommand{Transactions: encoded})
+	command := &wire.NewTransactionsCommand{Transactions: encoded}
+	// Direct callers can bypass the pool's per-transaction size limit. Check
+	// the actual frame budget before marking the transactions as known.
+	if command.SizeSSZ() > wire.MaxP2PPayloadLen {
+		return fmt.Errorf("%w: transaction batch exceeds the %d byte frame payload limit", wire.ErrInvalidFrame, wire.MaxP2PPayloadLen)
+	}
+	// Mark this batch just before sending. Concurrent broadcasts may select
+	// the same hash before it is marked.
+	peer.markTransactionsKnown(transactions)
+	return peer.SendCommand(byte(wire.CommandOpNewTransactions), command)
+}
+
+func (peer *VirtualConn) markTransactionsKnown(transactions types.Transactions) {
+	// Compute hashes before locking to keep first-time hashing out of txMu.
+	hashes := make([]common.Hash, len(transactions))
+	for i, tx := range transactions {
+		hashes[i] = tx.Hash()
+	}
+
+	peer.txMu.Lock()
+	for _, hash := range hashes {
+		peer.knownTxs.Add(hash, struct{}{})
+	}
+	peer.txMu.Unlock()
 }
 
 // SendGetShardHeaders queries by hash when height is nil, otherwise by a
@@ -246,11 +350,34 @@ func (peer *VirtualConn) handleNewTip(req wire.SSZMessage) (wire.SSZMessage, err
 }
 
 func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMessage, error) {
+	command := req.(*wire.NewTransactionsCommand)
+	// Frame decoding already enforces the wire payload limit.
 	var transactions types.Transactions
-	if err := rlp.DecodeBytes(req.(*wire.NewTransactionsCommand).Transactions, &transactions); err != nil {
+	if err := rlp.DecodeBytes(command.Transactions, &transactions); err != nil {
 		return nil, fmt.Errorf("decode transactions: %w", err)
 	}
-	return nil, peer.handler.HandleNewTransactions(peer.ClusterPeerID(), transactions)
+	if len(transactions) > maxTransactionBatchCount {
+		return nil, fmt.Errorf("transaction batch exceeds the %d entry limit", maxTransactionBatchCount)
+	}
+	seen := make(map[common.Hash]struct{}, len(transactions))
+	unique := transactions[:0]
+	for _, tx := range transactions {
+		hash := tx.Hash()
+		if _, duplicate := seen[hash]; !duplicate {
+			seen[hash] = struct{}{}
+			unique = append(unique, tx)
+		}
+	}
+	// Like eth/handler_eth.go, mark the source peer before handing transactions
+	// to the pool. The broadcast event can then skip the source peer.
+	peer.markTransactionsKnown(unique)
+	// TODO: Handle transaction frames from one peer in order. BaseConn dispatches
+	// each frame in its own goroutine, so a later batch can reach the pool first,
+	// look nonce-gapped and lose everything beyond AccountQueue. Nothing resends
+	// those transactions: they are still in the sender's pool, so no new pool
+	// event fires. The planned virtual connection backpressure change should fix
+	// this.
+	return nil, peer.handler.HandleNewTransactions(peer.ClusterPeerID(), unique)
 }
 
 func (peer *VirtualConn) handleGetShardHeaders(req wire.SSZMessage) (wire.SSZMessage, error) {

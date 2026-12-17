@@ -41,9 +41,6 @@ func (SlaveClientAdapter) SendShardBlockHeaderToMaster(context.Context, *types.H
 func (SlaveClientAdapter) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) error {
 	panic("unexpected BroadcastNewTip")
 }
-func (SlaveClientAdapter) BroadcastTransactions(types.Transactions, ...uint64) error {
-	panic("unexpected BroadcastTransactions")
-}
 func (SlaveClientAdapter) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
 	panic("unexpected SendGetShardHeaders")
 }
