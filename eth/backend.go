@@ -113,11 +113,12 @@ type Ethereum struct {
 	localTxTracker *locals.TxTracker
 	blockchain     *core.BlockChain
 
-	shard         *shard.Shard
-	powMiner      *mining.PoWMiner
-	mineLocally   bool
-	clusterClient clusterClient
-	synchronizer  *slave.Synchronizer
+	shard           *shard.Shard
+	powMiner        *mining.PoWMiner
+	mineLocally     bool
+	enableMiningRPC bool
+	clusterClient   clusterClient
+	synchronizer    *slave.Synchronizer
 
 	miningRPCs       sync.WaitGroup
 	miningRPCStopped bool // protected by lock
@@ -456,6 +457,7 @@ func newBackend(stack *node.Node, config *ethconfig.Config, newClient func(slave
 		}
 		minerConfig := mining.PoWMinerConfig{Coinbase: stack.Config().CoinbaseAddress}
 		eth.mineLocally = stack.Config().StartLocalMining
+		eth.enableMiningRPC = stack.Config().EnableMiningRPC
 		if eth.mineLocally {
 			minerConfig.Search = mining.NewSimulatedSearch(stack.Config().SimulatedBlockTimeOrDefault(mining.DefaultSimulatedShardBlockTime))
 		}
@@ -503,8 +505,8 @@ func makeExtraData(extra []byte) []byte {
 // NOTE, some of these services probably need to be moved to somewhere else.
 func (s *Ethereum) APIs() []rpc.API {
 	apis := ethapi.GetAPIs(s.APIBackend)
-	if s.isQKC() {
-		apis = append(apis, rpc.API{Namespace: "qkc", Service: &qkcMiningAPI{s}})
+	if s.enableMiningRPC {
+		apis = append(apis, rpc.API{Namespace: "shard", Service: &shardMiningAPI{s}})
 	}
 
 	// Append all the local APIs and return

@@ -1,18 +1,18 @@
-// Copyright 2026 The go-ethereum Authors
-// This file is part of go-ethereum.
+// Copyright 2026-2027 The quarkchain Authors
+// This file is part of the quarkchain library.
 //
-// go-ethereum is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
+// The quarkchain library is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Lesser General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 //
-// go-ethereum is distributed in the hope that it will be useful,
+// The quarkchain library is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-// GNU General Public License for more details.
+// GNU Lesser General Public License for more details.
 //
-// You should have received a copy of the GNU General Public License
-// along with go-ethereum. If not, see <http://www.gnu.org/licenses/>.
+// You should have received a copy of the GNU Lesser General Public License
+// along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
 
 //go:build unix
 
@@ -20,8 +20,8 @@ package main
 
 // TEST ONLY.
 // This CPU miner fetches work and submits Ethash seals over RPC.
-// It mines one shard block by default, one root block with --root,
-// or root blocks continuously with --root --loop.
+// It mines one shard block by default or a root block with --root.
+// Use --loop to keep mining on either chain.
 
 import (
 	"context"
@@ -43,7 +43,7 @@ import (
 	posw "github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/qkc/master"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/urfave/cli/v2"
 )
@@ -53,10 +53,10 @@ var mineCommand = &cli.Command{
 	Usage: "Mine a shard or root block over RPC with the CPU Ethash test client",
 	Flags: []cli.Flag{
 		&cli.StringFlag{Name: "rpc", Required: true, Usage: "Mining RPC endpoint (required)"},
-		&cli.StringFlag{Name: "coinbase", Usage: "Reward recipient (required for shards, defaults to the master's coinbase with --root)"},
+		&cli.StringFlag{Name: "coinbase", Usage: "Reward recipient (defaults to the node's configured coinbase)"},
 		&cli.BoolFlag{Name: "root", Usage: "Mine on the root chain"},
 		&cli.StringFlag{Name: "privateKey", Usage: "Root PoSW signing key in hex (test only, defaults to the key for the dev preset's first account)"},
-		&cli.BoolFlag{Name: "loop", Usage: "Keep mining root blocks until stopped (requires --root)"},
+		&cli.BoolFlag{Name: "loop", Usage: "Keep mining until stopped"},
 	},
 	Action: runMine,
 }
@@ -66,9 +66,6 @@ func runMine(ctx *cli.Context) error {
 		return errors.New("mine takes no positional arguments")
 	}
 	root, loop := ctx.Bool("root"), ctx.Bool("loop")
-	if loop && !root {
-		return errors.New("--loop requires --root")
-	}
 	var signer *ecdsa.PrivateKey
 	if ctx.IsSet("privateKey") {
 		if !root {
@@ -90,10 +87,8 @@ func runMine(ctx *cli.Context) error {
 		}
 		parsed := common.HexToAddress(address)
 		coinbase = &parsed
-	} else if !root {
-		return errors.New("--coinbase is required for shard mining")
 	}
-	namespace := "qkc"
+	namespace := "shard"
 	if root {
 		namespace = "root"
 	}
@@ -134,7 +129,7 @@ func (m *rpcMiner) mine(ctx context.Context, loop bool) error {
 		defer ticker.Stop()
 		refresh = ticker.C
 	}
-	var work *master.MiningWork
+	var work *mining.RPCMiningWork
 	for ctx.Err() == nil {
 		var err error
 		if work == nil {
@@ -159,8 +154,8 @@ func (m *rpcMiner) mine(ctx context.Context, loop bool) error {
 	return ctx.Err()
 }
 
-func (m *rpcMiner) getWork(ctx context.Context) (*master.MiningWork, error) {
-	var work master.MiningWork
+func (m *rpcMiner) getWork(ctx context.Context) (*mining.RPCMiningWork, error) {
+	var work mining.RPCMiningWork
 	if err := m.client.CallContext(ctx, &work, m.namespace+"_getWork", m.coinbase); err != nil {
 		return nil, fmt.Errorf("get work: %w", err)
 	}
@@ -172,7 +167,7 @@ func (m *rpcMiner) getWork(ctx context.Context) (*master.MiningWork, error) {
 
 // mineWork searches one template, returning its replacement when the RPC
 // serves a different seal hash. A poll that returns the same hash keeps the search.
-func (m *rpcMiner) mineWork(ctx context.Context, work *master.MiningWork, refresh <-chan time.Time) (*master.MiningWork, error) {
+func (m *rpcMiner) mineWork(ctx context.Context, work *mining.RPCMiningWork, refresh <-chan time.Time) (*mining.RPCMiningWork, error) {
 	difficulty := work.Difficulty.ToInt()
 	sign := m.signer != nil && work.DiffDivider != 0
 	if sign {
@@ -187,9 +182,20 @@ func (m *rpcMiner) mineWork(ctx context.Context, work *master.MiningWork, refres
 	found := make(chan seal, 1)
 	var search sync.WaitGroup
 	search.Go(func() {
-		if nonce, mixHash, ok := m.pow.SearchNonce(searchCtx, uint64(work.Number), work.SealHash, difficulty, rand.Uint64()); ok {
-			found <- seal{nonce, mixHash}
+		nonce, mixHash, ok := m.pow.SearchNonce(searchCtx, uint64(work.Number), work.SealHash, difficulty, rand.Uint64())
+		if !ok {
+			return
 		}
+		// Fast blocks can push parent.Time+1 ahead of the clock. Keep polling
+		// for replacement work while the seal waits for its timestamp.
+		if delay := time.Until(time.Unix(int64(work.Time), 0)); delay > 0 {
+			select {
+			case <-searchCtx.Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+		found <- seal{nonce, mixHash}
 	})
 	defer func() {
 		cancel()
@@ -213,7 +219,7 @@ func (m *rpcMiner) mineWork(ctx context.Context, work *master.MiningWork, refres
 	}
 }
 
-func (m *rpcMiner) submitWork(ctx context.Context, work *master.MiningWork, nonce types.BlockNonce, mixHash common.Hash, sign bool) error {
+func (m *rpcMiner) submitWork(ctx context.Context, work *mining.RPCMiningWork, nonce types.BlockNonce, mixHash common.Hash, sign bool) error {
 	fmt.Fprintf(m.output, "seal: nonce=%d mixhash=%s\n", nonce.Uint64(), mixHash.TerminalString())
 	args := []any{work.SealHash, nonce, mixHash}
 	if sign {
@@ -236,5 +242,5 @@ func (m *rpcMiner) submitWork(ctx context.Context, work *master.MiningWork, nonc
 
 func isWorkUnavailable(err error) bool {
 	var rpcErr rpc.Error
-	return errors.As(err, &rpcErr) && rpcErr.ErrorCode() == master.MiningWorkUnavailableCode
+	return errors.As(err, &rpcErr) && rpcErr.ErrorCode() == mining.MiningWorkUnavailableCode
 }

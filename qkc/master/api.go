@@ -18,11 +18,9 @@ package master
 
 import (
 	"context"
-	"errors"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/consensus"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/qkc/mining"
@@ -78,28 +76,12 @@ type miningAPI struct {
 	backend *APIBackend
 }
 
-// MiningWork is the root_getWork result. Difficulty is the base difficulty
-// before any PoSW discount available to the authorized signer.
-type MiningWork struct {
-	SealHash    common.Hash    `json:"sealHash"`
-	Number      hexutil.Uint64 `json:"number"`
-	Difficulty  *hexutil.Big   `json:"difficulty"`
-	Time        hexutil.Uint64 `json:"time"`
-	DiffDivider hexutil.Uint64 `json:"diffDivider,omitempty"`
-}
-
-func (api *miningAPI) GetWork(ctx context.Context, coinbase *common.Address) (*MiningWork, error) {
+func (api *miningAPI) GetWork(ctx context.Context, coinbase *common.Address) (*mining.RPCMiningWork, error) {
 	work, err := api.backend.GetWork(ctx, coinbase)
 	if err != nil {
-		return nil, miningRPCError(err)
+		return nil, mining.RPCError(err, errMiningNotReady)
 	}
-	return &MiningWork{
-		SealHash:    work.SealHash,
-		Number:      hexutil.Uint64(work.Number),
-		Difficulty:  (*hexutil.Big)(work.Difficulty),
-		Time:        hexutil.Uint64(work.Time),
-		DiffDivider: hexutil.Uint64(work.DiffDivider),
-	}, nil
+	return work.ToRPC(), nil
 }
 
 type miningSignature [crypto.SignatureLength]byte
@@ -110,26 +92,9 @@ func (s *miningSignature) UnmarshalText(input []byte) error {
 
 func (api *miningAPI) SubmitWork(ctx context.Context, sealHash common.Hash, nonce coretypes.BlockNonce, mixHash common.Hash, signature *miningSignature) (bool, error) {
 	if err := api.backend.SubmitWork(ctx, sealHash, nonce, mixHash, (*[crypto.SignatureLength]byte)(signature)); err != nil {
-		return false, miningRPCError(err)
+		return false, mining.RPCError(err, errMiningNotReady)
 	}
 	return true, nil
-}
-
-// MiningWorkUnavailableCode tells miners to fetch fresh work when the root chain
-// is not ready, the work is stale or unknown, or the candidate timestamp is too
-// far in the future.
-const MiningWorkUnavailableCode = -32020
-
-type miningWorkUnavailable struct{ error }
-
-func (miningWorkUnavailable) ErrorCode() int { return MiningWorkUnavailableCode }
-
-func miningRPCError(err error) error {
-	if errors.Is(err, errMiningNotReady) || errors.Is(err, consensus.ErrFutureBlock) ||
-		errors.Is(err, mining.ErrStaleWork) || errors.Is(err, mining.ErrUnknownWork) {
-		return miningWorkUnavailable{err}
-	}
-	return err
 }
 
 // rpcMarshalRootHeader keeps RootBlockHeader's JSON field names and uses geth's

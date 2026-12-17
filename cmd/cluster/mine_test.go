@@ -1,18 +1,18 @@
-// Copyright 2026 The go-ethereum Authors
-// This file is part of go-ethereum.
+// Copyright 2026-2027 The quarkchain Authors
+// This file is part of the quarkchain library.
 //
-// go-ethereum is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
+// The quarkchain library is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Lesser General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 //
-// go-ethereum is distributed in the hope that it will be useful,
+// The quarkchain library is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-// GNU General Public License for more details.
+// GNU Lesser General Public License for more details.
 //
-// You should have received a copy of the GNU General Public License
-// along with go-ethereum. If not, see <http://www.gnu.org/licenses/>.
+// You should have received a copy of the GNU Lesser General Public License
+// along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
 
 //go:build unix
 
@@ -23,21 +23,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	posw "github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
-	"github.com/ethereum/go-ethereum/qkc/master"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
@@ -100,16 +103,12 @@ func checkMine(t *testing.T, masterPath, endpoint string) {
 	t.Logf("Verified coinbase reward: subsidyAfterDecay=%s expected=%s credited=%s balanceAfter=%s (wei)", subsidy, wantReward, credited, balanceAfter.ToInt())
 }
 
-func TestMineRequiredFlags(t *testing.T) {
+func TestMineRequiresRPC(t *testing.T) {
 	for _, args := range [][]string{{"cluster", "mine"}, {"cluster", "mine", "--root"}} {
-		err := newApp().Run(append(args, "--coinbase", utils.DeveloperAddr.Hex()))
+		err := newApp().Run(args)
 		if err == nil || !strings.Contains(err.Error(), "rpc") {
 			t.Fatalf("%v: expected missing --rpc error, got %v", args, err)
 		}
-	}
-	err := newApp().Run([]string{"cluster", "mine", "--rpc", "http://localhost"})
-	if err == nil || !strings.Contains(err.Error(), "--coinbase") {
-		t.Fatalf("expected missing --coinbase error for shard mining, got %v", err)
 	}
 }
 
@@ -131,7 +130,7 @@ func TestMineInvalidPrivateKey(t *testing.T) {
 	}
 }
 
-type testRootMiningAPI struct {
+type testMiningAPI struct {
 	signer common.Address
 	round  atomic.Uint64
 	stop   context.CancelCauseFunc
@@ -140,9 +139,9 @@ type testRootMiningAPI struct {
 type unavailableWork struct{}
 
 func (unavailableWork) Error() string  { return "work unavailable" }
-func (unavailableWork) ErrorCode() int { return master.MiningWorkUnavailableCode }
+func (unavailableWork) ErrorCode() int { return mining.MiningWorkUnavailableCode }
 
-func (api *testRootMiningAPI) GetWork(coinbase *common.Address) (*master.MiningWork, error) {
+func (api *testMiningAPI) GetWork(coinbase *common.Address) (*mining.RPCMiningWork, error) {
 	if coinbase != nil {
 		return nil, fmt.Errorf("expected the server to choose the coinbase, got %v", *coinbase)
 	}
@@ -152,23 +151,23 @@ func (api *testRootMiningAPI) GetWork(coinbase *common.Address) (*master.MiningW
 		api.stop(errors.New("interrupt signal received"))
 		return nil, unavailableWork{}
 	}
-	work := &master.MiningWork{
+	work := &mining.RPCMiningWork{
 		SealHash:   common.Hash{byte(round + 1)},
 		Number:     hexutil.Uint64(round + 1),
 		Difficulty: (*hexutil.Big)(big.NewInt(100)),
 	}
-	if round < 2 { // The last block has no staking discount.
+	if api.signer != (common.Address{}) && round < 2 { // Only the first two root candidates have a discount.
 		work.DiffDivider = 100
 	}
 	return work, nil
 }
 
-func (api *testRootMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _ common.Hash, signature *hexutil.Bytes) (bool, error) {
+func (api *testMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _ common.Hash, signature *hexutil.Bytes) (bool, error) {
 	round := api.round.Load()
 	if hash != (common.Hash{byte(round + 1)}) {
 		return false, fmt.Errorf("unexpected work hash %s", hash)
 	}
-	if round < 2 {
+	if api.signer != (common.Address{}) && round < 2 {
 		if signature == nil {
 			return false, errors.New("missing signature for discounted work")
 		}
@@ -186,8 +185,51 @@ func (api *testRootMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _
 	return true, nil
 }
 
+func TestMineShardLoop(t *testing.T) {
+	checkMineLoop(t, "shard", common.Address{})
+}
+
+func TestMineFutureWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := new(testMiningAPI)
+		api.round.Store(1) // Skip the simulated stale submission.
+		server := rpc.NewServer()
+		defer server.Stop()
+		if err := server.RegisterName("shard", api); err != nil {
+			t.Fatal(err)
+		}
+		client := rpc.DialInProc(server)
+		defer client.Close()
+		pow := &posw.PoSW{EthashVerifier: posw.NewEthashVerifier()}
+		defer pow.Close()
+		miner := rpcMiner{client: client, pow: pow, namespace: "shard", output: io.Discard}
+
+		// A parent at the 15-second limit makes its child too early to import.
+		work, err := miner.getWork(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		work.Time = hexutil.Uint64(start.Unix() + 16)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := miner.mineWork(ctx, work, nil); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected deadline before submission, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != time.Second || api.round.Load() != 1 {
+			t.Fatalf("interrupted after %v, round=%d", elapsed, api.round.Load())
+		}
+		if _, err := miner.mineWork(t.Context(), work, nil); err != nil {
+			t.Fatal(err)
+		}
+		if now := time.Now().Unix(); now != int64(work.Time) || api.round.Load() != 2 {
+			t.Fatalf("submitted at %d for timestamp %d, round=%d", now, work.Time, api.round.Load())
+		}
+	})
+}
+
 func TestMineRootLoop(t *testing.T) {
-	checkMineRootLoop(t, utils.DeveloperAddr)
+	checkMineLoop(t, "root", utils.DeveloperAddr, "--root")
 }
 
 func TestMineRootPrivateKey(t *testing.T) {
@@ -195,19 +237,19 @@ func TestMineRootPrivateKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkMineRootLoop(t, crypto.PubkeyToAddress(key.PublicKey), "--privateKey", hexutil.Encode(crypto.FromECDSA(key)))
+	checkMineLoop(t, "root", crypto.PubkeyToAddress(key.PublicKey), "--root", "--privateKey", hexutil.Encode(crypto.FromECDSA(key)))
 }
 
-func checkMineRootLoop(t *testing.T, signer common.Address, flags ...string) {
+func checkMineLoop(t *testing.T, namespace string, signer common.Address, flags ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	api := &testRootMiningAPI{signer: signer, stop: stop}
+	api := &testMiningAPI{signer: signer, stop: stop}
 	server := rpc.NewServer()
 	defer server.Stop()
-	if err := server.RegisterName("root", api); err != nil {
+	if err := server.RegisterName(namespace, api); err != nil {
 		t.Fatal(err)
 	}
 	http := httptest.NewServer(server)
@@ -215,11 +257,14 @@ func checkMineRootLoop(t *testing.T, signer common.Address, flags ...string) {
 	var output bytes.Buffer
 	app := newApp()
 	app.Writer = &output
-	args := []string{"cluster", "mine", "--root", "--loop", "--rpc", http.URL}
+	args := []string{"cluster", "mine", "--loop", "--rpc", http.URL}
 	if err := app.RunContext(ctx, append(args, flags...)); err != nil {
 		t.Fatalf("mine: %v\n%s", err, &output)
 	}
-	if api.round.Load() != 3 || strings.Count(output.String(), "accepted:") != 2 || !strings.Contains(output.String(), " difficulty=1\n") {
-		t.Fatalf("expected a retry, a discounted block and a full-difficulty block:\n%s", &output)
+	if api.round.Load() != 3 || strings.Count(output.String(), "accepted:") != 2 {
+		t.Fatalf("expected a retry and two accepted blocks:\n%s", &output)
+	}
+	if strings.Contains(output.String(), " difficulty=1\n") != (namespace == "root") {
+		t.Fatalf("unexpected %s mining difficulty:\n%s", namespace, &output)
 	}
 }

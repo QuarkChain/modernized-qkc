@@ -33,6 +33,7 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -242,6 +243,7 @@ func TestMasterMiningRPC(t *testing.T) {
 		},
 	})
 	cfg.Node.EnableMiningRPC = true
+	cfg.Node.CoinbaseAddress = defaultCoinbase
 	cfg.Genesis.Config.ConsensusType = params.ConsensusEthash
 	posw := cfg.Genesis.Config.PoSW
 	posw.StakingEnabled = true
@@ -250,7 +252,6 @@ func TestMasterMiningRPC(t *testing.T) {
 	stack := newTestNode(t, "pebble", func(cfg *node.Config) {
 		cfg.HTTPHost = "127.0.0.1"
 		cfg.HTTPModules = []string{"root"}
-		cfg.CoinbaseAddress = defaultCoinbase
 	})
 	b := newTestBackend(t, stack, cfg)
 	// Master HTTP opens only after InitCluster. Check earlier calls directly.
@@ -279,10 +280,10 @@ func TestMasterMiningRPC(t *testing.T) {
 			t.Fatalf("%s: got %v, want RPC code %d", method, err, code)
 		}
 	}
-	requireError(MiningWorkUnavailableCode, "root_submitWork", common.Hash{}, coretypes.BlockNonce{}, common.Hash{})
-	getWork := func(args ...any) MiningWork {
+	requireError(mining.MiningWorkUnavailableCode, "root_submitWork", common.Hash{}, coretypes.BlockNonce{}, common.Hash{})
+	getWork := func(args ...any) mining.RPCMiningWork {
 		t.Helper()
-		var work MiningWork
+		var work mining.RPCMiningWork
 		if err := client.CallContext(ctx, &work, "root_getWork", args...); err != nil || work.Difficulty == nil || work.SealHash == (common.Hash{}) {
 			t.Fatalf("getWork: %+v, %v", work, err)
 		}
@@ -290,7 +291,7 @@ func TestMasterMiningRPC(t *testing.T) {
 	}
 	search := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
 	defer search.Close()
-	verifySubmission := func(work MiningWork, nonce coretypes.BlockNonce, mix common.Hash, coinbase common.Address, sig ...hexutil.Bytes) {
+	verifySubmission := func(work mining.RPCMiningWork, nonce coretypes.BlockNonce, mix common.Hash, coinbase common.Address, sig ...hexutil.Bytes) {
 		t.Helper()
 		args := []any{work.SealHash, nonce, mix}
 		if len(sig) != 0 {
@@ -328,8 +329,8 @@ func TestMasterMiningRPC(t *testing.T) {
 		t.Fatal("Ethash search failed")
 	}
 	verifySubmission(work, nonce, mix, defaultCoinbase)
-	requireError(MiningWorkUnavailableCode, "root_submitWork", work.SealHash, nonce, mix)
-	requireError(MiningWorkUnavailableCode, "root_submitWork", stale.SealHash, nonce, mix)
+	requireError(mining.MiningWorkUnavailableCode, "root_submitWork", work.SealHash, nonce, mix)
+	requireError(mining.MiningWorkUnavailableCode, "root_submitWork", stale.SealHash, nonce, mix)
 
 	work = getWork(stakedCoinbase)
 	if work.Number != 2 || work.DiffDivider != 100 {
@@ -383,8 +384,8 @@ func TestMasterMiningRPCFutureBlock(t *testing.T) {
 	if !errors.As(err, &rpcErr) || !strings.Contains(err.Error(), consensus.ErrFutureBlock.Error()) {
 		t.Fatalf("root_getWork: got %v, want %v", err, consensus.ErrFutureBlock)
 	}
-	if code := rpcErr.ErrorCode(); code != MiningWorkUnavailableCode {
-		t.Fatalf("root_getWork: got RPC code %d, want %d", code, MiningWorkUnavailableCode)
+	if code := rpcErr.ErrorCode(); code != mining.MiningWorkUnavailableCode {
+		t.Fatalf("root_getWork: got RPC code %d, want %d", code, mining.MiningWorkUnavailableCode)
 	}
 }
 
