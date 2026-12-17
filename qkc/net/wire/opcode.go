@@ -58,8 +58,6 @@ const (
 	// Slave-to-slave deposits.
 	ClusterOpAddXshardTxListRequest  ClusterOp = 19 + ClusterOpBase // 0x93
 	ClusterOpAddXshardTxListResponse ClusterOp = 20 + ClusterOpBase // 0x94
-	ClusterOpSyncShardBlocksRequest  ClusterOp = 21 + ClusterOpBase
-	ClusterOpSyncShardBlocksResponse ClusterOp = 22 + ClusterOpBase
 
 	// Master-to-slave shard block sync.
 	ClusterOpSyncShardBlocksRequest  ClusterOp = 21 + ClusterOpBase // 0x95

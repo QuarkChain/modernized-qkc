@@ -123,7 +123,6 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 		Serializers: conn.ClusterSerializers(),
 		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
-			byte(wire.ClusterOpSyncShardBlocksRequest): mc.handleSyncShardBlocks,
 			// Handlers process received requests only.
 			// Communication layer.
 			byte(wire.ClusterOpPing):                      mc.handlePing,

@@ -34,15 +34,6 @@ import (
 // objects, SSZ for QKC root objects.
 type Data []byte
 
-type SyncShardBlocksRequest struct {
-	Hashes        []common.Hash `ssz-max:"2147483647"`
-	ClusterPeerID uint64
-}
-
-type SyncShardBlocksResponse struct {
-	ErrorCode uint32
-}
-
 // =============================================================================
 // §1  Internal cluster messages (Master↔slave, slave↔slave)
 // =============================================================================
