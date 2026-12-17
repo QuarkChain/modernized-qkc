@@ -90,6 +90,10 @@ type SlaveBackendAdapter struct {
 	XshardHandlerAdapter
 }
 
+func (SlaveBackendAdapter) SyncShardBlocks(context.Context, []common.Hash, uint64) error {
+	panic("unexpected SyncShardBlocks")
+}
+
 func (SlaveBackendAdapter) Init(*qkctypes.RootBlock) error { panic("unexpected Init") }
 func (SlaveBackendAdapter) HandlePeerClosed(uint64)        {}
 func (SlaveBackendAdapter) AddRootBlock(*qkctypes.RootBlock) (bool, error) {
@@ -103,6 +107,10 @@ func (SlaveBackendAdapter) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 }
 
 type MasterHandlerAdapter struct{}
+
+func (MasterHandlerAdapter) SyncShardBlocks([]common.Hash, uint64) error {
+	panic("unexpected SyncShardBlocks")
+}
 
 func (MasterHandlerAdapter) CreateShards(*qkctypes.RootBlock) error {
 	panic("unexpected CreateShards")

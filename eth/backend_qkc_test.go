@@ -42,6 +42,7 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/net/testutil"
+	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	"github.com/ethereum/go-ethereum/qkc/slave"
@@ -637,8 +638,14 @@ func TestSyncShardBlocksRejectsInvalidReplies(t *testing.T) {
 			if name == "duplicate request" {
 				hashes = []common.Hash{blocks[0].Hash(), blocks[0].Hash()}
 			}
-			if err := backend.SyncShardBlocks(t.Context(), hashes, 42); err == nil || errors.Is(err, slave.ErrSyncPeer) != (name != "cluster failure") {
-				t.Fatalf("incorrect peer/local classification: %v", err)
+			err := backend.SyncShardBlocks(t.Context(), hashes, 42)
+			var remoteErr *wire.RemoteError
+			if name == "cluster failure" {
+				if !errors.Is(err, errMockClusterNoPeers) || errors.As(err, &remoteErr) {
+					t.Fatalf("expected original local error, got %v", err)
+				}
+			} else if !errors.As(err, &remoteErr) || remoteErr.Code != wire.SyncShardBlocksPeerErrorCode {
+				t.Fatalf("expected peer error code, got %v", err)
 			}
 			if calls > 3 || backend.Shard().CurrentBlock().Hash() != backend.BlockChain().Genesis().Hash() {
 				t.Fatal("exceeded request budget or imported an incomplete/invalid batch")

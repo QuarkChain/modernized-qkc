@@ -45,7 +45,30 @@ type masterTestHandler struct {
 	testutil.MasterHandlerAdapter
 	roots    chan *types.RootBlock
 	addErr   error
+	syncErr  error
 	addCalls atomic.Int32
+}
+
+func (h *masterTestHandler) SyncShardBlocks([]common.Hash, uint64) error {
+	return h.syncErr
+}
+
+func TestHandleSyncShardBlocksErrors(t *testing.T) {
+	localErr := errors.New("local sync failure")
+	for _, handlerErr := range []error{nil, &wire.RemoteError{Code: 17}, localErr} {
+		mc, _, _ := masterTestPair(t, &masterTestHandler{syncErr: handlerErr}, 0, big.NewInt(1))
+		response, err := mc.handleSyncShardBlocks(&wire.SyncShardBlocksRequest{ClusterPeerID: 42})
+		if handlerErr == localErr {
+			if !errors.Is(err, localErr) || response != nil {
+				t.Fatalf("expected fatal local error, got %v, %v", response, err)
+			}
+			continue
+		}
+		code, _ := wire.ErrorCode(handlerErr)
+		if err != nil || response.(*wire.SyncShardBlocksResponse).ErrorCode != code {
+			t.Fatalf("expected response code %d, got %v, %v", code, response, err)
+		}
+	}
 }
 
 type testMasterCommHandler struct {

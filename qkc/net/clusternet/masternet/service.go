@@ -378,10 +378,19 @@ func (s *Service) BroadcastRootBlock(ctx context.Context, block *qkctypes.RootBl
 	return s.broadcastToSlaves(func(sc *SlaveConn) error { return sc.SendAddRootBlock(ctx, block) })
 }
 
-// SyncShardBlocks is reserved for root synchronization.
-// TODO: Implement shard synchronization RPC and virtual peer routing.
+// SyncShardBlocks asks the selected slave to satisfy root block dependencies.
 func (s *Service) SyncShardBlocks(ctx context.Context, chainID *big.Int, hashes []common.Hash, clusterPeerID uint64) error {
-	return errors.New("shard block synchronization is not implemented")
+	if !s.IsActive() {
+		return errors.New("master service is not ready")
+	}
+	if clusterPeerID == 0 {
+		return errors.New("cluster peer ID must not be zero")
+	}
+	sc := s.connection(chainID)
+	if sc == nil {
+		return fmt.Errorf("no slave connection for chain %v", chainID)
+	}
+	return sc.SendSyncShardBlocks(ctx, hashes, clusterPeerID)
 }
 
 // GetUnconfirmedHeaderList collects all chains, failing rather than omitting a

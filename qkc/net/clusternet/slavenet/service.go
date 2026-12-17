@@ -42,6 +42,7 @@ import (
 // Retrieval methods must bound their work and
 // encoded responses as required by VirtualRequestHandler.
 type SlaveBackend interface {
+	SyncShardBlocks(context.Context, []common.Hash, uint64) error
 	Init(*qkctypes.RootBlock) error
 	AddRootBlock(*qkctypes.RootBlock) (bool, error)
 	GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error)
@@ -337,6 +338,25 @@ func (s *Service) GetRootChainStakes(address common.Address, hash common.Hash) (
 		return nil, err
 	}
 	return &qkcnet.RootChainStakesResult{Stakes: stakes, Signer: signer}, nil
+}
+
+func (s *Service) SyncShardBlocks(hashes []common.Hash, peerID uint64) error {
+	s.mu.Lock()
+	master := s.master
+	s.mu.Unlock()
+	if master == nil {
+		return errors.New("no master connection for shard synchronization")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-master.WaitUntilClosed():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return s.backend.SyncShardBlocks(ctx, hashes, peerID)
 }
 
 func (s *Service) GetUnconfirmedHeaders() ([]*types.Header, error) {

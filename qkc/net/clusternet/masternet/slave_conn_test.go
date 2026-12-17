@@ -122,9 +122,14 @@ func TestSlaveConnConfig(t *testing.T) {
 // The peer is a real slave-side MasterConn so both sides' codecs are exercised.
 type businessHandler struct {
 	testutil.MasterHandlerAdapter
-	roots     chan *qkctypes.RootBlock
-	address   common.Address
-	blockHash common.Hash
+	syncBlocks func([]common.Hash, uint64) error
+	roots      chan *qkctypes.RootBlock
+	address    common.Address
+	blockHash  common.Hash
+}
+
+func (h *businessHandler) SyncShardBlocks(hashes []common.Hash, peerID uint64) error {
+	return h.syncBlocks(hashes, peerID)
 }
 
 func (h *businessHandler) CreateShards(root *qkctypes.RootBlock) error { h.roots <- root; return nil }
@@ -154,6 +159,15 @@ func TestSlaveConnRPC(t *testing.T) {
 	wantID := new(big.Int).Set(chainID)
 	local, remote := net.Pipe()
 	h := &businessHandler{roots: make(chan *qkctypes.RootBlock, 2), address: common.Address{5}, blockHash: common.Hash{6}}
+	h.syncBlocks = func(hashes []common.Hash, peerID uint64) error {
+		if len(hashes) != 2 || hashes[0] != (common.Hash{1}) || hashes[1] != (common.Hash{2}) {
+			t.Error("incorrect sync request")
+		}
+		if peerID == 42 {
+			return nil
+		}
+		return &wire.RemoteError{Code: 17}
+	}
 	receivedHeader := make(chan *types.Header, 1)
 	sc, err := NewSlaveConn(SlaveConnConfig{Conn: local, RemoteChainID: chainID,
 		Handler: &serviceBackend{report: func(source *big.Int, header *types.Header, amount *uint256.Int) error {
@@ -183,6 +197,17 @@ func TestSlaveConnRPC(t *testing.T) {
 	chainID.SetInt64(0)
 	sc.RemoteChainID().SetInt64(0)
 	ctx := slaveTestContext(t)
+	for _, peerID := range []uint64{42, 43, 42} {
+		err := sc.SendSyncShardBlocks(ctx, []common.Hash{{1}, {2}}, peerID)
+		if peerID == 43 {
+			var remoteErr *wire.RemoteError
+			if !errors.As(err, &remoteErr) || remoteErr.Code != 17 {
+				t.Fatalf("expected sync rejection, got %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := sc.SendPing(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
