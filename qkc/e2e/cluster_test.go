@@ -1,0 +1,194 @@
+// Copyright 2026-2027 The quarkchain Authors
+// This file is part of the quarkchain library.
+//
+// The quarkchain library is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Lesser General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// The quarkchain library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public License
+// along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
+
+//go:build unix && e2e
+
+// Package e2e tests a local QKC cluster over RPC.
+// TestCluster builds the cluster and geth binaries once per run. Each scenario
+// calls startCluster to launch a fresh master and two shards from the dev preset.
+// Test cleanup stops the processes and removes the temporary data.
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"maps"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
+)
+
+func TestCluster(t *testing.T) {
+	binDir := t.TempDir()
+	build := exec.CommandContext(t.Context(), "go", "build", "-tags=e2e", "-o", binDir, "../../cmd/cluster", "../../cmd/geth")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build cluster and geth: %v\n%s", err, out)
+	}
+
+	t.Run("RootConfirmationAndRewards", func(t *testing.T) {
+		t.Log("Issue #81, Scenario 1 — Root chain confirmation loop")
+		testRootConfirmationAndRewards(t, binDir)
+	})
+	t.Run("Reorgs", func(t *testing.T) {
+		t.Log("Issue #81, Scenario 2 — Reorgs in one cluster")
+		testReorgs(t, binDir)
+	})
+}
+
+// writeConfigs copies the dev preset and returns the master, A and B RPC endpoints.
+func writeConfigs(t *testing.T, dir string, overrides map[string]string) []string {
+	t.Helper()
+	settings := map[string]string{"IPCPath": `""`, "StartLocalMining": "false"}
+	maps.Copy(settings, overrides)
+	var endpoints []string
+	for _, file := range []string{"master.toml", "slave-110001.toml", "slave-110002.toml"} {
+		for _, key := range []string{"PrivatePort", "HTTPPort"} {
+			l, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close() // Hold all six ports until the configs are ready.
+			settings[key] = strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+		}
+		endpoints = append(endpoints, "http://127.0.0.1:"+settings["HTTPPort"])
+
+		data, err := os.ReadFile(filepath.Join("../config/dev", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(data), "\n")
+		for i, line := range lines {
+			key, _, _ := strings.Cut(line, "=")
+			key = strings.TrimSpace(key)
+			if value, ok := settings[key]; ok {
+				lines[i] = key + " = " + value
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(strings.Join(lines, "\n")), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return endpoints
+}
+
+func startCluster(t *testing.T, ctx context.Context, binDir string, overrides map[string]string) (*rpc.Client, *ethclient.Client, *ethclient.Client) {
+	t.Helper()
+	dir := t.TempDir()
+	endpoints := writeConfigs(t, dir, overrides)
+
+	var logs bytes.Buffer
+	cmd := exec.Command(filepath.Join(binDir, "cluster"), "--config", "master.toml")
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &logs, &logs
+	// Keep the launcher and its shards together for forced cleanup on timeout.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		runErr = cmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Error("stop cluster:", err)
+		}
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			t.Error("cluster shutdown timed out")
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+				t.Error("kill cluster process group:", err)
+			}
+			<-done
+		}
+		if runErr != nil {
+			t.Error("cluster exited:", runErr)
+		}
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	})
+
+	// The master opens its HTTP endpoint only after both shards initialize.
+	root := dial(t, ctx, endpoints[0])
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var genesis struct{ Hash common.Hash }
+		err := root.CallContext(ctx, &genesis, "root_getHeaderByNumber", "0x0")
+		if err == nil && genesis.Hash != (common.Hash{}) {
+			break
+		}
+		select {
+		case <-done:
+			t.Fatalf("cluster exited before serving R0: %v", runErr)
+		case <-ctx.Done():
+			t.Fatalf("waiting for R0: %v (last RPC error: %v)", ctx.Err(), err)
+		case <-tick.C:
+		}
+	}
+	return root, ethclient.NewClient(dial(t, ctx, endpoints[1])), ethclient.NewClient(dial(t, ctx, endpoints[2]))
+}
+
+func dial(t *testing.T, ctx context.Context, endpoint string) *rpc.Client {
+	t.Helper()
+	client, err := rpc.DialContext(ctx, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	return client
+}
+
+func mineShard(t *testing.T, ctx context.Context, shard *ethclient.Client, height uint64) *types.Block {
+	t.Helper()
+	mine(t, ctx, shard.Client(), "shard", common.Address{0x22})
+	block, err := shard.BlockByNumber(ctx, nil)
+	if err != nil {
+		t.Fatalf("read shard block %d: %v", height, err)
+	}
+	if block.NumberU64() != height {
+		t.Fatalf("shard head at height %d, want %d", block.NumberU64(), height)
+	}
+	return block
+}
+
+// The dev preset uses POW_SIMULATE. Both submit RPCs wait for import and delivery.
+func mine(t *testing.T, ctx context.Context, client *rpc.Client, namespace string, miner common.Address) {
+	t.Helper()
+	var work struct{ SealHash common.Hash }
+	if err := client.CallContext(ctx, &work, namespace+"_getWork", miner); err != nil {
+		t.Fatalf("%s_getWork: %v", namespace, err)
+	}
+	var accepted bool
+	err := client.CallContext(ctx, &accepted, namespace+"_submitWork", work.SealHash, types.BlockNonce{}, common.Hash{})
+	if err != nil || !accepted {
+		t.Fatalf("%s_submitWork(%s): accepted %v, error %v", namespace, work.SealHash, accepted, err)
+	}
+}
