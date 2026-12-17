@@ -10,11 +10,12 @@ PrivateHost = "127.0.0.1"
 PrivatePort = 38000
 CoinbaseAddress = "0x2222222222222222222222222222222222222222"
 StartLocalMining = true
+EnableMiningRPC = true
 SimulatedBlockTime = 3
 IPCPath = "qkc-shard-110001.ipc"
 HTTPHost = "127.0.0.1"
 HTTPPort = 18545
-HTTPModules = ["eth", "net", "web3", "qkc"]
+HTTPModules = ["eth", "net", "web3", "shard"]
 
 # Disable peer listening, dialing, and discovery. NAT may still query the local gateway.
 [Node.P2P]
@@ -63,6 +64,9 @@ CoinbaseAmount = "123"
 EpochInterval = 3153600
 DecayFactor = "0.88"
 StakingEnabled = false
+WindowSize = 10
+StakePerBlock = "1000000000000000000"
+DiffDivider = 10
 
 [Eth.Genesis.Alloc."0x514b430000000000000000000000000000000001"]
 Balance = "0"

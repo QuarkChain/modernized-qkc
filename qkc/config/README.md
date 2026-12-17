@@ -34,6 +34,62 @@ block's timestamp. An omitted or zero value defaults to 10 seconds for the root
 and 3 seconds for a shard. You can change both settings on restart with the
 same data directory.
 
+## External mining
+
+Mining RPCs are disabled by default. To enable them on the master or a shard,
+set `EnableMiningRPC = true` under `[Node]` in that node's TOML. The dev preset
+enables them on the master and both shards. This setting is independent of
+`StartLocalMining`.
+
+For HTTP access, include `root` in the master's `HTTPModules` or `shard` in
+the shard's `HTTPModules` under `[Node]`, as the dev preset does. For WebSocket
+access, use the same namespaces in `WSModules`.
+
+Anyone with access to the mining RPCs can choose a reward address and submit work.
+Fetch and submit work on the same node because it caches candidates in memory.
+Both `getWork` methods use `CoinbaseAddress` under `[Node]` when you omit
+`coinbase` or pass `null`. An explicit address overrides it for that request.
+The node returns JSON-RPC error `-32020` when the chain is not ready, the
+work is stale or unknown, or the candidate timestamp is too far in the future.
+Wait briefly, then request fresh work.
+
+### Root mining RPC
+
+The master opens its `root` RPC endpoint after cluster initialization.
+
+| RPC | Parameters and result |
+| --- | --- |
+| `root_getWork` | `[coinbase?]` returns `sealHash`, `number`, base `difficulty`, `time`, and `diffDivider` when a PoSW discount is available. Numbers are hex quantities. |
+| `root_submitWork` | `[sealHash, nonce, mixHash, signature?]` takes 32-byte hashes, an 8-byte nonce, and an optional 65-byte signature as hex strings. Returns `true` after local import and acknowledgements from all configured shards. |
+
+Unsigned work uses the base difficulty. An authorized signer can sign the raw
+`sealHash` and use `max(1, difficulty / diffDivider)` when a divider is present.
+
+### Shard mining RPC
+
+When upgrading, switch miners from `qkc_getWork` and `qkc_submitWork` to
+`shard_getWork` and `shard_submitWork`. Nodes no longer accept the old method
+names. Include `shard` in any custom HTTP or WebSocket module lists used for mining.
+
+| RPC | Parameters and result |
+| --- | --- |
+| `shard_getWork` | `[coinbase?]` returns `sealHash`, `number`, `difficulty`, and `time`. The difficulty already includes any PoSW discount. |
+| `shard_submitWork` | `[sealHash, nonce, mixHash]` returns `true` when the shard imports the block. Check root confirmation separately. |
+
+### CPU test client
+
+The CPU test client `cluster mine` requires `--rpc <url>`. Build the URL
+from `HTTPHost` and `HTTPPort` under `[Node]` in the target node's TOML.
+Use `--coinbase <address>` to override the node's reward address. Add
+`--loop` to keep mining until you press Ctrl-C.
+
+- To [mine a shard block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-shard-110001),
+  use the shard's RPC endpoint.
+- To [mine a root block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain),
+  add `--root` and use the master's RPC endpoint.
+
+For staking and signing instructions, see [Test root PoSW mining](../docs/single-node-cluster-test-guide.md#test-root-posw-mining).
+
 ## Master configuration
 
 ### Shard connections

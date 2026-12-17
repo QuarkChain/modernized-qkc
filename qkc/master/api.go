@@ -21,6 +21,9 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	coretypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rpc"
 )
@@ -67,6 +70,31 @@ func (api *API) GetBlockByHash(ctx context.Context, hash common.Hash) (map[strin
 		return nil, err
 	}
 	return rpcMarshalRootBlock(block), nil
+}
+
+type miningAPI struct {
+	backend *APIBackend
+}
+
+func (api *miningAPI) GetWork(ctx context.Context, coinbase *common.Address) (*mining.RPCMiningWork, error) {
+	work, err := api.backend.GetWork(ctx, coinbase)
+	if err != nil {
+		return nil, mining.RPCError(err, errMiningNotReady)
+	}
+	return work.ToRPC(), nil
+}
+
+type miningSignature [crypto.SignatureLength]byte
+
+func (s *miningSignature) UnmarshalText(input []byte) error {
+	return hexutil.UnmarshalFixedText("signature", input, s[:])
+}
+
+func (api *miningAPI) SubmitWork(ctx context.Context, sealHash common.Hash, nonce coretypes.BlockNonce, mixHash common.Hash, signature *miningSignature) (bool, error) {
+	if err := api.backend.SubmitWork(ctx, sealHash, nonce, mixHash, (*[crypto.SignatureLength]byte)(signature)); err != nil {
+		return false, mining.RPCError(err, errMiningNotReady)
+	}
+	return true, nil
 }
 
 // rpcMarshalRootHeader keeps RootBlockHeader's JSON field names and uses geth's

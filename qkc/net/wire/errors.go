@@ -24,6 +24,9 @@ import (
 // ErrInvalidFrame identifies a frame rejected before any bytes are written.
 var ErrInvalidFrame = errors.New("invalid frame")
 
+// SyncShardBlocksErrorCode indicates a shard block sync failure.
+const SyncShardBlocksErrorCode uint32 = 1
+
 // RemoteError reports a nonzero business error code returned by a remote peer.
 // Callers receive it as an error so that a rejected request is never mistaken
 // for success by code that only checks err. Code keeps the peer's original

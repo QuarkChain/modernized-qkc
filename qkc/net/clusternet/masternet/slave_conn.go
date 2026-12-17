@@ -216,9 +216,26 @@ func (sc *SlaveConn) SendDestroyVirtualConn(ctx context.Context, clusterPeerID u
 	return nil
 }
 
-// SendAddRootBlock encodes and sends a root block. A nonzero remote
-// ErrorCode is returned as *wire.RemoteError; transport and context errors are
-// returned unchanged.
+// SendSyncShardBlocks waits for the slave to import and report the requested blocks.
+func (sc *SlaveConn) SendSyncShardBlocks(ctx context.Context, hashes []common.Hash, clusterPeerID uint64) error {
+	if clusterPeerID == 0 {
+		return errors.New("cluster peer ID must not be zero")
+	}
+	resp, err := sc.SendRPC(ctx, byte(wire.ClusterOpSyncShardBlocksRequest), &wire.SyncShardBlocksRequest{Hashes: hashes, ClusterPeerID: clusterPeerID})
+	if err != nil {
+		return err
+	}
+	result, ok := resp.(*wire.SyncShardBlocksResponse)
+	if !ok {
+		return fmt.Errorf("unexpected sync shard blocks response %T", resp)
+	}
+	if result.ErrorCode != 0 {
+		return &wire.RemoteError{Code: result.ErrorCode}
+	}
+	return nil
+}
+
+// SendAddRootBlock encodes and sends a root block, preserving remote error codes.
 func (sc *SlaveConn) SendAddRootBlock(ctx context.Context, root *qkctypes.RootBlock) error {
 	if root == nil {
 		return errors.New("root block must not be nil")

@@ -29,6 +29,7 @@ import (
 // all cluster connection types. Handlers define which requests each side accepts.
 func ClusterSerializers() map[byte]*OpSerializer {
 	return map[byte]*OpSerializer{
+		byte(wire.ClusterOpSyncShardBlocksRequest):    OpSerializerFor[wire.SyncShardBlocksRequest, wire.SyncShardBlocksResponse](byte(wire.ClusterOpSyncShardBlocksResponse)),
 		byte(wire.ClusterOpClosePeerCommand):          OpSerializerFor[wire.ClosePeerCommand, wire.ClosePeerCommand](byte(wire.ClusterOpClosePeerCommand)),
 		byte(wire.ClusterOpPing):                      OpSerializerFor[wire.PingRequest, wire.PongResponse](byte(wire.ClusterOpPong)),
 		byte(wire.ClusterOpConnectToSlavesRequest):    OpSerializerFor[wire.ConnectToSlavesRequest, wire.ConnectToSlavesResponse](byte(wire.ClusterOpConnectToSlavesResponse)),

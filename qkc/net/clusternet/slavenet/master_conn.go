@@ -40,6 +40,7 @@ import (
 // Calls may run concurrently. Return *wire.RemoteError for business rejections;
 // other errors indicate handler failures and close the connection.
 type MasterRequestHandler interface {
+	SyncShardBlocks(hashes []common.Hash, peerID uint64) error
 	CreateShards(rootTip *qkctypes.RootBlock) error
 	AddRootBlock(root *qkctypes.RootBlock) error
 	GetRootChainStakes(address common.Address, shardBlockHash common.Hash) (*qkcnet.RootChainStakesResult, error)
@@ -130,6 +131,7 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 			byte(wire.ClusterOpDestroyVirtualConnRequest): mc.handleDestroyVirtualConn,
 
 			// Business layer.
+			byte(wire.ClusterOpSyncShardBlocksRequest):       mc.handleSyncShardBlocks,
 			byte(wire.ClusterOpAddRootBlockRequest):          mc.handleAddRootBlock,
 			byte(wire.ClusterOpGetRootChainStakesRequest):    mc.handleGetRootChainStakes,
 			byte(wire.ClusterOpGetUnconfirmedHeadersRequest): mc.handleGetUnconfirmedHeaders,
@@ -247,6 +249,18 @@ func (mc *MasterConn) handleDestroyVirtualConn(req wire.SSZMessage) (wire.SSZMes
 // ── business RPC handlers ──────────────────────────────────────────────────
 // Business RPCs operate on runtime-owned state (mining, accounts,
 // transactions, queries) and delegate to MasterRequestHandler.
+
+func (mc *MasterConn) handleSyncShardBlocks(req wire.SSZMessage) (wire.SSZMessage, error) {
+	request := req.(*wire.SyncShardBlocksRequest)
+	if request.ClusterPeerID == 0 {
+		return nil, errors.New("cluster peer ID must not be zero")
+	}
+	code, err := wire.ErrorCode(mc.handler.SyncShardBlocks(request.Hashes, request.ClusterPeerID))
+	if err != nil {
+		return nil, err
+	}
+	return &wire.SyncShardBlocksResponse{ErrorCode: code}, nil
+}
 
 func (mc *MasterConn) handleAddRootBlock(req wire.SSZMessage) (wire.SSZMessage, error) {
 	request := req.(*wire.AddRootBlockRequest)
