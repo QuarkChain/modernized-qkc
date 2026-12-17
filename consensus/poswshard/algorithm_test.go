@@ -35,6 +35,11 @@ func TestHashimotoReference(t *testing.T) {
 	if !bytes.Equal(result, common.FromHex("0xd3539235ee2e6f8db665c0a72169f55b7f6c605712330b778ec3944f0eb5a557")) {
 		t.Fatalf("result: %x", result)
 	}
+	dataset := make([]uint32, 32*1024/4)
+	generateDataset(dataset, 0, cache)
+	if d, r := hashimotoFull(dataset, hash, 0); !bytes.Equal(d, digest) || !bytes.Equal(r, result) {
+		t.Fatalf("full dataset digest %x and result %x differ from light verification", d, r)
+	}
 	if cacheSize(0) != 16776896 || datasetSize(0) != 1073739904 {
 		t.Fatal("incorrect Ethash sizes")
 	}

@@ -1,10 +1,11 @@
 on:
   push:
     branches:
-      - master
+      - qkc
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     branches:
-      - master
+      - qkc
   workflow_dispatch:
 
 # Free runner capacity by cancelling superseded PR runs.
@@ -15,7 +16,9 @@ concurrency:
 jobs:
   lint:
     name: Lint
-    runs-on: [self-hosted-ghr, size-s-x64]
+    # All other jobs depend on lint, directly or through test.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
       with:
@@ -30,8 +33,12 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v5
       with:
-        go-version: 1.27
-        cache: false
+        # golangci-lint 2.13.1 cannot read Go 1.27's v5 export data.
+        go-version: '1.26'
+        cache: true
+        cache-dependency-path: |
+          go.sum
+          cmd/keeper/go.sum
 
     - name: Run linters
       run: |
@@ -42,25 +49,7 @@ jobs:
   keeper:
     name: Keeper Builds
     needs: test
-    runs-on: [self-hosted-ghr, size-l-x64]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.27'
-          cache: false
-
-      - name: Build
-        run: go run build/ci.go keeper
-
-  test-32bit:
-    name: "32bit tests"
-    needs: test
-    runs-on: [self-hosted-ghr, size-l-x64]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,20 +59,45 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.27'
-          cache: false
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            cmd/keeper/go.sum
+
+      - name: Build
+        run: go run build/ci.go keeper
+
+  test-32bit:
+    name: "32bit tests"
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            cmd/keeper/go.sum
 
       - name: Install cross toolchain
         run: |
           sudo apt-get update
           sudo apt-get -yq --no-install-suggests --no-install-recommends install gcc-multilib
 
-      - name: Build
-        run: go run build/ci.go test -arch 386 -short -p 8
+      - name: Run tests
+        # Limit CPU contention on 386 for tests with short RPC deadlines.
+        run: go run build/ci.go test -arch 386 -short -p 4 -skipfile .github/ci-tests.json
 
   test:
     name: Test
     needs: lint
-    runs-on: [self-hosted-ghr, size-l-x64]
+    runs-on: ubuntu-latest
     strategy:
       matrix:
         go:
@@ -98,28 +112,22 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go }}
-          cache: false
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            cmd/keeper/go.sum
 
       - name: Run tests
-        run: go run build/ci.go test -p 8
+        # Run the remaining long tests on the first Go version only.
+        run: >-
+          go run build/ci.go test -p 8 -skipfile .github/ci-tests.json
+          -short=${{ strategy.job-index != 0 }}
 
-  windows:
-    name: Windows ${{ matrix.arch }}
+  execution-spec-tests:
+    name: Execution spec tests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/qkc'
     needs: lint
-    runs-on: [self-hosted, windows, x64]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            mingw: 'C:\msys64\mingw64'
-            test: true
-          - arch: '386'
-            mingw: 'C:\msys64\mingw32'
-            test: false
-    env:
-      GETH_MINGW: ${{ matrix.mingw }}
-      GETH_CC: ${{ matrix.mingw }}\bin\gcc.exe
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -129,7 +137,56 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.27'
-          cache: false
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            cmd/keeper/go.sum
+
+      - name: Run tests
+        run: go run build/ci.go test -p 8 ./tests
+
+  windows:
+    name: Windows ${{ matrix.arch }}
+    needs: lint
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            mingw: 'C:\msys64\mingw64'
+            gcc: mingw-w64-x86_64-gcc
+            test: true
+          - arch: '386'
+            mingw: 'C:\msys64\mingw32'
+            gcc: mingw-w64-i686-gcc
+            test: false
+    env:
+      GETH_MINGW: ${{ matrix.mingw }}
+      GETH_CC: ${{ matrix.mingw }}\bin\gcc.exe
+    steps:
+      - name: Preserve LF line endings
+        shell: cmd
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: ${{ matrix.test }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            cmd/keeper/go.sum
+
+      - name: Install MinGW compiler
+        shell: cmd
+        run: C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --needed --noconfirm ${{ matrix.gcc }}"
 
       - name: Build
         shell: cmd
@@ -142,4 +199,7 @@ jobs:
         shell: cmd
         run: |
           set PATH=%GETH_MINGW%\bin;%PATH%
-          go run build/ci.go test -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 8
+          go run build/ci.go test -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 8 -skipfile .github/ci-tests.json
+          if errorlevel 1 exit /b 1
+          rem Only rawdb's TestRandom is slow. Keep the other two on Windows.
+          go run build/ci.go test -cc %GETH_CC% -short -p 8 ./core/vm ./trie -run "^TestRandom$"

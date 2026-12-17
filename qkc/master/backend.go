@@ -340,7 +340,7 @@ func (b *Backend) Protocols() []p2p.Protocol {
 
 // RootTip supplies the current local head for p2pService's HELLO message after
 // its Ready check. Unlike the identity in ENR, this head changes as blocks arrive.
-func (backend *Backend) RootTip() *qkctypes.RootBlockHeader { return backend.chain.RootTip() }
+func (b *Backend) RootTip() *qkctypes.RootBlockHeader { return b.chain.RootTip() }
 
 // AddShardBlockHeader routes slave validation reports to the root chain.
 func (b *Backend) AddShardBlockHeader(chainID *big.Int, header *coretypes.Header, amount *uint256.Int) error {

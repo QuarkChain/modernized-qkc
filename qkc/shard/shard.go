@@ -30,9 +30,12 @@ import (
 	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/miner"
+	"github.com/ethereum/go-ethereum/qkc"
 	"github.com/ethereum/go-ethereum/qkc/mining"
+	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/rawdb"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/holiman/uint256"
 	"golang.org/x/sync/errgroup"
 )
@@ -184,8 +187,8 @@ func (s *Shard) BroadcastXShardTxList(ctx context.Context, blockHash common.Hash
 // paths are:
 //
 //  1. After an error, the caller calls AddShardBlock again with the same block.
-//  2. Once root sync is added, it can call AddShardBlock for the shard blocks
-//     needed before importing a root block.
+//  2. Root sync retries the same pipeline for shard blocks needed before
+//     importing a root block, without broadcasting shard tips.
 //
 // Retry results by failed stage:
 //
@@ -210,6 +213,18 @@ func (s *Shard) BroadcastXShardTxList(ctx context.Context, blockHash common.Hash
 // unconfirmed range in a background loop, including failed mined blocks and
 // single-cluster setups where root-sync recovery cannot trigger a retry.
 func (s *Shard) AddShardBlock(ctx context.Context, block *types.Block) error {
+	return s.addShardBlock(ctx, block, true)
+}
+
+// AddShardBlockForRootSync completes a single block's import, cross-shard delivery
+// and master reporting without broadcasting its tip. Committed blocks are skipped.
+func (s *Shard) AddShardBlockForRootSync(ctx context.Context, block *types.Block) error {
+	return s.addShardBlock(ctx, block, false)
+}
+
+// addShardBlock shares the import and delivery pipeline. Root-driven backfill
+// disables tip broadcasts, matching pyquarkchain's add_block_list_for_sync.
+func (s *Shard) addShardBlock(ctx context.Context, block *types.Block, broadcastTip bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -226,6 +241,7 @@ func (s *Shard) AddShardBlock(ctx context.Context, block *types.Block) error {
 	if committed {
 		return nil
 	}
+	previousHead := s.CurrentBlock().Hash()
 	if err := s.chain.InsertShardBlock(block); err != nil {
 		// Log import failures here; ShardChain only returns errors to avoid duplicate logs.
 		log.Error("Failed to import shard block", "chain", s.chain.chain.Config().ChainID, "block", block.Hash(), "number", block.NumberU64(), "err", err)
@@ -262,6 +278,16 @@ func (s *Shard) AddShardBlock(ctx context.Context, block *types.Block) error {
 	if err := rawdb.WriteShardBlockCommit(s.chain.db, block.Hash()); err != nil {
 		log.Error("Failed to commit shard block delivery", "chain", s.chain.chain.Config().ChainID, "block", block.Hash(), "err", err)
 		return fmt.Errorf("commit block %x delivery: %w", block.Hash(), err)
+	}
+	if broadcastTip {
+		// Check and capture the same head so a concurrent import cannot substitute
+		// an uncommitted block or a root-backfill tip in this announcement.
+		s.chain.mu.Lock()
+		head, root := s.CurrentBlock(), s.chain.rootTip
+		s.chain.mu.Unlock()
+		if previousHead != head.Hash() && head.Hash() == block.Hash() {
+			s.broadcastNewTip(root, head)
+		}
 	}
 	return nil
 }
@@ -335,14 +361,89 @@ func (s *Shard) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 	return s.chain.GetUnconfirmedHeaderList()
 }
 
-// GetShardHeaders handles a peer's shard-header query.
-func (s *Shard) GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {
-	// TODO: Serve shard headers for the requested origin and range.
-	return nil, nil
+// broadcastNewTip sends the root/shard snapshot captured by the importer.
+// Network calls run without the chain lock; the network layer filters recipients.
+func (s *Shard) broadcastNewTip(root *qkctypes.RootBlockHeader, head *types.Header) {
+	if err := s.clusterClient.BroadcastNewTip(root, head); err != nil {
+		log.Warn("Failed to broadcast shard tip", "chain", s.chain.chain.Config().ChainID, "head", head.Hash(), "err", err)
+	}
 }
 
-// GetShardBlocks handles a peer's shard-block query.
+// GetShardHeaders serves canonical height/forward queries and hash-based reverse
+// ancestry queries on any branch. Skip counts omitted headers. Reads are best
+// effort across concurrent reorgs, matching the root query contract.
+func (s *Shard) GetShardHeaders(hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error) {
+	if limit == 0 || limit > 2*qkc.ShardBlockHeaderListLimit {
+		return nil, errors.New("invalid shard header limit")
+	}
+	if height != nil && (height.Sign() < 0 || hash != (common.Hash{})) {
+		return nil, errors.New("invalid shard header origin")
+	}
+	chain := s.chain.chain
+	var header *types.Header
+	if height != nil {
+		if !height.IsUint64() {
+			return nil, nil
+		}
+		header = chain.GetHeaderByNumber(height.Uint64())
+	} else {
+		header = chain.GetHeaderByHash(hash)
+		if header != nil && !reverse && chain.GetCanonicalHash(header.Number.Uint64()) != hash {
+			return nil, nil
+		}
+	}
+	var headers []*types.Header
+	// SSZ has one outer offset and one offset per RLP-encoded header.
+	size := uint64(4)
+	step := uint64(skip) + 1
+	// GetAncestor skips canonical ranges in constant time. Bound individual side
+	// branch reads too, so a large skip cannot cause billions of lookups.
+	remaining := uint64(2 * qkc.ShardBlockHeaderListLimit)
+	for header != nil && len(headers) < int(limit) {
+		encoded, err := rlp.EncodeToBytes(header)
+		if err != nil {
+			return nil, err
+		}
+		cost := uint64(4 + len(encoded))
+		if cost > uint64(wire.MaxP2PPayloadLen)-size {
+			break
+		}
+		headers = append(headers, header)
+		size += cost
+		number := header.Number.Uint64()
+		if reverse {
+			ancestor, n := chain.GetAncestor(header.Hash(), number, step, &remaining)
+			header = chain.GetHeader(ancestor, n)
+		} else {
+			next := number + step
+			if next <= number || next > chain.CurrentBlock().Number.Uint64() {
+				break
+			}
+			header = chain.GetHeaderByNumber(next)
+		}
+	}
+	return headers, nil
+}
+
+// GetShardBlocks looks up hashes on any stored branch, omitting missing blocks.
+// The response budget includes the SSZ outer and per-block list offsets.
 func (s *Shard) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) {
-	// TODO: Serve shard blocks matching the requested hashes.
-	return nil, nil
+	if len(hashes) > 2*qkc.ShardBlockBatchSize {
+		return nil, errors.New("too many shard block hashes")
+	}
+	blocks := make([]*types.Block, 0, len(hashes))
+	size := uint64(4)
+	for _, hash := range hashes {
+		block := s.chain.chain.GetBlockByHash(hash)
+		if block == nil {
+			continue
+		}
+		cost := uint64(4) + block.Size()
+		if cost > uint64(wire.MaxP2PPayloadLen)-size {
+			break
+		}
+		blocks = append(blocks, block)
+		size += cost
+	}
+	return blocks, nil
 }

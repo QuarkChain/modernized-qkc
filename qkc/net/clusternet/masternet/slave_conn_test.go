@@ -74,6 +74,7 @@ func newSlaveTestPair(t *testing.T, chainID *big.Int, handler SlaveHandler, peer
 	peer := conn.NewBaseConn(conn.Config{
 		Transport:   transport,
 		Serializers: conn.ClusterSerializers(),
+		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers:    peerHandlers,
 	})
 	t.Cleanup(func() { sc.Close(); peer.Close() })
@@ -390,6 +391,75 @@ func TestSlaveConnContextErrorsKeepConnection(t *testing.T) {
 			}
 			if err := sc.SendAddRootBlock(slaveTestContext(t), testRoot(0)); err != nil {
 				t.Fatalf("request after context error: %v", err)
+			}
+		})
+	}
+}
+
+func TestSlaveConnClosePeerDoesNotBlockRPC(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	backend := &closePeerBackend{
+		closed: make(chan uint64, 1),
+		beforeClose: func() {
+			close(entered)
+			<-release
+		},
+	}
+	sc, remote := newSlaveTestPair(t, big.NewInt(1), backend, map[byte]conn.TypedHandler{
+		byte(wire.ClusterOpDestroyVirtualConnRequest): func(wire.SSZMessage) (wire.SSZMessage, error) {
+			return &wire.DestroyVirtualConnResponse{}, nil
+		},
+	})
+	defer func() {
+		close(release)
+		sc.Close()
+		sc.WaitHandlers()
+	}()
+	if err := remote.SendCommand(byte(wire.ClusterOpClosePeerCommand), &wire.ClosePeerCommand{ClusterPeerID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := slaveTestContext(t)
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("ClosePeer handler did not start")
+	}
+	// Peer destruction can finish while a close handler is still pending.
+	if err := sc.SendDestroyVirtualConn(ctx, 7); err != nil {
+		t.Fatalf("destroy RPC blocked by ClosePeer handler: %v", err)
+	}
+}
+
+func TestSlaveConnRejectsInvalidClosePeer(t *testing.T) {
+	payload, err := (&wire.ClosePeerCommand{ClusterPeerID: 7}).MarshalSSZ()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		rpcID   uint64
+		payload []byte
+	}{
+		{"nonzero RPC ID", 1, payload},
+		{"truncated payload", 0, payload[:7]},
+		{"zero peer ID", 0, make([]byte, len(payload))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &closePeerBackend{closed: make(chan uint64, 1)}
+			sc, remote := newSlaveTestPair(t, big.NewInt(1), backend, nil)
+			if err := remote.WriteFrame(&wire.ClusterFrame{
+				Opcode: byte(wire.ClusterOpClosePeerCommand), RPCID: tc.rpcID, Payload: tc.payload,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-sc.WaitUntilClosed():
+				sc.WaitHandlers()
+			case <-slaveTestContext(t).Done():
+				t.Fatal("invalid ClosePeer command accepted")
+			}
+			if len(backend.closed) != 0 {
+				t.Fatal("invalid command reached backend")
 			}
 		})
 	}

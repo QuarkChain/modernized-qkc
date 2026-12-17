@@ -64,8 +64,8 @@ CoinbaseAmount = "0"
 EpochInterval = 3153600
 DecayFactor = "0.88"
 StakingEnabled = true
-WindowSize = 128
-StakePerBlock = "500000000000000000000000000000"
+WindowSize = 10
+StakePerBlock = "1000000000000000000"
 DiffDivider = 10
 
 [Eth.Genesis.Alloc."0x514b430000000000000000000000000000000002"]
