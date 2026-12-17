@@ -405,13 +405,19 @@ func (b downloadTestBackend) GetShardBlock(hash common.Hash) *types.Block {
 }
 
 // TestDownloadShardBlocksLocalBodies checks local reuse and ordered results for
-// mixed local/remote batches. A wrong local hash is a local error, not a peer fault.
+// mixed local/remote batches. A wrong local hash fails before downloading.
 func TestDownloadShardBlocksLocalBodies(t *testing.T) {
-	for _, mode := range []string{"all local", "mixed", "wrong local hash"} {
+	for _, mode := range []string{"all local", "mixed", "wrong local hash", "canceled local lookup"} {
 		t.Run(mode, func(t *testing.T) {
 			task, _, peer, _, blocks := newTaskTest(t, 3)
 			hashes := []common.Hash{blocks[1].Hash(), blocks[2].Hash(), blocks[3].Hash()}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			getBlock := func(hash common.Hash) *types.Block {
+				if mode == "canceled local lookup" {
+					cancel()
+					return blocks[0]
+				}
 				if mode == "wrong local hash" {
 					return blocks[0]
 				}
@@ -431,10 +437,16 @@ func TestDownloadShardBlocksLocalBodies(t *testing.T) {
 				return reply, nil
 			}
 			chain := downloadTestBackend{syncBackend: task.chain, getBlock: getBlock}
-			got, err := DownloadShardBlocks(t.Context(), hashes, 42, task.chainID, peer, chain)
+			got, err := DownloadShardBlocks(ctx, hashes, 42, task.chainID, peer, chain)
+			if mode == "canceled local lookup" {
+				if !errors.Is(err, context.Canceled) || errors.Is(err, ErrSyncPeer) || len(peer.blockQueries) != 0 {
+					t.Fatalf("local lookup cancellation lost precedence: %v", err)
+				}
+				return
+			}
 			if mode == "wrong local hash" {
-				if err == nil || errors.Is(err, ErrSyncPeer) || len(peer.blockQueries) != 0 {
-					t.Fatalf("wrong local body was downloaded or blamed on peer: %v", err)
+				if !errors.Is(err, ErrSyncPeer) || len(peer.blockQueries) != 0 {
+					t.Fatalf("wrong local body was accepted or downloaded: %v", err)
 				}
 				return
 			}

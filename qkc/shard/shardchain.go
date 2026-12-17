@@ -35,6 +35,14 @@ import (
 )
 
 var (
+	// ErrVerifyShardBlock marks root-reference validation failures, including
+	// failures reading previously stored state.
+	ErrVerifyShardBlock = errors.New("verify shard block")
+
+	// ErrInsertShardBlock marks core import failures in validation, execution or
+	// persistence. Canonical head updates are separate.
+	ErrInsertShardBlock = errors.New("insert shard block")
+
 	// ErrClusterStateInconsistency marks failures of guarantees that other cluster
 	// components must establish before calling ShardChain. These defensive
 	// checks should never fail here; a failure means an upstream guarantee was
@@ -322,7 +330,7 @@ func (c *ShardChain) InsertShardBlock(block *types.Block) error {
 	}
 	prevRoot, err := c.validateRootReference(block.Header(), parent)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrVerifyShardBlock, err)
 	}
 
 	updateHead, err := c.shouldUpdateHead(block.Header(), prevRoot, rootTip)
@@ -331,7 +339,7 @@ func (c *ShardChain) InsertShardBlock(block *types.Block) error {
 	}
 	// post cross shard execution will be validated in InsertBlockWithoutSetHead
 	if _, err := c.chain.InsertBlockWithoutSetHead(context.Background(), block, false); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrInsertShardBlock, err)
 	}
 	if updateHead {
 		if _, err := c.chain.SetCanonical(block); err != nil {

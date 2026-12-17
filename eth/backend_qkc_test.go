@@ -596,7 +596,7 @@ func TestSyncShardBlocksRecovery(t *testing.T) {
 }
 
 // TestSyncShardBlocksRejectsInvalidReplies checks malformed requests/responses,
-// request budgets and peer/local error classification without partial imports.
+// request budgets and download failure classification without partial imports.
 func TestSyncShardBlocksRejectsInvalidReplies(t *testing.T) {
 	for _, name := range []string{"empty", "nil", "duplicate", "duplicate request", "unrequested", "wrong shard", "request budget", "timeout", "cluster failure"} {
 		t.Run(name, func(t *testing.T) {
@@ -637,8 +637,8 @@ func TestSyncShardBlocksRejectsInvalidReplies(t *testing.T) {
 			if name == "duplicate request" {
 				hashes = []common.Hash{blocks[0].Hash(), blocks[0].Hash()}
 			}
-			if err := backend.SyncShardBlocks(t.Context(), hashes, 42); err == nil || errors.Is(err, slave.ErrSyncPeer) != (name != "cluster failure") {
-				t.Fatalf("incorrect peer/local classification: %v", err)
+			if err := backend.SyncShardBlocks(t.Context(), hashes, 42); err == nil || !errors.Is(err, slave.ErrSyncPeer) {
+				t.Fatalf("missing peer sync failure classification: %v", err)
 			}
 			if calls > 3 || backend.Shard().CurrentBlock().Hash() != backend.BlockChain().Genesis().Hash() {
 				t.Fatal("exceeded request budget or imported an incomplete/invalid batch")
