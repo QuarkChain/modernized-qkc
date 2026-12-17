@@ -123,7 +123,6 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 		Serializers: conn.ClusterSerializers(),
 		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
-			byte(wire.ClusterOpSyncShardBlocksRequest): mc.handleSyncShardBlocks,
 			// Handlers process received requests only.
 			// Communication layer.
 			byte(wire.ClusterOpPing):                      mc.handlePing,
@@ -132,6 +131,7 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 			byte(wire.ClusterOpDestroyVirtualConnRequest): mc.handleDestroyVirtualConn,
 
 			// Business layer.
+			byte(wire.ClusterOpSyncShardBlocksRequest):       mc.handleSyncShardBlocks,
 			byte(wire.ClusterOpAddRootBlockRequest):          mc.handleAddRootBlock,
 			byte(wire.ClusterOpGetRootChainStakesRequest):    mc.handleGetRootChainStakes,
 			byte(wire.ClusterOpGetUnconfirmedHeadersRequest): mc.handleGetUnconfirmedHeaders,

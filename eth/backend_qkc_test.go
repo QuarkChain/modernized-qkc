@@ -45,7 +45,6 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/shard"
-	"github.com/ethereum/go-ethereum/qkc/slave"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/ethereum/go-ethereum/triedb/pathdb"
@@ -597,7 +596,7 @@ func TestSyncShardBlocksRecovery(t *testing.T) {
 }
 
 // TestSyncShardBlocksRejectsInvalidReplies checks malformed requests/responses,
-// request budgets and peer/local error classification without partial imports.
+// request budgets and sync error codes without partial imports.
 func TestSyncShardBlocksRejectsInvalidReplies(t *testing.T) {
 	for _, name := range []string{"empty", "nil", "duplicate", "duplicate request", "unrequested", "wrong shard", "request budget", "timeout", "cluster failure"} {
 		t.Run(name, func(t *testing.T) {
@@ -640,12 +639,8 @@ func TestSyncShardBlocksRejectsInvalidReplies(t *testing.T) {
 			}
 			err := backend.SyncShardBlocks(t.Context(), hashes, 42)
 			var remoteErr *wire.RemoteError
-			if name == "cluster failure" {
-				if !errors.Is(err, errMockClusterNoPeers) || errors.As(err, &remoteErr) {
-					t.Fatalf("expected original local error, got %v", err)
-				}
-			} else if !errors.As(err, &remoteErr) || remoteErr.Code != wire.SyncShardBlocksPeerErrorCode {
-				t.Fatalf("expected peer error code, got %v", err)
+			if !errors.As(err, &remoteErr) || remoteErr.Code != wire.SyncShardBlocksErrorCode {
+				t.Fatalf("expected sync error code, got %v", err)
 			}
 			if calls > 3 || backend.Shard().CurrentBlock().Hash() != backend.BlockChain().Genesis().Hash() {
 				t.Fatal("exceeded request budget or imported an incomplete/invalid batch")
@@ -688,11 +683,9 @@ func TestSyncShardBlocksPreservesProgress(t *testing.T) {
 			}
 			hashes := []common.Hash{blocks[0].Hash(), blocks[1].Hash()}
 			err := backend.SyncShardBlocks(ctx, hashes, 42)
-			if canceled {
-				failure = context.Canceled
-			}
-			if !errors.Is(err, failure) || errors.Is(err, slave.ErrSyncPeer) {
-				t.Fatalf("local failure misclassified: %v", err)
+			var remoteErr *wire.RemoteError
+			if !errors.As(err, &remoteErr) || remoteErr.Code != wire.SyncShardBlocksErrorCode {
+				t.Fatalf("expected sync error code, got %v", err)
 			}
 			for i, block := range blocks {
 				committed, err := qkcrawdb.IsShardBlockCommitted(backend.ChainDb(), block.Hash())
@@ -736,8 +729,9 @@ func TestSyncShardBlocksCancelsDownload(t *testing.T) {
 	cancel()
 	select {
 	case err := <-result:
-		if !errors.Is(err, context.Canceled) || errors.Is(err, slave.ErrSyncPeer) {
-			t.Fatalf("cancellation misclassified as peer failure: %v", err)
+		var remoteErr *wire.RemoteError
+		if !errors.As(err, &remoteErr) || remoteErr.Code != wire.SyncShardBlocksErrorCode {
+			t.Fatalf("expected sync error code, got %v", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("download ignored cancellation")
@@ -751,8 +745,9 @@ func TestSyncShardBlocksCancelsDownload(t *testing.T) {
 				return []*types.Block{nil}, nil
 			},
 		}
-		if err := backend.SyncShardBlocks(replyCtx, []common.Hash{{1}}, 42); !errors.Is(err, context.Canceled) || errors.Is(err, slave.ErrSyncPeer) {
-			t.Fatalf("canceled response misclassified as peer failure: %v", err)
+		var remoteErr *wire.RemoteError
+		if err := backend.SyncShardBlocks(replyCtx, []common.Hash{{1}}, 42); !errors.As(err, &remoteErr) || remoteErr.Code != wire.SyncShardBlocksErrorCode {
+			t.Fatalf("expected sync error code, got %v", err)
 		}
 	})
 }

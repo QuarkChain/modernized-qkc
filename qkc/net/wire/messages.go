@@ -34,15 +34,6 @@ import (
 // objects, SSZ for QKC root objects.
 type Data []byte
 
-type SyncShardBlocksRequest struct {
-	Hashes        []common.Hash `ssz-max:"2147483647"`
-	ClusterPeerID uint64
-}
-
-type SyncShardBlocksResponse struct {
-	ErrorCode uint32
-}
-
 // =============================================================================
 // §1  Internal cluster messages (Master↔slave, slave↔slave)
 // =============================================================================
@@ -164,6 +155,18 @@ type GetUnconfirmedHeadersRequest struct{}
 type GetUnconfirmedHeadersResponse struct {
 	ErrorCode  uint32
 	HeaderList []Data `ssz-max:"2147483647"`
+}
+
+// SyncShardBlocksRequest (opcode 0x95) asks a slave to sync shard blocks
+// with the given hashes from the specified cluster peer.
+type SyncShardBlocksRequest struct {
+	Hashes        []common.Hash `ssz-max:"2147483647"`
+	ClusterPeerID uint64
+}
+
+// SyncShardBlocksResponse (opcode 0x96) reports the shard block sync result.
+type SyncShardBlocksResponse struct {
+	ErrorCode uint32
 }
 
 // GetRootChainStakesRequest asks a chain for the stakes recorded for Address
