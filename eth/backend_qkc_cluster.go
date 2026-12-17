@@ -80,17 +80,11 @@ func (s *Ethereum) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) 
 // Hashes must be ordered parent before child. Success includes
 // cross-shard delivery and master acknowledgement of every block's report.
 // Stored blocks are reused, and root-driven backfill does not broadcast tips.
-// The backend logs all sync errors and maps them to a response code so that
-// sync failures do not close the
-// shared MasterConn. The network owner drains this synchronous handler before
+// The backend logs errors from slave.SyncShardBlocks and maps them to a response
+// code so sync failures do not close the shared MasterConn. Precondition errors
+// are returned unchanged. The network owner drains this synchronous handler before
 // releasing shard resources; ctx controls request cancellation.
-func (s *Ethereum) SyncShardBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) (err error) {
-	defer func() {
-		if err != nil {
-			log.Warn("Failed to sync shard blocks", "peer", peerID, "err", err)
-			err = &wire.RemoteError{Code: wire.SyncShardBlocksErrorCode}
-		}
-	}()
+func (s *Ethereum) SyncShardBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -100,7 +94,11 @@ func (s *Ethereum) SyncShardBlocks(ctx context.Context, hashes []common.Hash, pe
 	if s.shard.RootTip() == (common.Hash{}) {
 		return shard.ErrRootChainUninitialized
 	}
-	return slave.SyncShardBlocks(ctx, hashes, peerID, s.blockchain.Config().ChainID, s.clusterClient, s.shard)
+	if err := slave.SyncShardBlocks(ctx, hashes, peerID, s.blockchain.Config().ChainID, s.clusterClient, s.shard); err != nil {
+		log.Warn("Failed to sync shard blocks", "peer", peerID, "err", err)
+		return &wire.RemoteError{Code: wire.SyncShardBlocksErrorCode}
+	}
+	return nil
 }
 
 func (s *Ethereum) HandleNewTip(peerID uint64, _ *qkctypes.RootBlockHeader, shardTip *types.Header) error {
