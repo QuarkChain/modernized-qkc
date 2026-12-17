@@ -666,7 +666,7 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 		shardHashes = append(shardHashes, genesis.Hash)
 		// The slave rejects work until it has received its root checkpoint.
 		var work struct{ SealHash common.Hash }
-		call(endpoint, "qkc_getWork", &work, common.Address{19: byte(i + 1)})
+		call(endpoint, "shard_getWork", &work, common.Address{19: byte(i + 1)})
 		if work.SealHash == (common.Hash{}) {
 			t.Fatalf("slave %d returned empty mining work", chainID)
 		}

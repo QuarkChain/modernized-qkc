@@ -132,6 +132,7 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 			byte(wire.ClusterOpDestroyVirtualConnRequest): mc.handleDestroyVirtualConn,
 
 			// Business layer.
+			byte(wire.ClusterOpSyncShardBlocksRequest):       mc.handleSyncShardBlocks,
 			byte(wire.ClusterOpAddRootBlockRequest):          mc.handleAddRootBlock,
 			byte(wire.ClusterOpGetRootChainStakesRequest):    mc.handleGetRootChainStakes,
 			byte(wire.ClusterOpGetUnconfirmedHeadersRequest): mc.handleGetUnconfirmedHeaders,

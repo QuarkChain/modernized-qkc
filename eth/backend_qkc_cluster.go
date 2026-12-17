@@ -23,6 +23,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/shard"
@@ -79,9 +80,9 @@ func (s *Ethereum) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) 
 // Hashes must be ordered parent before child. Success includes
 // cross-shard delivery and master acknowledgement of every block's report.
 // Stored blocks are reused, and root-driven backfill does not broadcast tips.
-// The backend maps slave.ErrSyncPeer to a response code and preserves local
-// errors. A peer sync failure must not close the
-// shared MasterConn. The network owner drains this synchronous handler before
+// The backend logs errors from slave.SyncShardBlocks and maps them to a response
+// code so sync failures do not close the shared MasterConn. Precondition errors
+// are returned unchanged. The network owner drains this synchronous handler before
 // releasing shard resources; ctx controls request cancellation.
 func (s *Ethereum) SyncShardBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) error {
 	if err := ctx.Err(); err != nil {
@@ -93,15 +94,11 @@ func (s *Ethereum) SyncShardBlocks(ctx context.Context, hashes []common.Hash, pe
 	if s.shard.RootTip() == (common.Hash{}) {
 		return shard.ErrRootChainUninitialized
 	}
-	// TODO(sync): Complete peer/local error classification in slave.SyncShardBlocks:
-	// download failures and invalid peer blocks must wrap slave.ErrSyncPeer;
-	// local storage, cross-shard delivery and report failures must remain ordinary
-	// errors. Misclassified peer failures currently close the shared cluster TCP.
-	err := slave.SyncShardBlocks(ctx, hashes, peerID, s.blockchain.Config().ChainID, s.clusterClient, s.shard)
-	if errors.Is(err, slave.ErrSyncPeer) {
-		return &wire.RemoteError{Code: wire.SyncShardBlocksPeerErrorCode}
+	if err := slave.SyncShardBlocks(ctx, hashes, peerID, s.blockchain.Config().ChainID, s.clusterClient, s.shard); err != nil {
+		log.Warn("Failed to sync shard blocks", "peer", peerID, "err", err)
+		return &wire.RemoteError{Code: wire.SyncShardBlocksErrorCode}
 	}
-	return err
+	return nil
 }
 
 func (s *Ethereum) HandleNewTip(peerID uint64, _ *qkctypes.RootBlockHeader, shardTip *types.Header) error {
