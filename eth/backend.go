@@ -506,7 +506,7 @@ func makeExtraData(extra []byte) []byte {
 func (s *Ethereum) APIs() []rpc.API {
 	apis := ethapi.GetAPIs(s.APIBackend)
 	if s.enableMiningRPC {
-		apis = append(apis, rpc.API{Namespace: "qkc", Service: &qkcMiningAPI{s}})
+		apis = append(apis, rpc.API{Namespace: "shard", Service: &shardMiningAPI{s}})
 	}
 
 	// Append all the local APIs and return

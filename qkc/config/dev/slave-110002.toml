@@ -15,7 +15,7 @@ SimulatedBlockTime = 3
 IPCPath = "qkc-shard-110002.ipc"
 HTTPHost = "127.0.0.1"
 HTTPPort = 18546
-HTTPModules = ["eth", "net", "web3", "qkc"]
+HTTPModules = ["eth", "net", "web3", "shard"]
 
 # Disable peer listening, dialing, and discovery. NAT may still query the local gateway.
 [Node.P2P]

@@ -186,7 +186,7 @@ func (api *testMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _ com
 }
 
 func TestMineShardLoop(t *testing.T) {
-	checkMineLoop(t, "qkc", common.Address{})
+	checkMineLoop(t, "shard", common.Address{})
 }
 
 func TestMineFutureWork(t *testing.T) {
@@ -195,14 +195,14 @@ func TestMineFutureWork(t *testing.T) {
 		api.round.Store(1) // Skip the simulated stale submission.
 		server := rpc.NewServer()
 		defer server.Stop()
-		if err := server.RegisterName("qkc", api); err != nil {
+		if err := server.RegisterName("shard", api); err != nil {
 			t.Fatal(err)
 		}
 		client := rpc.DialInProc(server)
 		defer client.Close()
 		pow := &posw.PoSW{EthashVerifier: posw.NewEthashVerifier()}
 		defer pow.Close()
-		miner := rpcMiner{client: client, pow: pow, namespace: "qkc", output: io.Discard}
+		miner := rpcMiner{client: client, pow: pow, namespace: "shard", output: io.Discard}
 
 		// A parent at the 15-second limit makes its child too early to import.
 		work, err := miner.getWork(t.Context())

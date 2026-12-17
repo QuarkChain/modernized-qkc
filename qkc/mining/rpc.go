@@ -43,7 +43,7 @@ func RPCError(err, notReady error) error {
 	return err
 }
 
-// RPCMiningWork is the JSON-RPC result of qkc_getWork and root_getWork.
+// RPCMiningWork is the JSON-RPC result of shard_getWork and root_getWork.
 // Shards return the effective difficulty. Roots return the base difficulty
 // and an optional divider for the authorized PoSW signer.
 type RPCMiningWork struct {

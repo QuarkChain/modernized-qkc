@@ -41,9 +41,9 @@ set `EnableMiningRPC = true` under `[Node]` in that node's TOML. The dev preset
 enables them on the master and both shards. This setting is independent of
 `StartLocalMining`.
 
-For HTTP access, include `root` in the master's `HTTPModules` or `qkc` in
-the shard's `HTTPModules` under `[Node]`. Both dev shards include `qkc`,
-which Geth omits by default.
+For HTTP access, include `root` in the master's `HTTPModules` or `shard` in
+the shard's `HTTPModules` under `[Node]`, as the dev preset does. For WebSocket
+access, use the same namespaces in `WSModules`.
 
 Anyone with access to the mining RPCs can choose a reward address and submit work.
 Fetch and submit work on the same node because it caches candidates in memory.
@@ -67,10 +67,14 @@ Unsigned work uses the base difficulty. An authorized signer can sign the raw
 
 ### Shard mining RPC
 
+When upgrading, switch miners from `qkc_getWork` and `qkc_submitWork` to
+`shard_getWork` and `shard_submitWork`. Nodes no longer accept the old method
+names. Include `shard` in any custom HTTP or WebSocket module lists used for mining.
+
 | RPC | Parameters and result |
 | --- | --- |
-| `qkc_getWork` | `[coinbase?]` returns `sealHash`, `number`, `difficulty`, and `time`. The difficulty already includes any PoSW discount. |
-| `qkc_submitWork` | `[sealHash, nonce, mixHash]` returns `true` when the shard imports the block. Check root confirmation separately. |
+| `shard_getWork` | `[coinbase?]` returns `sealHash`, `number`, `difficulty`, and `time`. The difficulty already includes any PoSW discount. |
+| `shard_submitWork` | `[sealHash, nonce, mixHash]` returns `true` when the shard imports the block. Check root confirmation separately. |
 
 ### CPU test client
 

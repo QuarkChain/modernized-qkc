@@ -88,7 +88,7 @@ func runMine(ctx *cli.Context) error {
 		parsed := common.HexToAddress(address)
 		coinbase = &parsed
 	}
-	namespace := "qkc"
+	namespace := "shard"
 	if root {
 		namespace = "root"
 	}
