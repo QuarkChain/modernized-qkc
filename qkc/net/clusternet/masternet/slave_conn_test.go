@@ -421,6 +421,44 @@ func TestSlaveConnContextErrorsKeepConnection(t *testing.T) {
 	}
 }
 
+type peerMessageHandledHandler struct {
+	testutil.SlaveHandlerAdapter
+	done chan uint64
+}
+
+func (h *peerMessageHandledHandler) PeerMessageHandled(peerID uint64, chainID *big.Int) {
+	if chainID.Cmp(big.NewInt(3)) == 0 {
+		h.done <- peerID
+	}
+}
+
+func TestSlaveConnPeerMessageHandled(t *testing.T) {
+	handler := &peerMessageHandledHandler{done: make(chan uint64, 1)}
+	sc, remote := newSlaveTestPair(t, big.NewInt(3), handler, nil)
+	ctx := slaveTestContext(t)
+	send := func(id uint64) {
+		t.Helper()
+		if err := remote.SendCommand(byte(wire.ClusterOpPeerMessageHandledCommand), &wire.PeerMessageHandledCommand{ClusterPeerID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(7)
+	select {
+	case id := <-handler.done:
+		if id != 7 {
+			t.Fatalf("completion for peer %d, want 7", id)
+		}
+	case <-ctx.Done():
+		t.Fatal("missing completion from shard 3")
+	}
+	send(0)
+	select {
+	case <-sc.WaitUntilClosed():
+	case <-ctx.Done():
+		t.Fatal("accepted completion without a peer ID")
+	}
+}
+
 func TestSlaveConnClosePeerDoesNotBlockRPC(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	backend := &closePeerBackend{

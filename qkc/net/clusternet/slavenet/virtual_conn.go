@@ -86,17 +86,29 @@ func NewVirtualConn(cfg VirtualConnConfig) (*VirtualConn, error) {
 	peer := &VirtualConn{transport: newVirtualTransport(cfg.ClusterPeerID, cfg.MasterConn), handler: cfg.Handler}
 	peer.BaseConn = conn.NewBaseConn(conn.Config{
 		Transport:   peer.transport,
-		Serializers: conn.P2PSerializers(),
-		NonRPCOps:   conn.P2PNonRPCOps(),
+		Serializers: conn.ShardP2PSerializers(),
+		NonRPCOps:   conn.ShardP2PNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
-			byte(wire.CommandOpNewTip):                 peer.handleNewTip,
-			byte(wire.CommandOpNewTransactions):        peer.handleNewTransactions,
-			byte(wire.CommandOpGetShardHeadersRequest): peer.handleGetShardHeaders,
-			byte(wire.CommandOpGetShardBlocksRequest):  peer.handleGetShardBlocks,
+			byte(wire.CommandOpNewTip):                 peer.withHandledNotification(peer.handleNewTip),
+			byte(wire.CommandOpNewTransactions):        peer.withHandledNotification(peer.handleNewTransactions),
+			byte(wire.CommandOpGetShardHeadersRequest): peer.withHandledNotification(peer.handleGetShardHeaders),
+			byte(wire.CommandOpGetShardBlocksRequest):  peer.withHandledNotification(peer.handleGetShardBlocks),
 		},
 		Logger: cfg.Logger,
 	})
 	return peer, nil
+}
+
+// withHandledNotification releases the peer reader after a successful request or broadcast.
+// BaseConn writes the RPC reply separately. Handler errors close the route.
+func (peer *VirtualConn) withHandledNotification(handler conn.TypedHandler) conn.TypedHandler {
+	return func(req wire.SSZMessage) (wire.SSZMessage, error) {
+		resp, err := handler(req)
+		if err != nil || peer.IsClosed() {
+			return resp, err
+		}
+		return resp, peer.transport.masterConn.SendPeerMessageHandled(peer.ClusterPeerID())
+	}
 }
 
 func (peer *VirtualConn) ClusterPeerID() uint64 { return peer.transport.clusterPeerID }
@@ -115,8 +127,7 @@ func (peer *VirtualConn) tipSnapshot() peerTip {
 // HandleFrame queues a frame already routed by MasterConn without executing
 // business logic or blocking its reader. The caller transfers ownership of the
 // frame and its payload.
-// The FIFO is unbounded, as in the original virtual transport; ingress work
-// limits must be supplied by the connection owner.
+// Master waits for completion of requests and broadcasts, but not responses.
 func (peer *VirtualConn) HandleFrame(frame *wire.ClusterFrame) error {
 	return peer.transport.receive(frame)
 }

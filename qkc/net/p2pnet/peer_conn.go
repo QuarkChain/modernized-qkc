@@ -22,11 +22,13 @@ import (
 	"fmt"
 	"math/big"
 	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
+	"github.com/ethereum/go-ethereum/qkc"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
@@ -34,6 +36,9 @@ import (
 )
 
 const (
+	// Maximum wait for a slave to handle a peer request or broadcast.
+	inboundFrameTimeout = time.Minute
+
 	// Both limits include the frame being written. Allow bursts of tip and
 	// transaction broadcasts while a large shard response is in flight.
 	maxQueuedPeerFrames = 512
@@ -45,9 +50,15 @@ const (
 
 var errPeerQueueFull = errors.New("peer send queue full")
 
-// PeerHandler handles root-chain traffic and forwards shard frames from peers. Calls may
-// run concurrently. A returned error closes the peer connection. peerID is the
-// locally assigned cluster peer ID.
+// shardSerializers is keyed by request and broadcast opcodes. Each RPC entry
+// also specifies the response opcode expected from the other side.
+var shardSerializers = conn.ShardP2PSerializers()
+
+// PeerHandler handles root-chain traffic and forwards shard frames from peers.
+// Post-handshake messages run serially per peer. The initial HELLO tip callback
+// may run concurrently. Handlers must not wait for another inbound message
+// from the same peer. A returned error closes the peer connection.
+// peerID is the locally assigned cluster peer ID.
 // Retrieval handlers may return fewer items than requested. Business services
 // must bound lookup work and response bytes while gathering items, accounting
 // for the complete wire message, including SSZ offsets and the root tip.
@@ -87,6 +98,14 @@ type PeerConn struct {
 	tipMu   sync.RWMutex
 	lastTip *qkctypes.RootBlockHeader
 
+	// ingressMu protects the single inbound wait and all outbound shard RPCs.
+	ingressMu sync.Mutex
+	// Inbound requests and broadcasts wait for the slave to finish handling them.
+	waitingChain   *big.Int
+	messageHandled chan struct{}
+	// Outbound shard RPCs initiated by our slaves await matching peer responses.
+	pendingShardRPCs map[shardResponse]*time.Timer
+
 	sendMu    sync.Mutex
 	sendQueue chan *wire.P2PFrame
 	sendBytes int
@@ -110,54 +129,24 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 		return nil, err
 	}
 	peer := &PeerConn{
-		remoteID:      cfg.Remote.ID(),
-		clusterPeerID: cfg.ClusterPeerID,
-		handler:       cfg.Handler,
-		sendQueue:     make(chan *wire.P2PFrame, maxQueuedPeerFrames),
+		pendingShardRPCs: make(map[shardResponse]*time.Timer),
+		remoteID:         cfg.Remote.ID(),
+		clusterPeerID:    cfg.ClusterPeerID,
+		handler:          cfg.Handler,
+		sendQueue:        make(chan *wire.P2PFrame, maxQueuedPeerFrames),
 	}
-	serializers := conn.P2PSerializers()
-	nonRPCOps := conn.P2PNonRPCOps()
-	forwardOpcodes := make(map[byte]struct{}, 2*len(serializers))
-	for opcode, serializer := range serializers {
-		forwardOpcodes[opcode] = struct{}{}
-		if _, nonRPC := nonRPCOps[opcode]; !nonRPC {
-			forwardOpcodes[serializer.ResponseOpCode] = struct{}{}
-		}
-	}
-	// TODO: Bound inbound root-chain work from external peers without blocking
-	// RPC response matching or shard forwarding.
 	peer.BaseConn = conn.NewBaseConn(conn.Config{
-		Transport:   transport,
-		Serializers: serializers,
-		NonRPCOps:   nonRPCOps,
+		Transport:      transport,
+		SerialDispatch: true,
+		Serializers:    conn.RootP2PSerializers(),
+		NonRPCOps:      conn.RootP2PNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
 			byte(wire.CommandOpNewTip):                peer.handleNewTip,
 			byte(wire.CommandOpGetRootHeadersRequest): peer.handleGetRootHeaders,
 			byte(wire.CommandOpGetRootBlocksRequest):  peer.handleGetRootBlocks,
 		},
-		Forwarder: func(value wire.Frame) bool {
-			frame := value.(*wire.P2PFrame)
-			if frame.ChainID.Sign() == 0 {
-				return false
-			}
-			if _, ok := forwardOpcodes[frame.Opcode]; !ok {
-				peer.Logger().Warn("unsupported P2P opcode", "peer", peer.remoteID, "opcode", frame.Opcode)
-				peer.Close()
-				return true
-			}
-			forwarded := &wire.ClusterFrame{
-				ClusterPeerID: peer.clusterPeerID,
-				Opcode:        frame.Opcode,
-				RPCID:         frame.RPCID,
-				Payload:       frame.Payload,
-			}
-			if err := peer.handler.ForwardToSlave(frame.ChainID, forwarded); err != nil {
-				peer.Logger().Warn("peer frame forwarding failed", "peer", peer.remoteID, "err", err)
-				peer.Close()
-			}
-			return true
-		},
-		Logger: cfg.Logger,
+		Forwarder: peer.forwardFrame,
+		Logger:    cfg.Logger,
 	})
 	return peer, nil
 }
@@ -198,7 +187,122 @@ func (peer *PeerConn) updateRootTip(rootTip *qkctypes.RootBlockHeader) {
 	}
 }
 
-// -- Send to external peer (P2P) ----------------------------------------------
+// -- Forward shard traffic between the peer and slaves ------------------------
+
+// forwardFrame runs on the external peer's reader. It returns false for
+// root-chain traffic so BaseConn handles it serially. A shard request or
+// broadcast pauses reads for this entire peer, including other chains.
+func (peer *PeerConn) forwardFrame(value wire.Frame) bool {
+	frame := value.(*wire.P2PFrame)
+	if frame.ChainID.Sign() == 0 {
+		return false
+	}
+
+	// 1. Requests and broadcasts from the peer need a slave notification.
+	// A response must match a request our slave sent via sendLoop.
+	var done chan struct{}
+	if shardSerializers[frame.Opcode] != nil {
+		// Arm the wait before forwarding. The slave can finish during the write.
+		done = make(chan struct{})
+		peer.ingressMu.Lock()
+		peer.waitingChain, peer.messageHandled = frame.ChainID, done
+		peer.ingressMu.Unlock()
+	} else if !peer.consumeShardResponse(frame) {
+		peer.Logger().Warn("unexpected shard frame", "peer", peer.remoteID, "chain", frame.ChainID, "opcode", frame.Opcode, "rpcid", frame.RPCID)
+		peer.Close()
+		return true
+	}
+
+	// 2. Forward the payload unchanged to the slave selected by the chain ID.
+	err := peer.handler.ForwardToSlave(frame.ChainID, &wire.ClusterFrame{
+		ClusterPeerID: peer.clusterPeerID,
+		Opcode:        frame.Opcode,
+		RPCID:         frame.RPCID,
+		Payload:       frame.Payload,
+	})
+	if err != nil {
+		peer.Logger().Warn("peer frame forwarding failed", "peer", peer.remoteID, "err", err)
+		peer.Close()
+	} else if done != nil {
+		// 3. Wait for PeerMessageHandled only for requests and broadcasts.
+		// Matched responses let the reader continue as soon as forwarding succeeds.
+		select {
+		case <-done:
+		case <-peer.WaitUntilClosed():
+		case <-time.After(inboundFrameTimeout):
+			peer.Close()
+		}
+	}
+	return true
+}
+
+// shardMessageHandled resumes the reader when the expected slave reports
+// that its handler returned. Any sync work the handler queued can continue.
+func (peer *PeerConn) shardMessageHandled(chainID *big.Int) {
+	peer.ingressMu.Lock()
+	defer peer.ingressMu.Unlock()
+	if peer.waitingChain != nil && peer.waitingChain.Cmp(chainID) == 0 {
+		close(peer.messageHandled)
+		peer.waitingChain, peer.messageHandled = nil, nil
+	}
+}
+
+// shardResponse identifies one expected reply. Each shard allocates its own
+// increasing RPC IDs, and replies on the same shard can arrive out of order.
+type shardResponse struct {
+	chain  common.Hash
+	rpcID  uint64
+	opcode byte
+}
+
+// trackShardRequest records the response we expect from the external peer
+// when a local slave initiates an RPC. Only the slave waits for the result.
+func (peer *PeerConn) trackShardRequest(frame *wire.P2PFrame) {
+	// 1. Skip replies, broadcasts and root-chain traffic.
+	ser := shardSerializers[frame.Opcode]
+	if ser == nil || frame.RPCID == 0 || ser.ResponseOpCode == frame.Opcode || frame.ChainID.Sign() == 0 {
+		return
+	}
+	// 2. Key the entry by the expected reply opcode and the shard's RPC ID.
+	key := shardResponse{common.BigToHash(frame.ChainID), frame.RPCID, ser.ResponseOpCode}
+	peer.ingressMu.Lock()
+	defer peer.ingressMu.Unlock()
+
+	// 3. Expire unanswered requests locally. The slave's RPC timeout is
+	// independent and sends no cancellation to the master.
+	peer.pendingShardRPCs[key] = time.AfterFunc(qkc.SyncTimeout, func() {
+		peer.ingressMu.Lock()
+		delete(peer.pendingShardRPCs, key)
+		peer.ingressMu.Unlock()
+	})
+}
+
+// consumeShardResponse checks the chain, RPC ID and response opcode together.
+// Removing the match before forwarding allows exactly one reply per request.
+func (peer *PeerConn) consumeShardResponse(frame *wire.P2PFrame) bool {
+	key := shardResponse{common.BigToHash(frame.ChainID), frame.RPCID, frame.Opcode}
+	peer.ingressMu.Lock()
+	defer peer.ingressMu.Unlock()
+	timer := peer.pendingShardRPCs[key]
+	if timer == nil {
+		return false
+	}
+	timer.Stop()
+	delete(peer.pendingShardRPCs, key)
+	return true
+}
+
+// clearShardRPCs stops outstanding response timers when the peer writer exits.
+func (peer *PeerConn) clearShardRPCs() {
+	peer.ingressMu.Lock()
+	defer peer.ingressMu.Unlock()
+	for _, timer := range peer.pendingShardRPCs {
+		timer.Stop()
+	}
+	clear(peer.pendingShardRPCs)
+}
+
+// -- Send queued shard frames to the peer -------------------------------------
 
 // EnqueueFrame accepts a forwarded frame without waiting for network I/O.
 // The frame and its referenced data must remain immutable after the call.
@@ -231,8 +335,12 @@ func (peer *PeerConn) EnqueueFrame(frame *wire.P2PFrame) error {
 	return nil
 }
 
+// sendLoop writes frames from local slaves to the external peer in queue order.
+// A slave's RPC reply carries the result. Its separate PeerMessageHandled
+// command releases the reader even if the reply is still queued.
 func (peer *PeerConn) sendLoop() {
 	defer func() {
+		peer.clearShardRPCs()
 		peer.sendMu.Lock()
 		for len(peer.sendQueue) > 0 {
 			<-peer.sendQueue
@@ -250,10 +358,16 @@ func (peer *PeerConn) sendLoop() {
 		case <-peer.WaitUntilClosed():
 			return
 		case frame := <-peer.sendQueue:
+			// 1. Register slave-initiated requests before the peer can reply.
+			peer.trackShardRequest(frame)
+
+			// 2. Write the original frame, preserving the slave's RPC ID.
 			if err := peer.WriteFrame(frame); err != nil {
 				peer.Close()
 				return
 			}
+
+			// 3. Release queue capacity only after the write completes.
 			peer.sendMu.Lock()
 			peer.sendBytes -= wire.P2PFrameHeaderSize + len(frame.Payload)
 			peer.sendCount--
@@ -261,6 +375,8 @@ func (peer *PeerConn) sendLoop() {
 		}
 	}
 }
+
+// -- Send root-chain messages to the peer -------------------------------------
 
 // SendNewTip announces the master's root tip with ChainID zero and no shard tip.
 // Slaves announce both their root and shard tips through internal communication;

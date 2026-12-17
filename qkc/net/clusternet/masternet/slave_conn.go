@@ -45,6 +45,9 @@ type SlaveHandler interface {
 	// ClosePeer asks the backend to disconnect the target peer.
 	ClosePeer(peerID uint64)
 
+	// PeerMessageHandled releases the peer reader waiting for this slave.
+	PeerMessageHandled(peerID uint64, sourceChainID *big.Int)
+
 	AddShardBlockHeader(sourceChainID *big.Int, header *types.Header, coinbaseAmount *uint256.Int) error
 
 	// ForwardToPeer sends a frame using the source slave chain ID.
@@ -97,6 +100,7 @@ func NewSlaveConn(cfg SlaveConnConfig) (*SlaveConn, error) {
 		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
 			byte(wire.ClusterOpClosePeerCommand):           sc.handleClosePeer,
+			byte(wire.ClusterOpPeerMessageHandledCommand):  sc.handlePeerMessageHandled,
 			byte(wire.ClusterOpAddShardBlockHeaderRequest): sc.handleAddShardBlockHeader,
 		},
 		Forwarder: sc.routeFrame,
@@ -330,6 +334,15 @@ func (sc *SlaveConn) handleClosePeer(req wire.SSZMessage) (wire.SSZMessage, erro
 		return nil, errors.New("cluster peer ID must not be zero")
 	}
 	sc.handler.ClosePeer(command.ClusterPeerID)
+	return nil, nil
+}
+
+func (sc *SlaveConn) handlePeerMessageHandled(req wire.SSZMessage) (wire.SSZMessage, error) {
+	command := req.(*wire.PeerMessageHandledCommand)
+	if command.ClusterPeerID == 0 {
+		return nil, errors.New("cluster peer ID must not be zero")
+	}
+	sc.handler.PeerMessageHandled(command.ClusterPeerID, sc.RemoteChainID())
 	return nil, nil
 }
 

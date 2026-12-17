@@ -48,6 +48,7 @@ func TestNewClusterMessageRegistry(t *testing.T) {
 		{ClusterOpDestroyVirtualConnRequest, &DestroyVirtualConnRequest{}},
 		{ClusterOpDestroyVirtualConnResponse, &DestroyVirtualConnResponse{}},
 		{ClusterOpClosePeerCommand, &ClosePeerCommand{}},
+		{ClusterOpPeerMessageHandledCommand, &PeerMessageHandledCommand{}},
 		{ClusterOpAddRootBlockRequest, &AddRootBlockRequest{}},
 		{ClusterOpAddRootBlockResponse, &AddRootBlockResponse{}},
 		{ClusterOpGetUnconfirmedHeadersRequest, &GetUnconfirmedHeadersRequest{}},
@@ -83,6 +84,7 @@ func TestVirtualConnMessagesSSZ(t *testing.T) {
 		{&CreateVirtualConnResponse{ErrorCode: 0x04030201}, []byte{1, 2, 3, 4}},
 		{&DestroyVirtualConnRequest{ClusterPeerID: 0x0807060504030201}, []byte{1, 2, 3, 4, 5, 6, 7, 8}},
 		{&DestroyVirtualConnResponse{}, nil},
+		{&PeerMessageHandledCommand{ClusterPeerID: 0x0807060504030201}, []byte{1, 2, 3, 4, 5, 6, 7, 8}},
 		{&ClosePeerCommand{ClusterPeerID: 0x0807060504030201}, []byte{1, 2, 3, 4, 5, 6, 7, 8}},
 	} {
 		t.Run(fmt.Sprintf("%T", entry.message), func(t *testing.T) {

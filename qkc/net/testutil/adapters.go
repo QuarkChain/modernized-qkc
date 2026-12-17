@@ -137,6 +137,10 @@ func (MasterCommHandlerAdapter) DestroyVirtualConn(uint64) { panic("unexpected D
 
 type SlaveHandlerAdapter struct{}
 
+func (SlaveHandlerAdapter) PeerMessageHandled(uint64, *big.Int) {
+	panic("unexpected PeerMessageHandled")
+}
+
 func (SlaveHandlerAdapter) ClosePeer(uint64) { panic("unexpected ClosePeer") }
 
 func (SlaveHandlerAdapter) AddShardBlockHeader(*big.Int, *types.Header, *uint256.Int) error {

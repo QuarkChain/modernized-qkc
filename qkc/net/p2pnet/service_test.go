@@ -175,6 +175,9 @@ func TestServiceForwardsShardFrames(t *testing.T) {
 		transport := &Transport{rw: remote}
 		for _, opcode := range []wire.CommandOp{wire.CommandOpNewTransactions, wire.CommandOpGetShardHeadersRequest, wire.CommandOpGetShardHeadersResponse} {
 			original := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(opcode), RPCID: 123, Payload: []byte{1, 2, 3}}
+			if opcode == wire.CommandOpNewTransactions {
+				original.RPCID = 0
+			}
 			if err := transport.WriteFrame(original); err != nil {
 				t.Fatal(err)
 			}
@@ -194,6 +197,9 @@ func TestServiceForwardsShardFrames(t *testing.T) {
 			reply := value.(*wire.P2PFrame)
 			if reply.ChainID.Cmp(original.ChainID) != 0 || reply.Opcode != original.Opcode || reply.RPCID != original.RPCID || !bytes.Equal(reply.Payload, original.Payload) {
 				t.Fatalf("altered peer frame: %+v", reply)
+			}
+			if opcode != wire.CommandOpGetShardHeadersResponse {
+				service.PeerMessageHandled(2, original.ChainID)
 			}
 		}
 		if err := service.ForwardToPeer(99, &wire.P2PFrame{ChainID: big.NewInt(3)}); err == nil {
@@ -1031,6 +1037,8 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 		sendRaw(t, remote, byte(wire.CommandOpGetRootBlocksRequest), 1, &wire.GetRootBlocksRequest{})
 		await(t, entered)
 		remote.Close()
+		// The serial reader is inside the handler and cannot observe EOF yet.
+		service.ClosePeer(2)
 		synctest.Wait()
 
 		select {

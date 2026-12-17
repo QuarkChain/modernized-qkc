@@ -32,6 +32,7 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
+	"github.com/ethereum/go-ethereum/qkc"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/testutil"
@@ -324,10 +325,209 @@ func TestPeerConnConstructionAndIdentity(t *testing.T) {
 	}
 }
 
+// MsgPipe writes complete only when the reader consumes the payload.
+func TestPeerIngressRootAndShards(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local, remote := p2p.MsgPipe()
+		defer remote.Close()
+		cfg := testPeerConfig(local, 1)
+		entered, release := make(chan struct{}), make(chan struct{})
+		cfg.Handler.(*peerTestHandler).getRootBlocks = func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error) {
+			close(entered)
+			<-release
+			return nil, nil
+		}
+		forwarded := make(chan receivedFrame, 3)
+		cfg.Handler.(*peerTestHandler).forwardToSlave = func(id *big.Int, f *wire.ClusterFrame) error {
+			forwarded <- receivedFrame{id, f}
+			return nil
+		}
+		peer := newTestPeer(t, cfg)
+		peer.Start()
+		transport := &Transport{rw: remote}
+		written := make(chan error, 1)
+		checkBlocked := func() {
+			t.Helper()
+			synctest.Wait()
+			if len(written) != 0 || len(forwarded) != 0 {
+				t.Fatal("read the next frame before completion")
+			}
+		}
+		write := func(f *wire.P2PFrame) { written <- transport.WriteFrame(f) }
+		checkForwarded := func(f *wire.P2PFrame) {
+			t.Helper()
+			if err := await(t, written); err != nil {
+				t.Fatal(err)
+			}
+			got := await(t, forwarded)
+			got.check(t, 1, f)
+		}
+		sendRaw(t, remote, byte(wire.CommandOpGetRootBlocksRequest), 1, &wire.GetRootBlocksRequest{})
+		await(t, entered)
+		a := &wire.P2PFrame{ChainID: big.NewInt(1), Opcode: byte(wire.CommandOpNewTip)}
+		b := &wire.P2PFrame{ChainID: big.NewInt(2), Opcode: byte(wire.CommandOpGetShardBlocksRequest), RPCID: 1}
+		go write(a)
+		checkBlocked()
+		close(release)
+		checkBlocked()
+		if reply, err := transport.ReadFrame(); err != nil || reply.GetOpcode() != byte(wire.CommandOpGetRootBlocksResponse) {
+			t.Fatalf("root reply: %v, %v", reply, err)
+		}
+		checkForwarded(a)
+		go write(b)
+		checkBlocked()
+		peer.shardMessageHandled(b.ChainID)
+		checkBlocked()
+		peer.shardMessageHandled(a.ChainID)
+		checkForwarded(b)
+		go write(a)
+		// An ordinary reply must never release the reader.
+		if err := peer.EnqueueFrame(&wire.P2PFrame{ChainID: b.ChainID, Opcode: byte(wire.CommandOpGetShardBlocksResponse), RPCID: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := transport.ReadFrame(); err != nil {
+			t.Fatal(err)
+		}
+		checkBlocked()
+		peer.shardMessageHandled(b.ChainID)
+		checkForwarded(a)
+		peer.Close()
+		peer.WaitHandlers()
+	})
+}
+
+func TestPeerRejectInvalidShardOpcode(t *testing.T) {
+	for _, opcode := range []wire.CommandOp{
+		wire.CommandOpGetRootHeadersRequest,
+		wire.CommandOpGetRootHeadersResponse,
+		wire.CommandOpGetRootBlocksRequest,
+		wire.CommandOpGetRootBlocksResponse,
+		wire.CommandOpHello,
+		wire.CommandOp(0x7f),
+	} {
+		t.Run(fmt.Sprintf("opcode_%x", opcode), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				local, remote := p2p.MsgPipe()
+				defer remote.Close()
+				cfg := testPeerConfig(local, 1)
+				cfg.Handler.(*peerTestHandler).forwardToSlave = func(*big.Int, *wire.ClusterFrame) error {
+					t.Error("invalid shard opcode forwarded to slave")
+					return nil
+				}
+				peer := newTestPeer(t, cfg)
+				peer.Start()
+				transport := &Transport{rw: remote}
+				if err := transport.WriteFrame(&wire.P2PFrame{ChainID: big.NewInt(100001), Opcode: byte(opcode), RPCID: 1}); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if !peer.IsClosed() {
+					t.Fatal("invalid shard opcode did not close peer")
+				}
+				peer.WaitHandlers()
+				if peer.waitingChain != nil || peer.messageHandled != nil {
+					t.Fatal("invalid shard opcode armed inbound wait")
+				}
+			})
+		})
+	}
+}
+
+func TestPeerShardResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		chain, id int64
+		opcode    wire.CommandOp
+	}{
+		{"replay", 1, 1, wire.CommandOpGetShardHeadersResponse},
+		{"wrong chain", 3, 1, wire.CommandOpGetShardHeadersResponse},
+		{"wrong opcode", 1, 1, wire.CommandOpGetShardBlocksResponse},
+		{"unsolicited", 1, 3, wire.CommandOpGetShardHeadersResponse},
+		{"expired", 1, 1, wire.CommandOpGetShardHeadersResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				local, remote := p2p.MsgPipe()
+				defer remote.Close()
+				cfg := testPeerConfig(local, 1)
+				forwarded := make(chan receivedFrame, 4)
+				cfg.Handler.(*peerTestHandler).forwardToSlave = func(id *big.Int, f *wire.ClusterFrame) error {
+					forwarded <- receivedFrame{id, f}
+					return nil
+				}
+				peer := newTestPeer(t, cfg)
+				peer.Start()
+				transport := &Transport{rw: remote}
+				for _, req := range []*wire.P2PFrame{
+					{ChainID: big.NewInt(1), Opcode: byte(wire.CommandOpGetShardHeadersRequest), RPCID: 1},
+					{ChainID: big.NewInt(1), Opcode: byte(wire.CommandOpGetShardBlocksRequest), RPCID: 2},
+					{ChainID: big.NewInt(2), Opcode: byte(wire.CommandOpGetShardHeadersRequest), RPCID: 1},
+				} {
+					if err := peer.EnqueueFrame(req); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := transport.ReadFrame(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.name == "replay" {
+					// Replies do not need a completion, even when returned out of order.
+					for _, f := range []*wire.P2PFrame{
+						{ChainID: big.NewInt(1), Opcode: byte(wire.CommandOpGetShardBlocksResponse), RPCID: 2},
+						{ChainID: big.NewInt(2), Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: 1},
+						{ChainID: big.NewInt(1), Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: 1},
+					} {
+						if err := transport.WriteFrame(f); err != nil {
+							t.Fatal(err)
+						}
+						got := await(t, forwarded)
+						got.check(t, 1, f)
+					}
+				}
+				if tc.name == "expired" {
+					time.Sleep(qkc.SyncTimeout)
+					synctest.Wait()
+				}
+				if err := transport.WriteFrame(&wire.P2PFrame{ChainID: big.NewInt(tc.chain), Opcode: byte(tc.opcode), RPCID: uint64(tc.id)}); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if !peer.IsClosed() || len(forwarded) != 0 {
+					t.Fatal("invalid reply was not rejected before forwarding")
+				}
+				peer.WaitHandlers()
+				if len(peer.pendingShardRPCs) != 0 {
+					t.Fatal("pending requests retained after disconnect")
+				}
+			})
+		})
+	}
+}
+
+func TestPeerIngressTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local, remote := p2p.MsgPipe()
+		defer remote.Close()
+		cfg := testPeerConfig(local, 1)
+		cfg.Handler.(*peerTestHandler).forwardToSlave = func(*big.Int, *wire.ClusterFrame) error { return nil }
+		peer := newTestPeer(t, cfg)
+		peer.Start()
+		sendRawToChain(t, remote, big.NewInt(1), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
+		synctest.Wait()
+		if peer.IsClosed() {
+			t.Fatal("closed before timeout")
+		}
+		time.Sleep(inboundFrameTimeout)
+		synctest.Wait()
+		if !peer.IsClosed() {
+			t.Fatal("missing ACK left reader blocked")
+		}
+	})
+}
+
 func TestPeerConnForwardsRawFrames(t *testing.T) {
 	firstRW, secondRW := p2p.MsgPipe()
 	defer firstRW.Close()
-	first := newTestPeer(t, testPeerConfig(firstRW, 1))
 	secondCfg := testPeerConfig(secondRW, 2)
 	frames := make(chan receivedFrame, 2)
 	secondCfg.Handler.(*peerTestHandler).forwardToSlave = func(chainID *big.Int, frame *wire.ClusterFrame) error {
@@ -335,23 +535,21 @@ func TestPeerConnForwardsRawFrames(t *testing.T) {
 		return nil
 	}
 	second := newTestPeer(t, secondCfg)
-	first.Start()
 	second.Start()
+	transport := &Transport{rw: firstRW}
 
 	for _, frame := range []*wire.P2PFrame{
 		{ChainID: new(big.Int).Lsh(big.NewInt(1), 200), Opcode: byte(wire.CommandOpGetShardHeadersRequest), RPCID: 19, Payload: []byte{0xff, 0x00}},
-		{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: 19, Payload: []byte{0xff}},
 		{ChainID: big.NewInt(4), Opcode: byte(wire.CommandOpGetShardBlocksRequest), RPCID: 1, Payload: []byte{0xff}},
-		{ChainID: big.NewInt(4), Opcode: byte(wire.CommandOpGetShardBlocksResponse), RPCID: 1, Payload: []byte{0xff}},
 		{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpNewTip), Payload: []byte{0xff}},
 		{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpNewTransactions), Payload: []byte{0xff}},
-		{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpGetRootHeadersRequest), RPCID: 1, Payload: []byte{0xff}},
 	} {
-		if err := first.WriteFrame(frame); err != nil {
+		if err := transport.WriteFrame(frame); err != nil {
 			t.Fatal(err)
 		}
 		received := await(t, frames)
 		received.check(t, second.ClusterPeerID(), frame)
+		second.shardMessageHandled(frame.ChainID)
 	}
 }
 
@@ -363,6 +561,7 @@ func TestPeerConnRejectsUnregisteredForwardedOpcode(t *testing.T) {
 		{"unknown", 0x42},
 		{"hello after handshake", byte(wire.CommandOpHello)},
 		{"internal cluster opcode", byte(wire.ClusterOpPing)},
+		{"internal completion", byte(wire.ClusterOpPeerMessageHandledCommand)},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
 			local, remote := p2p.MsgPipe()
@@ -538,14 +737,20 @@ func TestPeerShardResponseDoesNotConsumeRootRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := value.(*wire.P2PFrame)
-	for _, opcode := range []wire.CommandOp{wire.CommandOpGetRootHeadersResponse, wire.CommandOpGetShardHeadersResponse} {
-		frame := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(opcode), RPCID: request.RPCID, Payload: []byte{0xff}}
-		if err := (&Transport{rw: remote}).WriteFrame(frame); err != nil {
-			t.Fatal(err)
-		}
-		received := await(t, frames)
-		received.check(t, 42, frame)
+	transport := &Transport{rw: remote}
+	chain := big.NewInt(3)
+	if err := peer.EnqueueFrame(&wire.P2PFrame{ChainID: chain, Opcode: byte(wire.CommandOpGetShardHeadersRequest), RPCID: request.RPCID}); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := transport.ReadFrame(); err != nil {
+		t.Fatal(err)
+	}
+	frame := &wire.P2PFrame{ChainID: chain, Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: request.RPCID, Payload: []byte{0xff}}
+	if err := transport.WriteFrame(frame); err != nil {
+		t.Fatal(err)
+	}
+	received := await(t, frames)
+	received.check(t, 42, frame)
 	select {
 	case err := <-results:
 		t.Fatalf("shard response completed root RPC: %v", err)
@@ -768,11 +973,18 @@ func TestGetHTransportRoundTrip(t *testing.T) {
 	}
 	first, second := await(t, peers), await(t, peers)
 	frame := &wire.P2PFrame{ChainID: big.NewInt(10001), Opcode: byte(wire.CommandOpGetShardHeadersRequest), RPCID: 19, Payload: []byte{0xff, 0x00}}
-	if err := first.WriteFrame(frame); err != nil {
+	if err := first.EnqueueFrame(frame); err != nil {
 		t.Fatal(err)
 	}
 	received := await(t, frames)
 	received.check(t, second.ClusterPeerID(), frame)
+	second.shardMessageHandled(frame.ChainID)
+	response := &wire.P2PFrame{ChainID: frame.ChainID, Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: frame.RPCID, Payload: []byte{0xff}}
+	if err := second.EnqueueFrame(response); err != nil {
+		t.Fatal(err)
+	}
+	received = await(t, frames)
+	received.check(t, first.ClusterPeerID(), response)
 	first.Close()
 	await(t, second.WaitUntilClosed())
 }

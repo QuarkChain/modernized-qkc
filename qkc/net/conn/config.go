@@ -39,12 +39,13 @@ type Config struct {
 	// Handlers maps inbound request opcodes to their handlers. Its keys define
 	// which request opcodes this endpoint accepts. Requests without a handler
 	// are rejected, even if their serializer is registered for outbound use.
-	// Must be safe for concurrent use: handlers may be called from multiple
-	// dispatch goroutines, in a different order from frame arrival. Business
-	// operations that require ordering must serialize their own execution.
-	// The external peer ingress layer must bound admitted work; dispatch itself
-	// does not impose a concurrency limit.
+	// By default handlers run concurrently without an execution-order guarantee.
 	Handlers map[byte]TypedHandler
+
+	// SerialDispatch runs each handler and writes its response on the reader
+	// before reading the next frame. Handlers must not wait for inbound traffic
+	// on this connection.
+	SerialDispatch bool
 
 	// NonRPCOps marks fire-and-forget opcodes that must use rpc_id=0.
 	// Each opcode must have a request serializer in Serializers.
@@ -53,10 +54,9 @@ type Config struct {
 
 	// Forwarder optionally routes inbound frames before normal dispatch.
 	//
-	// It runs synchronously on the reader goroutine. Handoff must be nonblocking;
-	// a full destination queue requires an explicit ingress policy. Blocking the
-	// callback prevents all RPC responses and virtual peers on this link from
-	// making progress.
+	// It runs synchronously on the reader goroutine. On shared connections the
+	// handoff must not block other peers or RPC responses. A dedicated peer
+	// reader can wait for work completed independently of that reader.
 	//
 	// On multiplexed connections, it must consume all routed frames, including
 	// responses and unknown or destroyed routes. They must not fall through to

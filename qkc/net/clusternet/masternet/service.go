@@ -447,6 +447,11 @@ func (s *Service) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error {
 	return s.backend.ForwardToPeer(peerID, frame)
 }
 
+// PeerMessageHandled reports handler completion from the source slave.
+func (s *Service) PeerMessageHandled(peerID uint64, sourceChainID *big.Int) {
+	s.backend.PeerMessageHandled(peerID, sourceChainID)
+}
+
 // ClosePeer forwards a slave's request to disconnect an external peer to the
 // master backend. peerID identifies the external peer, not the slave connection.
 func (s *Service) ClosePeer(peerID uint64) {

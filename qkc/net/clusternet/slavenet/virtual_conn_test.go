@@ -151,6 +151,18 @@ func virtualRead(t *testing.T, remote net.Conn) *wire.ClusterFrame {
 	}
 	return frame
 }
+
+func expectPeerMessageHandled(t *testing.T, remote net.Conn, id uint64) {
+	t.Helper()
+	frame := virtualRead(t, remote)
+	require.Zero(t, frame.ClusterPeerID)
+	require.Equal(t, byte(wire.ClusterOpPeerMessageHandledCommand), frame.Opcode)
+	require.Zero(t, frame.RPCID)
+	var command wire.PeerMessageHandledCommand
+	require.NoError(t, command.UnmarshalSSZ(frame.Payload))
+	require.Equal(t, id, command.ClusterPeerID)
+}
+
 func virtualPing(t *testing.T, remote net.Conn, rpcID uint64) {
 	t.Helper()
 	virtualSend(t, remote, 0, byte(wire.ClusterOpPing), rpcID, &wire.PingRequest{})
@@ -193,11 +205,11 @@ func TestVirtualConnLatestTip(t *testing.T) {
 	require.NotNil(t, snapshot.RootTip)
 	require.Equal(t, uint32(1), snapshot.RootTip.Number)
 	sendTip(2)
-	require.Eventually(t, func() bool {
-		snapshot := peer.tipSnapshot()
-		return snapshot.RootTip != nil && snapshot.RootTip.Number == 2
-	}, 5*time.Second, time.Millisecond)
+	// The second handler can finish while the first is still blocked.
+	expectPeerMessageHandled(t, remote, 7)
+	require.Equal(t, uint32(2), peer.tipSnapshot().RootTip.Number)
 	releaseOlder()
+	expectPeerMessageHandled(t, remote, 7)
 	peer.Close()
 	peer.WaitHandlers()
 	snapshot = peer.tipSnapshot()
@@ -313,11 +325,14 @@ func TestVirtualConnInbound(t *testing.T) {
 	if virtualAwait(t, calls) != "tip" {
 		t.Fatal("tip not delivered")
 	}
+	expectPeerMessageHandled(t, remote, 7)
 	virtualSend(t, remote, 7, byte(wire.CommandOpNewTransactions), 0, &wire.NewTransactionsCommand{Transactions: transactionData})
 	if virtualAwait(t, calls) != "transactions" {
 		t.Fatal("transactions not delivered")
 	}
+	expectPeerMessageHandled(t, remote, 7)
 	virtualSend(t, remote, 7, byte(wire.CommandOpGetShardHeadersRequest), 1, &wire.GetShardHeadersRequest{Type: wire.HeaderOriginHeight, Data: common.BigToHash(big.NewInt(3)), Limit: 2, Skip: 1, Direction: uint8(wire.DirectionGenesis)})
+	expectPeerMessageHandled(t, remote, 7)
 	frame := virtualRead(t, remote)
 	var headers wire.GetShardHeadersResponse
 	if frame.ClusterPeerID != 7 || frame.RPCID != 1 || frame.Opcode != byte(wire.CommandOpGetShardHeadersResponse) {
@@ -330,6 +345,7 @@ func TestVirtualConnInbound(t *testing.T) {
 		t.Fatal("incorrect headers")
 	}
 	virtualSend(t, remote, 7, byte(wire.CommandOpGetShardBlocksRequest), 2, &wire.GetShardBlocksRequest{Hashes: []common.Hash{block.Hash()}})
+	expectPeerMessageHandled(t, remote, 7)
 	frame = virtualRead(t, remote)
 	var blocks wire.GetShardBlocksResponse
 	if frame.ClusterPeerID != 7 || frame.RPCID != 2 || frame.Opcode != byte(wire.CommandOpGetShardBlocksResponse) {
@@ -552,6 +568,7 @@ func TestVirtualConnFailureIsolation(t *testing.T) {
 			virtualSend(t, remote, 99, byte(wire.ClusterOpPing), 1, &wire.PingRequest{})
 			virtualPing(t, remote, 1)
 			virtualSend(t, remote, 8, byte(wire.CommandOpGetShardBlocksRequest), 1, &wire.GetShardBlocksRequest{})
+			expectPeerMessageHandled(t, remote, 8)
 			frame := virtualRead(t, remote)
 			if frame.ClusterPeerID != 8 || frame.Opcode != byte(wire.CommandOpGetShardBlocksResponse) {
 				t.Fatalf("incorrect sibling response: %+v", frame)
