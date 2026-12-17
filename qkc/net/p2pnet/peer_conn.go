@@ -28,7 +28,6 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
-	"github.com/ethereum/go-ethereum/qkc"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
@@ -40,6 +39,10 @@ const (
 	// transaction broadcasts while a large shard response is in flight.
 	maxQueuedPeerFrames = 512
 
+	// Allow a full queue of requests to be sent before any replies arrive.
+	// Slave cancellations do not reach Master, so bound unanswered RPCs too.
+	maxPendingShardRPCs = maxQueuedPeerFrames
+
 	// Budget one maximum-size response per shard for an eight-shard sync,
 	// plus 8 MiB for other traffic. Sizes include headers before compression.
 	maxQueuedPeerBytes = 8*wire.MaxP2PFrameSize + 8*1024*1024
@@ -47,7 +50,7 @@ const (
 	// Inbound slots use decimal chain IDs. Zero is reserved for the root chain.
 	rootChainKey = "0"
 
-	// Maximum wait for a slave to acknowledge a peer request or broadcast.
+	// Maximum time the reader can stall waiting for a busy shard's ACK.
 	shardAckTimeout = time.Minute
 )
 
@@ -104,13 +107,12 @@ type PeerConn struct {
 	lastTip *qkctypes.RootBlockHeader
 
 	inflightMu sync.Mutex
-	// chainSlots contains one entry per busy chain, keyed by decimal chain ID.
-	// The reader reserves a slot for each inbound request or broadcast. Root
-	// dispatch or a shard ACK releases it. Replies never occupy a slot.
-	chainSlots map[string]chainSlot
-	// pendingShardRPCs tracks queries sent by local shards until the peer
-	// replies or the request times out.
-	pendingShardRPCs map[shardResponseKey]*time.Timer
+	// chainSlots holds a completion channel per busy chain, keyed by decimal
+	// chain ID. Root dispatch or a shard ACK closes it. Replies bypass slots.
+	chainSlots map[string]chan struct{}
+	// pendingShardRPCs allows one matching reply per forwarded request.
+	// The requesting slave owns the RPC deadline and handles late replies.
+	pendingShardRPCs map[shardResponseKey]struct{}
 
 	sendMu    sync.Mutex
 	sendQueue chan *wire.P2PFrame
@@ -135,8 +137,8 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 		return nil, err
 	}
 	peer := &PeerConn{
-		chainSlots:       make(map[string]chainSlot),
-		pendingShardRPCs: make(map[shardResponseKey]*time.Timer),
+		chainSlots:       make(map[string]chan struct{}),
+		pendingShardRPCs: make(map[shardResponseKey]struct{}),
 		remoteID:         cfg.Remote.ID(),
 		clusterPeerID:    cfg.ClusterPeerID,
 		handler:          cfg.Handler,
@@ -177,11 +179,6 @@ func (peer *PeerConn) Close() {
 
 	peer.inflightMu.Lock()
 	defer peer.inflightMu.Unlock()
-	for _, slot := range peer.chainSlots {
-		if slot.ackTimer != nil {
-			slot.ackTimer.Stop()
-		}
-	}
 	clear(peer.chainSlots)
 }
 
@@ -261,27 +258,32 @@ func (peer *PeerConn) forwardFrame(value wire.Frame) bool {
 	return true
 }
 
-type chainSlot struct {
-	done     chan struct{} // Closed on release to wake the reader waiting on this chain.
-	ackTimer *time.Timer   // Nil for the root chain, which completes locally.
-}
-
 // waitForChainSlot reserves this chain for the current request or broadcast.
 // If the chain is free, it returns nil immediately. If busy, the reader holds
 // the current frame and waits for the previous one to finish before reserving
-// the slot. Closing the peer aborts the wait with conn.ErrConnectionClosed.
+// the slot. A stalled shard ACK closes the peer and aborts the wait.
 func (peer *PeerConn) waitForChainSlot(chainID string) error {
 	// 1. Check whether the previous frame on this chain is still being handled.
 	peer.inflightMu.Lock()
-	slot, busy := peer.chainSlots[chainID]
+	done, busy := peer.chainSlots[chainID]
 	peer.inflightMu.Unlock()
 
 	// 2. If busy, stop reading further frames, including replies. Wait without
 	// holding inflightMu so releaseChainSlot can signal completion.
 	if busy {
+		// Only a blocked reader needs an ACK timeout. Root completion is local
+		// and always signalled by BaseConn.OnHandled, so its timeout stays nil.
+		var timeout <-chan time.Time
+		if chainID != rootChainKey {
+			timeout = time.After(shardAckTimeout)
+		}
 		select {
-		case <-slot.done:
+		case <-done:
 		case <-peer.WaitUntilClosed():
+			return conn.ErrConnectionClosed
+		case <-timeout:
+			peer.Logger().Warn("timed out waiting for shard ACK", "peer", peer.remoteID, "chain", chainID)
+			peer.Close()
 			return conn.ErrConnectionClosed
 		}
 	}
@@ -296,12 +298,7 @@ func (peer *PeerConn) waitForChainSlot(chainID string) error {
 
 	// 4. Only this reader reserves slots, so the chain is still free. Mark it
 	// busy before dispatch because a slave can ACK during the forwarding write.
-	slot = chainSlot{done: make(chan struct{})}
-	if chainID != rootChainKey {
-		// A missing ACK must close the peer even if no more frames arrive.
-		slot.ackTimer = time.AfterFunc(shardAckTimeout, peer.Close)
-	}
-	peer.chainSlots[chainID] = slot
+	peer.chainSlots[chainID] = make(chan struct{})
 	return nil
 }
 
@@ -310,16 +307,12 @@ func (peer *PeerConn) waitForChainSlot(chainID string) error {
 func (peer *PeerConn) releaseChainSlot(chainID string) {
 	peer.inflightMu.Lock()
 	defer peer.inflightMu.Unlock()
-	slot, ok := peer.chainSlots[chainID]
+	done, ok := peer.chainSlots[chainID]
 	if !ok {
 		return
 	}
-	if slot.ackTimer != nil && !slot.ackTimer.Stop() {
-		// The timeout has already started closing the peer.
-		return
-	}
 	delete(peer.chainSlots, chainID)
-	close(slot.done)
+	close(done)
 }
 
 // A slave can only release its own shard, never the local root handler.
@@ -339,24 +332,24 @@ type shardResponseKey struct {
 
 // trackShardRequest records the response we expect from the external peer
 // when a local slave initiates an RPC. Only the slave waits for the result.
-func (peer *PeerConn) trackShardRequest(frame *wire.P2PFrame) {
+func (peer *PeerConn) trackShardRequest(frame *wire.P2PFrame) error {
 	// 1. Skip replies, broadcasts and root-chain traffic.
 	ser := shardSerializers[frame.Opcode]
 	if ser == nil || frame.RPCID == 0 || ser.ResponseOpCode == frame.Opcode || frame.ChainID.Sign() == 0 {
-		return
+		return nil
 	}
 	// 2. Match replies by chain ID, RPC ID and expected reply opcode.
 	key := shardResponseKey{frame.ChainID.String(), frame.RPCID, ser.ResponseOpCode}
 	peer.inflightMu.Lock()
 	defer peer.inflightMu.Unlock()
 
-	// 3. Expire unanswered requests locally. The slave's RPC timeout is
-	// independent and sends no cancellation to the master.
-	peer.pendingShardRPCs[key] = time.AfterFunc(qkc.SyncTimeout, func() {
-		peer.inflightMu.Lock()
-		delete(peer.pendingShardRPCs, key)
-		peer.inflightMu.Unlock()
-	})
+	// 3. Never evict a live request or send one we cannot match. The slave's
+	// BaseConn ignores a matching reply if its caller has already timed out.
+	if len(peer.pendingShardRPCs) >= maxPendingShardRPCs {
+		return errors.New("too many unanswered shard requests")
+	}
+	peer.pendingShardRPCs[key] = struct{}{}
+	return nil
 }
 
 // consumeShardResponse checks the chain, RPC ID and response opcode together.
@@ -365,23 +358,11 @@ func (peer *PeerConn) consumeShardResponse(frame *wire.P2PFrame) bool {
 	key := shardResponseKey{frame.ChainID.String(), frame.RPCID, frame.Opcode}
 	peer.inflightMu.Lock()
 	defer peer.inflightMu.Unlock()
-	timer := peer.pendingShardRPCs[key]
-	if timer == nil {
+	if _, ok := peer.pendingShardRPCs[key]; !ok {
 		return false
 	}
-	timer.Stop()
 	delete(peer.pendingShardRPCs, key)
 	return true
-}
-
-// clearShardRPCs stops outstanding response timers when the peer writer exits.
-func (peer *PeerConn) clearShardRPCs() {
-	peer.inflightMu.Lock()
-	defer peer.inflightMu.Unlock()
-	for _, timer := range peer.pendingShardRPCs {
-		timer.Stop()
-	}
-	clear(peer.pendingShardRPCs)
 }
 
 // -- Send queued shard frames to the peer -------------------------------------
@@ -422,7 +403,10 @@ func (peer *PeerConn) EnqueueFrame(frame *wire.P2PFrame) error {
 // command releases the shard's slot even if the reply is still queued.
 func (peer *PeerConn) sendLoop() {
 	defer func() {
-		peer.clearShardRPCs()
+		// Only the writer registers requests, so no more can arrive after this.
+		peer.inflightMu.Lock()
+		clear(peer.pendingShardRPCs)
+		peer.inflightMu.Unlock()
 		peer.sendMu.Lock()
 		for len(peer.sendQueue) > 0 {
 			<-peer.sendQueue
@@ -441,7 +425,11 @@ func (peer *PeerConn) sendLoop() {
 			return
 		case frame := <-peer.sendQueue:
 			// 1. Register slave-initiated requests before the peer can reply.
-			peer.trackShardRequest(frame)
+			if err := peer.trackShardRequest(frame); err != nil {
+				peer.Logger().Warn("cannot track shard request", "peer", peer.remoteID, "err", err)
+				peer.Close()
+				return
+			}
 
 			// 2. Write the original frame, preserving the slave's RPC ID.
 			if err := peer.WriteFrame(frame); err != nil {

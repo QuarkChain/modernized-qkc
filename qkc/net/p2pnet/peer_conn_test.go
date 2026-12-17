@@ -381,6 +381,11 @@ func TestPeerIngressRootAndShards(t *testing.T) {
 		peer.shardMessageHandled(wire.RootChainID())
 		peer.shardMessageHandled(big.NewInt(1))
 		synctest.Wait()
+		time.Sleep(shardAckTimeout)
+		synctest.Wait()
+		if peer.IsClosed() {
+			t.Error("waiting for a local root handler started a shard ACK timeout")
+		}
 		if len(tips) != 0 {
 			t.Fatal("root tip ran while root handler was busy")
 		}
@@ -449,17 +454,9 @@ func TestPeerIngressBusyShard(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		peer.inflightMu.Lock()
-		timer := peer.chainSlots[a.ChainID.String()].ackTimer
-		peer.inflightMu.Unlock()
-		if timer == nil {
-			t.Fatal("busy shard has no ACK timer")
-		}
+		checkChainSlots(t, peer, 2)
 		peer.Close()
 		checkChainSlots(t, peer, 0)
-		if timer.Stop() {
-			t.Fatal("Close left a shard ACK timer active")
-		}
 		peer.WaitHandlers()
 		if len(forwarded) != 0 {
 			t.Fatal("closed peer forwarded the blocked frame")
@@ -511,7 +508,7 @@ func TestPeerShardResponses(t *testing.T) {
 		{"wrong chain", 3, 1, wire.CommandOpGetShardHeadersResponse},
 		{"wrong opcode", 1, 1, wire.CommandOpGetShardBlocksResponse},
 		{"unsolicited", 1, 3, wire.CommandOpGetShardHeadersResponse},
-		{"expired", 1, 1, wire.CommandOpGetShardHeadersResponse},
+		{"late replay", 1, 1, wire.CommandOpGetShardHeadersResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -552,11 +549,20 @@ func TestPeerShardResponses(t *testing.T) {
 						got.check(t, 1, f)
 					}
 				}
-				if tc.name == "expired" {
-					time.Sleep(qkc.SyncTimeout)
-					synctest.Wait()
+				reply := &wire.P2PFrame{ChainID: big.NewInt(tc.chain), Opcode: byte(tc.opcode), RPCID: uint64(tc.id)}
+				if tc.name == "late replay" {
+					// Only the requesting slave knows whether its caller is still waiting.
+					// Master must forward the first matching reply even after SyncTimeout.
+					time.Sleep(qkc.SyncTimeout + time.Second)
+					if err := transport.WriteFrame(reply); err != nil {
+						t.Fatal(err)
+					}
+					await(t, forwarded).check(t, 1, reply)
+					if !peer.IsActive() {
+						t.Fatal("a late matching reply closed the peer")
+					}
 				}
-				if err := transport.WriteFrame(&wire.P2PFrame{ChainID: big.NewInt(tc.chain), Opcode: byte(tc.opcode), RPCID: uint64(tc.id)}); err != nil {
+				if err := transport.WriteFrame(reply); err != nil {
 					t.Fatal(err)
 				}
 				synctest.Wait()
@@ -570,6 +576,41 @@ func TestPeerShardResponses(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPeerPendingShardRPCLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer, remote := rawPeer(t)
+		peer.Start()
+		transport := &Transport{rw: remote}
+		send := func(id uint64) {
+			t.Helper()
+			req := &wire.P2PFrame{ChainID: big.NewInt(1), Opcode: byte(wire.CommandOpGetShardBlocksRequest), RPCID: id}
+			if err := peer.EnqueueFrame(req); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Drain the send queue, but leave every request unanswered.
+		for i := range maxPendingShardRPCs {
+			send(uint64(i + 1))
+			if _, err := transport.ReadFrame(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synctest.Wait()
+		if !peer.IsActive() {
+			t.Fatal("peer closed before exceeding the pending RPC limit")
+		}
+		send(maxPendingShardRPCs + 1)
+		synctest.Wait()
+		if !peer.IsClosed() {
+			t.Fatal("peer accepted more unanswered requests than the limit")
+		}
+		peer.WaitHandlers()
+		if len(peer.pendingShardRPCs) != 0 {
+			t.Fatal("pending requests retained after disconnect")
+		}
+	})
 }
 
 func TestPeerIngressTimeout(t *testing.T) {
@@ -587,15 +628,25 @@ func TestPeerIngressTimeout(t *testing.T) {
 		peer.Start()
 		sendRawToChain(t, remote, big.NewInt(1), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
 		synctest.Wait()
-		time.Sleep(shardAckTimeout / 2)
+		// An idle shard with no ACK must not time out the entire peer.
 		sendRawToChain(t, remote, big.NewInt(2), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
 		synctest.Wait()
-		time.Sleep(shardAckTimeout / 2)
+		time.Sleep(2 * shardAckTimeout)
 		synctest.Wait()
 		if peer.IsClosed() {
-			t.Fatal("acknowledged shard closed peer before the other shard timed out")
+			t.Fatal("missing ACK closed peer without a blocked reader")
 		}
-		time.Sleep(shardAckTimeout / 2)
+		// Other shards still make progress. Only another frame on shard 2
+		// starts the timeout, measured from when the reader actually blocks.
+		sendRawToChain(t, remote, big.NewInt(1), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
+		sendRawToChain(t, remote, big.NewInt(2), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
+		synctest.Wait()
+		time.Sleep(shardAckTimeout - time.Second)
+		synctest.Wait()
+		if peer.IsClosed() {
+			t.Fatal("reader timed out before the full ACK wait elapsed")
+		}
+		time.Sleep(time.Second)
 		synctest.Wait()
 		if !peer.IsClosed() {
 			t.Fatal("missing ACK did not close peer")
