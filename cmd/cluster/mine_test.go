@@ -20,15 +20,24 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"math/big"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
+	"github.com/ethereum/go-ethereum/qkc/master"
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
@@ -91,10 +100,126 @@ func checkMine(t *testing.T, masterPath, endpoint string) {
 	t.Logf("Verified coinbase reward: subsidyAfterDecay=%s expected=%s credited=%s balanceAfter=%s (wei)", subsidy, wantReward, credited, balanceAfter.ToInt())
 }
 
+func TestMineRequiredFlags(t *testing.T) {
+	for _, args := range [][]string{{"cluster", "mine"}, {"cluster", "mine", "--root"}} {
+		err := newApp().Run(append(args, "--coinbase", utils.DeveloperAddr.Hex()))
+		if err == nil || !strings.Contains(err.Error(), "rpc") {
+			t.Fatalf("%v: expected missing --rpc error, got %v", args, err)
+		}
+	}
+	err := newApp().Run([]string{"cluster", "mine", "--rpc", "http://localhost"})
+	if err == nil || !strings.Contains(err.Error(), "--coinbase") {
+		t.Fatalf("expected missing --coinbase error for shard mining, got %v", err)
+	}
+}
+
 func TestMineInvalidCoinbase(t *testing.T) {
 	app := newApp()
-	err := app.Run([]string{"cluster", "mine", "--coinbase", "invalid"})
+	err := app.Run([]string{"cluster", "mine", "--rpc", "http://localhost", "--coinbase", "invalid"})
 	if err == nil || !strings.Contains(err.Error(), "invalid coinbase") {
 		t.Fatalf("invalid coinbase accepted: %v", err)
+	}
+}
+
+func TestMineInvalidPrivateKey(t *testing.T) {
+	args := []string{"cluster", "mine", "--rpc", "http://localhost", "--privateKey", "0x01"}
+	if err := newApp().Run(args); err == nil || !strings.Contains(err.Error(), "--privateKey requires --root") {
+		t.Fatalf("expected shard mining to reject --privateKey, got %v", err)
+	}
+	if err := newApp().Run(append(args, "--root")); err == nil || !strings.Contains(err.Error(), "invalid --privateKey") {
+		t.Fatalf("expected root mining to reject a short key, got %v", err)
+	}
+}
+
+type testRootMiningAPI struct {
+	signer common.Address
+	round  atomic.Uint64
+	stop   context.CancelCauseFunc
+}
+
+type unavailableWork struct{}
+
+func (unavailableWork) Error() string  { return "work unavailable" }
+func (unavailableWork) ErrorCode() int { return master.MiningWorkUnavailableCode }
+
+func (api *testRootMiningAPI) GetWork(coinbase *common.Address) (*master.MiningWork, error) {
+	if coinbase != nil {
+		return nil, fmt.Errorf("expected the server to choose the coinbase, got %v", *coinbase)
+	}
+	round := api.round.Load()
+	if round >= 3 {
+		// Interrupt the next HTTP request after both blocks have been accepted.
+		api.stop(errors.New("interrupt signal received"))
+		return nil, unavailableWork{}
+	}
+	work := &master.MiningWork{
+		SealHash:   common.Hash{byte(round + 1)},
+		Number:     hexutil.Uint64(round + 1),
+		Difficulty: (*hexutil.Big)(big.NewInt(100)),
+	}
+	if round < 2 { // The last block has no staking discount.
+		work.DiffDivider = 100
+	}
+	return work, nil
+}
+
+func (api *testRootMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _ common.Hash, signature *hexutil.Bytes) (bool, error) {
+	round := api.round.Load()
+	if hash != (common.Hash{byte(round + 1)}) {
+		return false, fmt.Errorf("unexpected work hash %s", hash)
+	}
+	if round < 2 {
+		if signature == nil {
+			return false, errors.New("missing signature for discounted work")
+		}
+		key, err := crypto.SigToPub(hash[:], *signature)
+		if err != nil || crypto.PubkeyToAddress(*key) != api.signer {
+			return false, fmt.Errorf("work was not signed by %s", api.signer)
+		}
+	} else if signature != nil {
+		return false, errors.New("unexpected signature for full-difficulty work")
+	}
+	api.round.Add(1)
+	if round == 0 {
+		return false, unavailableWork{}
+	}
+	return true, nil
+}
+
+func TestMineRootLoop(t *testing.T) {
+	checkMineRootLoop(t, utils.DeveloperAddr)
+}
+
+func TestMineRootPrivateKey(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkMineRootLoop(t, crypto.PubkeyToAddress(key.PublicKey), "--privateKey", hexutil.Encode(crypto.FromECDSA(key)))
+}
+
+func checkMineRootLoop(t *testing.T, signer common.Address, flags ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	api := &testRootMiningAPI{signer: signer, stop: stop}
+	server := rpc.NewServer()
+	defer server.Stop()
+	if err := server.RegisterName("root", api); err != nil {
+		t.Fatal(err)
+	}
+	http := httptest.NewServer(server)
+	defer http.Close()
+	var output bytes.Buffer
+	app := newApp()
+	app.Writer = &output
+	args := []string{"cluster", "mine", "--root", "--loop", "--rpc", http.URL}
+	if err := app.RunContext(ctx, append(args, flags...)); err != nil {
+		t.Fatalf("mine: %v\n%s", err, &output)
+	}
+	if api.round.Load() != 3 || strings.Count(output.String(), "accepted:") != 2 || !strings.Contains(output.String(), " difficulty=1\n") {
+		t.Fatalf("expected a retry, a discounted block and a full-difficulty block:\n%s", &output)
 	}
 }

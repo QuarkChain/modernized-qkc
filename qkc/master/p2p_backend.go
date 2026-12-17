@@ -42,6 +42,12 @@ func (b *Backend) HandlePeerClosed(peerID uint64) {
 	b.synchronizer.CancelPeerSync(peerID)
 }
 
+// ClosePeer asks the P2P service to disconnect the external peer identified by
+// its cluster peer ID. It does not wait for peer handlers or sync cleanup.
+func (b *Backend) ClosePeer(peerID uint64) {
+	b.p2pService.ClosePeer(peerID)
+}
+
 // GetRootHeaders serves a bounded, best-effort canonical reply and a sampled tip.
 func (b *Backend) GetRootHeaders(_ uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) (*qkcnet.RootHeadersResult, error) {
 	return b.chain.GetRootHeaders(b.ctx, hash, height, limit, skip, reverse)

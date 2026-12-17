@@ -120,6 +120,7 @@ func NewMasterConn(cfg MasterConnConfig) (*MasterConn, error) {
 		Transport:   transport,
 		Forwarder:   forwarder,
 		Serializers: conn.ClusterSerializers(),
+		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
 			// Handlers process received requests only.
 			// Communication layer.
@@ -184,6 +185,14 @@ func (mc *MasterConn) routeFrame(frame wire.Frame) bool {
 		mc.Logger().Warn("dropping frame for closed virtual connection", "cluster_peer_id", f.ClusterPeerID, "err", err)
 	}
 	return true
+}
+
+// SendClosePeer asks Master to disconnect a peer without waiting for cleanup.
+func (mc *MasterConn) SendClosePeer(peerID uint64) error {
+	if peerID == 0 {
+		return errors.New("cluster peer ID must not be zero")
+	}
+	return mc.SendCommand(byte(wire.ClusterOpClosePeerCommand), &wire.ClosePeerCommand{ClusterPeerID: peerID})
 }
 
 // ── topology & shard activation handlers ───────────────────────────────────

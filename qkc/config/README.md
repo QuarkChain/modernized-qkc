@@ -34,6 +34,41 @@ block's timestamp. An omitted or zero value defaults to 10 seconds for the root
 and 3 seconds for a shard. You can change both settings on restart with the
 same data directory.
 
+## External mining
+
+The master disables `root_getWork` and `root_submitWork` by default.
+To enable both methods, set `EnableMiningRPC = true` under `[Node]` in
+`master.toml`, as the dev preset does. This setting is independent of
+`StartLocalMining`.
+
+The master opens its `root` RPC endpoint after cluster initialization.
+Anyone with access to the mining RPCs can choose a reward address and submit work.
+
+| RPC | Parameters and result |
+| --- | --- |
+| `root_getWork` | `[coinbase?]` returns `sealHash`, `number`, base `difficulty`, `time`, and `diffDivider` when a PoSW discount is available. Numbers are hex quantities. An omitted or `null` coinbase uses the configured recipient. |
+| `root_submitWork` | `[sealHash, nonce, mixHash, signature?]` takes 32-byte hashes, an 8-byte nonce, and an optional 65-byte signature as hex strings. Returns `true` after local import and acknowledgements from all configured shards. |
+
+Unsigned work uses the base difficulty. An authorized signer can sign the raw
+`sealHash` and use `max(1, difficulty / diffDivider)` when a divider is present.
+
+Fetch and submit work on the same master because it caches candidates in memory.
+The master returns JSON-RPC error `-32020` when the chain is not ready, the
+work is stale or unknown, or the candidate timestamp is too far in the future.
+Wait briefly, then request fresh work with `root_getWork`.
+
+The CPU test client `cluster mine` requires `--rpc <url>`. Build the URL
+from `HTTPHost` and `HTTPPort` under `[Node]` in the target node's TOML.
+
+- To [mine a shard block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-shard-110001),
+  use the shard's RPC endpoint and specify `--coinbase <address>`.
+- To [mine a root block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain),
+  add `--root` and use the master's RPC endpoint. The master uses
+  `Node.CoinbaseAddress` unless you pass `--coinbase <address>`. Add `--loop`
+  to keep mining.
+
+For staking and signing instructions, see [Test root PoSW mining](../docs/single-node-cluster-test-guide.md#test-root-posw-mining).
+
 ## Master configuration
 
 ### Shard connections

@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -149,6 +150,7 @@ func serviceMaster(t *testing.T, s *Service, handler conn.TypedHandler) *conn.Ba
 	remote := conn.NewBaseConn(conn.Config{
 		Transport:   transport,
 		Serializers: conn.ClusterSerializers(),
+		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers:    map[byte]conn.TypedHandler{byte(wire.ClusterOpAddShardBlockHeaderRequest): handler},
 	})
 	remote.Start()
@@ -216,6 +218,84 @@ func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
 	if peer := service.virtualManager.Lookup(peerID); peer == nil || peer == old {
 		t.Fatal("expected a new virtual connection")
 	}
+}
+
+func TestVirtualConnCloseReports(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local, remote := net.Pipe()
+		defer remote.Close()
+		manager := NewVirtualConnManager()
+		service := &Service{virtualManager: manager, backend: &serviceBackend{}}
+		master, err := NewMasterConn(MasterConnConfig{
+			Conn: local, LocalChainID: big.NewInt(1), Handler: service,
+			CommHandler: service, VirtualConnResolver: manager,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.master = master
+		master.Start()
+		defer master.Close()
+		defer manager.Close()
+		const peerID = 7
+		if err := master.SendClosePeer(0); err == nil {
+			t.Fatal("accepted zero peer ID")
+		}
+		if err := service.CreateVirtualConn(peerID); err != nil {
+			t.Fatal(err)
+		}
+		// An invalid RPC ID closes the virtual connection and reports its peer.
+		virtualSend(t, remote, peerID, byte(wire.CommandOpGetShardBlocksRequest), 0, &wire.GetShardBlocksRequest{})
+		synctest.Wait()
+		if manager.Lookup(peerID) != nil {
+			t.Fatal("failed route still registered")
+		}
+		frame := virtualRead(t, remote)
+		var command wire.ClosePeerCommand
+		if frame.ClusterPeerID != 0 || frame.RPCID != 0 || frame.Opcode != byte(wire.ClusterOpClosePeerCommand) || command.UnmarshalSSZ(frame.Payload) != nil || command.ClusterPeerID != peerID {
+			t.Fatalf("invalid close report: %+v", frame)
+		}
+		destroy := &wire.DestroyVirtualConnRequest{ClusterPeerID: peerID}
+		virtualSend(t, remote, 0, byte(wire.ClusterOpDestroyVirtualConnRequest), 1, destroy)
+		if ack := virtualRead(t, remote); ack.Opcode != byte(wire.ClusterOpDestroyVirtualConnResponse) || ack.RPCID != 1 {
+			t.Fatalf("unexpected destroy ACK: %+v", ack)
+		}
+		// Normal destruction must not send a close command.
+		if err := service.CreateVirtualConn(peerID); err != nil {
+			t.Fatal(err)
+		}
+		virtualSend(t, remote, 0, byte(wire.ClusterOpDestroyVirtualConnRequest), 2, destroy)
+		if ack := virtualRead(t, remote); ack.Opcode != byte(wire.ClusterOpDestroyVirtualConnResponse) || ack.RPCID != 2 {
+			t.Fatalf("unexpected frame on normal destroy: %+v", ack)
+		}
+		if err := service.CreateVirtualConn(peerID); err != nil {
+			t.Fatal(err)
+		}
+		// Closing a registered route directly must report its peer exactly once.
+		peer := manager.Lookup(peerID)
+		peer.Close()
+		peer.Close()
+		synctest.Wait()
+		if manager.Lookup(peerID) != nil {
+			t.Fatal("closed route still registered")
+		}
+		frame = virtualRead(t, remote)
+		if frame.ClusterPeerID != 0 || frame.RPCID != 0 || frame.Opcode != byte(wire.ClusterOpClosePeerCommand) || command.UnmarshalSSZ(frame.Payload) != nil || command.ClusterPeerID != peerID {
+			t.Fatalf("invalid report after local close: %+v", frame)
+		}
+		virtualSend(t, remote, 0, byte(wire.ClusterOpDestroyVirtualConnRequest), 3, destroy)
+		if ack := virtualRead(t, remote); ack.Opcode != byte(wire.ClusterOpDestroyVirtualConnResponse) || ack.RPCID != 3 {
+			t.Fatalf("unexpected frame after local close: %+v", ack)
+		}
+		// Shutdown must not send a close command.
+		if err := service.CreateVirtualConn(peerID); err != nil {
+			t.Fatal(err)
+		}
+		manager.Close()
+		synctest.Wait()
+		virtualPing(t, remote, 4)
+		manager.WaitHandlers()
+	})
 }
 
 func TestServiceBroadcastNewTip(t *testing.T) {
