@@ -30,7 +30,8 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
-// e2e case 1 — Root chain confirmation loop
+// E2E Case 1 — The root chain confirms blocks from both shards.
+// Only the first shard credits the root miner's reward.
 func testRootConfirmationAndRewards(t *testing.T, binDir string) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()

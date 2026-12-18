@@ -17,7 +17,7 @@
 //go:build e2e
 
 // Package e2e tests a local QKC cluster over RPC.
-// TestCluster builds the cluster and geth binaries once per run. Each e2e case
+// TestCluster builds the cluster and geth binaries once per run. Each E2E Case
 // calls startCluster to launch a fresh master and two shards from the dev preset.
 // Test cleanup stops the processes and removes the temporary data.
 package e2e
@@ -50,11 +50,11 @@ func TestCluster(t *testing.T) {
 	}
 
 	t.Run("RootConfirmationAndRewards", func(t *testing.T) {
-		t.Log("e2e case 1 — Root chain confirmation loop")
+		t.Log("E2E Case 1 — Root chain confirmation loop")
 		testRootConfirmationAndRewards(t, binDir)
 	})
 	t.Run("Reorgs", func(t *testing.T) {
-		t.Log("e2e case 2 — Reorgs in one cluster")
+		t.Log("E2E Case 2 — Reorgs in one cluster")
 		testReorgs(t, binDir)
 	})
 }

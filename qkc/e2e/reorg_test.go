@@ -34,7 +34,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Case 2 — Check that shards follow the root-selected fork and deposits roll back and replay without double credit.
+// E2E Case 2 — A root reorg switches both shards to the new fork.
+// The destination shard rolls back the deposit and credits it once
+// only if the new fork confirms the transfer.
 func testReorgs(t *testing.T, binDir string) {
 	t.Run("ReplayDeposit", func(t *testing.T) {
 		testReorg(t, binDir, false)
