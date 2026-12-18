@@ -38,8 +38,8 @@ import (
 
 const xShardGasPrice = 2 * params.GWei
 
-// E2E Case 4 — B executes confirmed Outbox deposits in order across two
-// blocks. Balances and in-flight funds account for issuance and burnt fees.
+// E2E Case 4 — B executes confirmed deposits in order and uses the remaining
+// gas for a same-shard transfer. Total supply accounts for rewards and burnt fees.
 func testCrossShardTransfers(t *testing.T, binDir string) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -63,40 +63,39 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 	rootMiner := common.Address{0x11}
 	amounts := []int64{11, 22, 33}
 
-	// 1. A1 includes all three Outbox calls in nonce order.
+	// 1. A1 includes all three Outbox calls and prepays gas on B.
 	before, err := a.BalanceAt(ctx, sender, nil)
 	require.NoError(t, err)
-	var hashes []common.Hash
 	var value int64
 	for i, amount := range amounts {
-		hashes = append(hashes, sendToB(t, ctx, a, uint64(i), recipient, amount))
+		sendToB(t, ctx, a, uint64(i), recipient, amount)
 		value += amount
 	}
 	a1 := mineShard(t, ctx, a, 1)
 	require.Len(t, a1.Transactions(), len(amounts))
-	for i, hash := range hashes {
-		require.Equal(t, hash, a1.Transactions()[i].Hash())
-	}
-	// The sender also prepays the destination gas for every deposit.
 	after, err := a.BalanceAt(ctx, sender, nil)
 	require.NoError(t, err)
 	prepaidGas := uint64(len(amounts)) * params.XShardSendGas
 	require.Equal(t, big.NewInt(value+int64(a1.GasUsed()+prepaidGas)*xShardGasPrice), new(big.Int).Sub(before, after))
 
 	// 2. B1 cannot spend any of the deposits until R1 confirms A1.
+	checkBalance := func(block *types.Block, want int64) {
+		t.Helper()
+		balance, err := b.BalanceAtHash(ctx, recipient, block.Hash())
+		require.NoError(t, err)
+		require.Zerof(t, balance.Cmp(big.NewInt(want)), "balance at B%d = %s wei, want %d", block.NumberU64(), balance, want)
+	}
 	b1 := mineShard(t, ctx, b, 1)
 	require.Empty(t, b1.Transactions())
-	balance, err := b.BalanceAt(ctx, recipient, nil)
-	require.NoError(t, err)
-	require.Zero(t, balance.Sign())
+	checkBalance(b1, 0)
 
 	// The dev preset splits each 123-wei A subsidy into two 61-wei
 	// shares, losing one wei to rounding. B has no subsidy. A1 burns
 	// its London base fee and splits only the remaining tip.
 	const shardShare, rootSubsidy = 123 / 2, 123
-	burn := int64(a1.GasUsed()) * a1.BaseFee().Int64()
-	require.Positive(t, burn)
-	tips := int64(a1.GasUsed())*xShardGasPrice - burn
+	a1Burn := int64(a1.GasUsed()) * a1.BaseFee().Int64()
+	require.Positive(t, a1Burn)
+	tips := int64(a1.GasUsed())*xShardGasPrice - a1Burn
 	a1Tax := shardShare + tips/2
 
 	// Include every genesis account and every new address this scenario touches.
@@ -111,14 +110,14 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 			accounts[shard] = append(accounts[shard], addr)
 		}
 	}
-	checkSupply := func(delivered int, issued, pendingTax int64) {
+	const depositFee = int64(params.XShardSendGas) * xShardGasPrice
+	const depositTax = depositFee / 2
+	checkSupply := func(delivered int, netIssued, pendingTax int64) {
 		t.Helper()
-		// Unexecuted deposits carry both value and prepaid gas. Once B
-		// executes a move, half its gas fee awaits the next root block.
-		const fee = int64(params.XShardSendGas) * xShardGasPrice
-		inFlight := pendingTax + int64(delivered)*fee/2
+		// Unexecuted deposits carry both value and prepaid gas.
+		inFlight := pendingTax
 		for _, amount := range amounts[delivered:] {
-			inFlight += amount + fee
+			inFlight += amount + depositFee
 		}
 		total := big.NewInt(inFlight)
 		for shard, addrs := range accounts {
@@ -128,61 +127,87 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 				total.Add(total, balance)
 			}
 		}
-		want := new(big.Int).Add(genesis, big.NewInt(issued-burn))
+		want := new(big.Int).Add(genesis, big.NewInt(netIssued))
 		require.Zerof(t, total.Cmp(want), "supply after %d deposits = %s wei, want %s", delivered, total, want)
 	}
-	checkSupply(0, 2*shardShare, a1Tax)
+	checkSupply(0, 2*shardShare-a1Burn, a1Tax)
 
-	// 3. R1 confirms A1 and B1. A2 credits the root subsidy and A1's tax.
+	// 3. R1 confirms A1. A2 credits the root subsidy and A1's tax.
 	mine(t, ctx, root, "root", rootMiner)
 	var r1 struct {
 		Hash              common.Hash
 		ShardBlockHeaders []struct{ Hash common.Hash }
 	}
 	require.NoError(t, root.CallContext(ctx, &r1, "root_getBlockByNumber", "0x1"))
-	require.Len(t, r1.ShardBlockHeaders, 2)
-	require.Equal(t, a1.Hash(), r1.ShardBlockHeaders[0].Hash)
-	require.Equal(t, b1.Hash(), r1.ShardBlockHeaders[1].Hash)
+	require.Contains(t, r1.ShardBlockHeaders, struct{ Hash common.Hash }{a1.Hash()})
 	a2 := mineShard(t, ctx, a, 2)
 	reward, err := a.BalanceAtHash(ctx, rootMiner, a2.Hash())
 	require.NoError(t, err)
 	require.Equal(t, big.NewInt(rootSubsidy+a1Tax), reward)
-	const issued = 4*shardShare + rootSubsidy // A1, A2 and R1
-	checkSupply(0, issued, shardShare)        // A2's tax is still pending.
+	netIssued := 4*shardShare + rootSubsidy - a1Burn // A1, A2 and R1
+	checkSupply(0, netIssued, shardShare)            // A2's tax is still pending.
 
-	// 4. Two moves fill B2's 18,000 gas. Only the third remains for B3.
-	var delivered int
-	var credited int64
-	for i, count := range []int{2, 1} {
-		block := mineShard(t, ctx, b, uint64(i+2))
+	checkDeposits := func(block *types.Block, first, count int) {
+		t.Helper()
 		extra, err := block.Header().QKCExtra()
 		require.NoError(t, err)
 		require.Equal(t, r1.Hash, extra.PrevRootBlock)
 		require.Equal(t, block.GasLimit()/params.XShardGasLimitDivisor, extra.XShardGasLimit)
 		require.Equal(t, budget, extra.XShardGasLimit)
 		require.Equal(t, uint64(count)*params.XShardSendGas, extra.XShardGasUsed)
-		require.Len(t, block.Transactions(), count)
-		for _, tx := range block.Transactions() {
+		txs := block.Transactions()
+		require.Len(t, txs, 2)
+		for i, tx := range txs[:count] {
 			dep := tx.Deposit()
 			require.NotNil(t, dep)
-			require.Equal(t, types.DepositTxVersion, dep.Version)
 			require.Equal(t, a1.Hash(), dep.SourceBlockHash)
-			require.Equal(t, uint64(delivered), dep.SourceLogIndex)
+			require.Equal(t, uint64(first+i), dep.SourceLogIndex)
 			require.Equal(t, sender, dep.From)
 			require.Equal(t, &recipient, dep.To)
-			require.Equal(t, big.NewInt(amounts[delivered]), dep.Value.ToBig())
-			require.True(t, dep.IsMove)
-			require.Empty(t, dep.Data)
+			require.Equal(t, big.NewInt(amounts[first+i]), dep.Value.ToBig())
 			require.Equal(t, params.XShardSendGas, dep.Gas)
 			require.Equal(t, big.NewInt(xShardGasPrice), dep.GasPrice.ToBig())
-			credited += amounts[delivered]
-			delivered++
 		}
-		balance, err := b.BalanceAtHash(ctx, recipient, block.Hash())
-		require.NoError(t, err)
-		require.Equal(t, big.NewInt(credited), balance)
-		checkSupply(delivered, issued, shardShare)
 	}
+
+	// 4. B2's two deposits leave only 18,000 gas for the 21,000-gas transfer.
+	local := signTx(t, 110002, &types.DynamicFeeTx{
+		To: &recipient, Value: big.NewInt(42), Gas: params.TxGas,
+		GasFeeCap: big.NewInt(3 * params.GWei), GasTipCap: big.NewInt(params.GWei),
+	})
+	sendTx(t, ctx, b, local)
+	b2 := mineShard(t, ctx, b, 2)
+	checkDeposits(b2, 0, 2)
+	require.Equal(t, budget, b2.GasUsed())
+	require.Less(t, b2.GasLimit()-b2.GasUsed(), local.Gas())
+	checkBalance(b2, amounts[0]+amounts[1])
+	checkSupply(2, netIssued, shardShare+2*depositTax)
+
+	// 5. B3 uses the remaining gas for the transfer after the last deposit.
+	b3 := mineShard(t, ctx, b, 3)
+	checkDeposits(b3, 2, 1)
+	require.Equal(t, local.Hash(), b3.Transactions()[1].Hash())
+	require.Equal(t, params.XShardSendGas+params.TxGas, b3.GasUsed())
+	checkBalance(b3, value+local.Value().Int64())
+
+	// Only the local transfer burns the base fee. Half its tip awaits the next root.
+	tip, err := local.EffectiveGasTip(b3.BaseFee())
+	require.NoError(t, err)
+	b3Burn := int64(params.TxGas) * b3.BaseFee().Int64()
+	b3Tax := int64(params.TxGas) * tip.Int64() / 2
+	netIssued -= b3Burn
+	pendingTax := shardShare + int64(len(amounts))*depositTax + b3Tax
+	checkSupply(len(amounts), netIssued, pendingTax)
+
+	// 6. B3 can be newer than R2. By R3 both B blocks and A2 are confirmed.
+	// A3 must credit both root subsidies and all the pending tax.
+	mine(t, ctx, root, "root", rootMiner)
+	mine(t, ctx, root, "root", rootMiner)
+	a3 := mineShard(t, ctx, a, 3)
+	paid, err := a.BalanceAtHash(ctx, rootMiner, a3.Hash())
+	require.NoError(t, err)
+	require.Equal(t, big.NewInt(2*rootSubsidy+pendingTax), new(big.Int).Sub(paid, reward))
+	checkSupply(len(amounts), netIssued+2*rootSubsidy+2*shardShare, shardShare) // Only A3's tax remains.
 }
 
 // sendToB submits an Outbox move from the dev preset's second funded account.

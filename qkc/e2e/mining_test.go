@@ -87,7 +87,7 @@ func testMiningAndPoSW(t *testing.T, binDir string) {
 		require.True(t, accepted)
 	}
 
-	// 1. Stake one block's worth in each contract on A and delegate root
+	// 1. Stake for one shard block and two root blocks on A and delegate root
 	// signing. The CLI mines all three transactions in A1 at full difficulty.
 	require.Equal(t, full, getWork(t, ctx, a.Client(), "shard", sender).Difficulty.ToInt())
 	signerKey := crypto.ToECDSAUnsafe([]byte{1})
@@ -95,7 +95,7 @@ func testMiningAndPoSW(t *testing.T, binDir string) {
 	setSigner := append(crypto.Keccak256([]byte("setSigner(address)"))[:4], common.LeftPadBytes(signer[:], 32)...)
 	for i, tx := range []*types.DynamicFeeTx{
 		{To: &params.ShardStakingContractAddress, Value: big.NewInt(params.Ether)},
-		{To: &params.RootStakingContractAddress, Value: big.NewInt(params.Ether)},
+		{To: &params.RootStakingContractAddress, Value: big.NewInt(2 * params.Ether)},
 		{To: &params.RootStakingContractAddress, Data: setSigner},
 	} {
 		tx.Nonce = uint64(i)
@@ -130,6 +130,19 @@ func testMiningAndPoSW(t *testing.T, binDir string) {
 	require.NoError(t, a.Client().CallContext(ctx, &accepted, "shard_submitWork", a2.SealHash, nonce, mix))
 	require.True(t, accepted)
 
+	// A2 consumed the only shard slot. A discounted proof must leave A2 canonical.
+	head, err := a.HeaderByNumber(ctx, nil)
+	require.NoError(t, err)
+	a3 := getWork(t, ctx, a.Client(), "shard", sender)
+	require.Equal(t, a2.Number+1, a3.Number)
+	require.Equal(t, full, a3.Difficulty.ToInt())
+	nonce, mix = solve(a3, discounted)
+	err = a.Client().CallContext(ctx, nil, "shard_submitWork", a3.SealHash, nonce, mix)
+	require.ErrorContains(t, err, "invalid Ethash proof of work")
+	after, err := a.HeaderByNumber(ctx, nil)
+	require.NoError(t, err)
+	require.Equal(t, head.Hash(), after.Hash())
+
 	// 4. Submit the same discounted R2 proof unsigned, signed by the
 	// staker, then signed by the delegate. Only the last may succeed.
 	r2 := getWork(t, ctx, root, "root", sender)
@@ -147,26 +160,17 @@ func testMiningAndPoSW(t *testing.T, binDir string) {
 	require.NoError(t, root.CallContext(ctx, &accepted, "root_submitWork", r2.SealHash, nonce, mix, hexutil.Bytes(sig)))
 	require.True(t, accepted)
 
-	// 5. R2 used the only slot. Even the correct signature cannot discount R3.
-	r3 := getWork(t, ctx, root, "root", sender)
-	require.Equal(t, r2.Number+1, r3.Number)
-	require.Equal(t, full, r3.Difficulty.ToInt())
-	require.Zero(t, r3.DiffDivider)
-	nonce, mix = solve(r3, discounted)
-	sig, err = crypto.Sign(r3.SealHash[:], signerKey)
-	require.NoError(t, err)
-	err = root.CallContext(ctx, nil, "root_submitWork", r3.SealHash, nonce, mix, hexutil.Bytes(sig))
-	require.ErrorContains(t, err, "invalid Ethash proof of work")
 	var tip struct {
 		Number         hexutil.Uint64
 		Miner          common.Address
 		CoinbaseAmount hexutil.Big
+		Signature      hexutil.Bytes
 	}
 	require.NoError(t, root.CallContext(ctx, &tip, "root_getHeaderByNumber", "latest"))
 	require.Equal(t, r2.Number, tip.Number)
 	require.Equal(t, sender, tip.Miner)
 
-	// 6. A3 credits R2's reward to the staker. The deposit pays no fee,
+	// 5. A3 credits R2's reward to the staker. The deposit pays no fee,
 	// so the shard miner earns only the after-tax subsidy of floor(123 / 2).
 	mineFull(a.Client(), "shard")
 	checkReward := func(account common.Address, want *big.Int) {
@@ -182,4 +186,35 @@ func testMiningAndPoSW(t *testing.T, binDir string) {
 	checkReward(sender, tip.CoinbaseAmount.ToInt())
 	checkReward(signer, common.Big0)
 	checkReward(miner, big.NewInt(61))
+
+	// 6. One root slot remains. With the staker's unauthorized signature,
+	// the same R3 work must fail at discounted difficulty and pass at full difficulty.
+	r3 := getWork(t, ctx, root, "root", sender)
+	require.Equal(t, r2.Number+1, r3.Number)
+	require.Equal(t, full, r3.Difficulty.ToInt())
+	require.Equal(t, hexutil.Uint64(10), r3.DiffDivider)
+	wrong, err = crypto.Sign(r3.SealHash[:], senderKey)
+	require.NoError(t, err)
+	nonce, mix = solve(r3, discounted)
+	err = root.CallContext(ctx, nil, "root_submitWork", r3.SealHash, nonce, mix, hexutil.Bytes(wrong))
+	require.ErrorContains(t, err, "invalid Ethash proof of work")
+	nonce, mix = solve(r3, full)
+	require.NoError(t, root.CallContext(ctx, &accepted, "root_submitWork", r3.SealHash, nonce, mix, hexutil.Bytes(wrong)))
+	require.True(t, accepted)
+
+	// 7. R3 counts toward the quota even at full difficulty. The delegate
+	// can no longer claim a discount for R4.
+	r4 := getWork(t, ctx, root, "root", sender)
+	require.Equal(t, r3.Number+1, r4.Number)
+	require.Equal(t, full, r4.Difficulty.ToInt())
+	require.Zero(t, r4.DiffDivider)
+	nonce, mix = solve(r4, discounted)
+	sig, err = crypto.Sign(r4.SealHash[:], signerKey)
+	require.NoError(t, err)
+	err = root.CallContext(ctx, nil, "root_submitWork", r4.SealHash, nonce, mix, hexutil.Bytes(sig))
+	require.ErrorContains(t, err, "invalid Ethash proof of work")
+	require.NoError(t, root.CallContext(ctx, &tip, "root_getHeaderByNumber", "latest"))
+	require.Equal(t, r3.Number, tip.Number)
+	require.Equal(t, sender, tip.Miner)
+	require.Equal(t, hexutil.Bytes(wrong), tip.Signature)
 }

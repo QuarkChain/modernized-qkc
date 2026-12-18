@@ -38,6 +38,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/miner"
 	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/rpc"
 )
@@ -100,7 +101,10 @@ func writeConfigs(t *testing.T, dir string, configure func(string, map[string]st
 		}
 		if limit, ok := settings["GasLimit"]; ok {
 			// Keep the miner at the requested genesis gas limit.
-			lines = append(lines, "[Eth.Miner]", "GasCeil = "+limit)
+			// The TOML table replaces the miner defaults. A zero Recommit
+			// can interrupt transaction packing as soon as it starts.
+			lines = append(lines, "[Eth.Miner]", "GasCeil = "+limit,
+				"Recommit = "+strconv.FormatInt(miner.DefaultConfig.Recommit.Nanoseconds(), 10))
 		}
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(strings.Join(lines, "\n")), 0600); err != nil {
 			t.Fatal(err)
