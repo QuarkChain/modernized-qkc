@@ -44,7 +44,7 @@ import (
 
 func TestCluster(t *testing.T) {
 	binDir := t.TempDir()
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binDir, "../../cmd/cluster", "../../cmd/geth")
+	build := exec.CommandContext(t.Context(), "go", "build", "-tags=e2e", "-o", binDir, "../../cmd/cluster", "../../cmd/geth")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build cluster and geth: %v\n%s", err, out)
 	}
@@ -52,6 +52,10 @@ func TestCluster(t *testing.T) {
 	t.Run("RootConfirmationAndRewards", func(t *testing.T) {
 		t.Log("E2E Case 1 — Root chain confirmation loop")
 		testRootConfirmationAndRewards(t, binDir)
+	})
+	t.Run("Reorgs", func(t *testing.T) {
+		t.Log("E2E Case 2 — Reorgs in one cluster")
+		testReorgs(t, binDir)
 	})
 	t.Run("MiningAndPoSW", func(t *testing.T) {
 		t.Log("E2E Case 3 — Mining and PoSW")
@@ -122,6 +126,7 @@ func startCluster(t *testing.T, ctx context.Context, binDir string, configure fu
 	t.Cleanup(func() { logs.Close() })
 	cmd := exec.Command(filepath.Join(binDir, "cluster"), "--config", "master.toml")
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, logs, logs
+	cmd.Env = append(cmd.Environ(), "QKC_E2E=1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
