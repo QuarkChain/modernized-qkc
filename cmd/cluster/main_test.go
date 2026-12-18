@@ -222,9 +222,6 @@ func TestClusterRestart(t *testing.T) {
 				contents = shortIntervals.Replace(contents)
 			} else {
 				contents = strings.Replace(contents, "StartLocalMining = true", "StartLocalMining = false", 1)
-				if cfg.file == "slave-110001.toml" {
-					contents = strings.Replace(contents, "POW_SIMULATE", "POW_ETHASH", 1)
-				}
 			}
 			if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(contents), 0600); err != nil {
 				t.Fatal(err)
@@ -249,9 +246,6 @@ func TestClusterRestart(t *testing.T) {
 	relativePath := writeConfigs(t, "manual", false)
 	masterPath := filepath.Join(dir, relativePath)
 	shardHashes := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
-		t.Run("mine", func(t *testing.T) {
-			checkMine(t, masterPath, endpoints[1])
-		})
 		group, err := syscall.Getpgid(p.Pid)
 		if err != nil {
 			return err

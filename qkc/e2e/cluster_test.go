@@ -24,7 +24,6 @@ package e2e
 
 import (
 	"context"
-	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -39,6 +38,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
@@ -57,15 +57,29 @@ func TestCluster(t *testing.T) {
 		t.Log("E2E Case 2 — Reorgs in one cluster")
 		testReorgs(t, binDir)
 	})
+	t.Run("MiningAndPoSW", func(t *testing.T) {
+		t.Log("E2E Case 3 — Mining and PoSW")
+		testMiningAndPoSW(t, binDir)
+	})
+	t.Run("CrossShardTransfers", func(t *testing.T) {
+		t.Log("E2E Case 4 — Cross-shard transfers")
+		testCrossShardTransfers(t, binDir)
+	})
+	t.Run("SameShardTransactions", func(t *testing.T) {
+		t.Log("E2E Case 5 — Same-shard transactions over public RPC")
+		testSameShardTransactions(t, binDir)
+	})
 }
 
 // writeConfigs copies the dev preset and returns the master, A and B RPC endpoints.
-func writeConfigs(t *testing.T, dir string, overrides map[string]string) []string {
+func writeConfigs(t *testing.T, dir string, configure func(string, map[string]string)) []string {
 	t.Helper()
-	settings := map[string]string{"IPCPath": `""`, "StartLocalMining": "false"}
-	maps.Copy(settings, overrides)
 	var endpoints []string
 	for _, file := range []string{"master.toml", "slave-110001.toml", "slave-110002.toml"} {
+		settings := map[string]string{"IPCPath": `""`, "StartLocalMining": "false"}
+		if configure != nil {
+			configure(file, settings)
+		}
 		for _, key := range []string{"PrivatePort", "HTTPPort"} {
 			l, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
@@ -88,6 +102,10 @@ func writeConfigs(t *testing.T, dir string, overrides map[string]string) []strin
 				lines[i] = key + " = " + value
 			}
 		}
+		if limit, ok := settings["GasLimit"]; ok {
+			// Keep the miner at the requested genesis gas limit.
+			lines = append(lines, "[Eth.Miner]", "GasCeil = "+limit)
+		}
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(strings.Join(lines, "\n")), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -95,10 +113,10 @@ func writeConfigs(t *testing.T, dir string, overrides map[string]string) []strin
 	return endpoints
 }
 
-func startCluster(t *testing.T, ctx context.Context, binDir string, overrides map[string]string) (*rpc.Client, *ethclient.Client, *ethclient.Client) {
+func startCluster(t *testing.T, ctx context.Context, binDir string, configure func(string, map[string]string)) (*rpc.Client, *ethclient.Client, *ethclient.Client, []string) {
 	t.Helper()
 	dir := t.TempDir()
-	endpoints := writeConfigs(t, dir, overrides)
+	endpoints := writeConfigs(t, dir, configure)
 
 	// A surviving slave must not keep cmd.Wait blocked on an output pipe.
 	logs, err := os.Create(filepath.Join(dir, "cluster.log"))
@@ -171,7 +189,7 @@ func startCluster(t *testing.T, ctx context.Context, binDir string, overrides ma
 		case <-tick.C:
 		}
 	}
-	return root, ethclient.NewClient(dial(t, ctx, endpoints[1])), ethclient.NewClient(dial(t, ctx, endpoints[2]))
+	return root, ethclient.NewClient(dial(t, ctx, endpoints[1])), ethclient.NewClient(dial(t, ctx, endpoints[2])), endpoints
 }
 
 func dial(t *testing.T, ctx context.Context, endpoint string) *rpc.Client {
@@ -197,13 +215,19 @@ func mineShard(t *testing.T, ctx context.Context, shard *ethclient.Client, heigh
 	return block
 }
 
-// The dev preset uses POW_SIMULATE. Both submit RPCs wait for import and delivery.
-func mine(t *testing.T, ctx context.Context, client *rpc.Client, namespace string, miner common.Address) {
+func getWork(t *testing.T, ctx context.Context, client *rpc.Client, namespace string, miner common.Address) mining.RPCMiningWork {
 	t.Helper()
-	var work struct{ SealHash common.Hash }
+	var work mining.RPCMiningWork
 	if err := client.CallContext(ctx, &work, namespace+"_getWork", miner); err != nil {
 		t.Fatalf("%s_getWork: %v", namespace, err)
 	}
+	return work
+}
+
+// The dev preset uses POW_SIMULATE. Both submit RPCs wait for import and delivery.
+func mine(t *testing.T, ctx context.Context, client *rpc.Client, namespace string, miner common.Address) {
+	t.Helper()
+	work := getWork(t, ctx, client, namespace, miner)
 	var accepted bool
 	err := client.CallContext(ctx, &accepted, namespace+"_submitWork", work.SealHash, types.BlockNonce{}, common.Hash{})
 	if err != nil || !accepted {

@@ -38,8 +38,8 @@ func testRootConfirmationAndRewards(t *testing.T, binDir string) {
 	// Limit each shard to one header. If shard A still considers A1 unconfirmed
 	// after R1, it returns only A1, so R2 cannot include A2. With [A1, A2],
 	// the root builder could skip A1 and include A2, hiding the bug.
-	root, a, b := startCluster(t, ctx, binDir, map[string]string{
-		"MaxBlocksPerRootBlock": "1",
+	root, a, b, _ := startCluster(t, ctx, binDir, func(_ string, settings map[string]string) {
+		settings["MaxBlocksPerRootBlock"] = "1"
 	})
 	rootMiner := common.Address{0x11}
 	// The dev preset pays 123 wei on the root. At 50% tax, A reports 61 wei

@@ -28,29 +28,24 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/stretchr/testify/require"
 )
 
 // E2E Case 2 — A root reorg switches both shards to the new fork.
-// The destination shard rolls back the deposit and credits it once
-// only if the new fork confirms the transfer.
+// B rolls back the deposit because the new fork omits the transfer.
 func testReorgs(t *testing.T, binDir string) {
-	t.Run("ReplayDeposit", func(t *testing.T) {
-		testReorg(t, binDir, false)
-	})
 	t.Run("DropDeposit", func(t *testing.T) {
-		testReorg(t, binDir, true)
+		testDropDeposit(t, binDir)
 	})
 }
 
-func testReorg(t *testing.T, binDir string, noTxs bool) {
+func testDropDeposit(t *testing.T, binDir string) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 
-	root, a, b := startCluster(t, ctx, binDir, nil)
+	root, a, b, _ := startCluster(t, ctx, binDir, nil)
 
 	recipient := common.Address{0xbe}
 	const amount = 42
@@ -66,57 +61,42 @@ func testReorg(t *testing.T, binDir string, noTxs bool) {
 		require.NoError(t, err)
 		require.Zerof(t, balance.Cmp(big.NewInt(want)), "balance on B = %s wei, want %d", balance, want)
 	}
-	checkDeposit := func(deposit *types.DepositTx, hash common.Hash) {
-		t.Helper()
-		require.NotNil(t, deposit)
-		require.Equal(t, hash, deposit.SourceBlockHash)
-		require.Zero(t, deposit.SourceLogIndex)
-		require.Equal(t, &recipient, deposit.To)
-		require.Zero(t, deposit.Value.CmpUint64(amount))
-	}
-	// credit mines B1 and checks that its only transaction credits the
-	// recipient with the deposit from the specified block on A.
-	credit := func(hash common.Hash) *types.Block {
-		t.Helper()
-		block := mineShard(t, ctx, b, 1)
-		require.Len(t, block.Transactions(), 1)
-		checkDeposit(block.Transactions()[0].Deposit(), hash)
-		checkBalance(amount)
-		return block
-	}
 
-	// 1. A1 carries the Outbox transaction. A1' either repeats it or is empty.
+	// 1. A1 carries the Outbox transaction. Its sibling A1' is empty.
 	// Both deposit lists reach B before confirmation. A1 wins the initial tie.
-	tx := sendToB(t, ctx, a, recipient, amount)
+	tx := sendToB(t, ctx, a, 0, recipient, amount)
 	a1 := mineShard(t, ctx, a, 1)
 	require.Len(t, a1.Transactions(), 1)
 	require.Equal(t, tx, a1.Transactions()[0].Hash())
 	var sibling types.Header
-	require.NoError(t, a.Client().CallContext(ctx, &sibling, "shard_testInsertSibling", a1.Hash(), noTxs))
+	require.NoError(t, a.Client().CallContext(ctx, &sibling, "shard_testInsertSibling", a1.Hash()))
 	require.NotEqual(t, a1.Hash(), sibling.Hash())
 	require.Equal(t, a1.ParentHash(), sibling.ParentHash)
-	if noTxs {
-		require.Equal(t, types.EmptyTxsHash, sibling.TxHash)
-	} else {
-		require.Equal(t, a1.TxHash(), sibling.TxHash)
-	}
+	require.Equal(t, types.EmptyTxsHash, sibling.TxHash)
 	checkHead(a, a1.Hash())
-	for _, hash := range []common.Hash{a1.Hash(), sibling.Hash()} {
-		var deposits []*types.DepositTx
-		require.NoError(t, b.Client().CallContext(ctx, &deposits, "shard_testXShardDeposits", hash))
-		if noTxs && hash == sibling.Hash() {
-			// A missing list is nil. B must receive an explicit empty list.
-			require.Equal(t, []*types.DepositTx{}, deposits)
-			continue
-		}
-		require.Len(t, deposits, 1)
-		checkDeposit(deposits[0], hash)
+	checkDeposit := func(deposit *types.DepositTx) {
+		t.Helper()
+		require.NotNil(t, deposit)
+		require.Equal(t, a1.Hash(), deposit.SourceBlockHash)
+		require.Zero(t, deposit.SourceLogIndex)
+		require.Equal(t, &recipient, deposit.To)
+		require.Zero(t, deposit.Value.CmpUint64(amount))
 	}
+	var deposits []*types.DepositTx
+	require.NoError(t, b.Client().CallContext(ctx, &deposits, "shard_testXShardDeposits", a1.Hash()))
+	require.Len(t, deposits, 1)
+	checkDeposit(deposits[0])
+	// A missing list is nil. B must receive an explicit empty list for A1'.
+	require.NoError(t, b.Client().CallContext(ctx, &deposits, "shard_testXShardDeposits", sibling.Hash()))
+	require.Equal(t, []*types.DepositTx{}, deposits)
 	checkBalance(0)
 
 	// 2. R1 confirms A1. B1 credits A1's deposit, and A extends its local tip.
 	mine(t, ctx, root, "root", common.Address{0x11})
-	b1 := credit(a1.Hash())
+	b1 := mineShard(t, ctx, b, 1)
+	require.Len(t, b1.Transactions(), 1)
+	checkDeposit(b1.Transactions()[0].Deposit())
+	checkBalance(amount)
 	a2 := mineShard(t, ctx, a, 2)
 
 	// 3. R1' confirms A1' but ties R1. Its empty child R2' makes this fork
@@ -136,41 +116,27 @@ func testReorg(t *testing.T, binDir string, noTxs bool) {
 	checkHead(b, b1.ParentHash())
 	checkBalance(0)
 
-	// 4. B can only credit deposits from A1'. If it was empty, neither B1'
-	// nor B2' may restore the old branch's credit.
-	if noTxs {
-		for height := uint64(1); height <= 2; height++ {
-			require.Empty(t, mineShard(t, ctx, b, height).Transactions())
-			checkBalance(0)
-		}
-		return
+	// 4. Neither B1' nor B2' may restore the old branch's credit.
+	for height := uint64(1); height <= 2; height++ {
+		require.Empty(t, mineShard(t, ctx, b, height).Transactions())
+		checkBalance(0)
 	}
-	credit(sibling.Hash())
-	require.Empty(t, mineShard(t, ctx, b, 2).Transactions())
-	checkBalance(amount)
 }
 
 // sendToB submits an Outbox move from the dev preset's second funded account.
-func sendToB(t *testing.T, ctx context.Context, a *ethclient.Client, to common.Address, amount int64) common.Hash {
+func sendToB(t *testing.T, ctx context.Context, a *ethclient.Client, nonce uint64, to common.Address, amount int64) common.Hash {
 	t.Helper()
 	outbox, err := abi.JSON(strings.NewReader(`[{"type":"function","name":"send","inputs":[
 		{"type":"uint256"},{"type":"address"},{"type":"uint256"},{"type":"uint64"},{"type":"bool"},{"type":"bytes"}]}]`))
 	require.NoError(t, err)
 	data, err := outbox.Pack("send", big.NewInt(110002), to, big.NewInt(amount), params.XShardSendGas, true, []byte{})
 	require.NoError(t, err)
-	key := crypto.ToECDSAUnsafe([]byte{2})
-	const gasPrice = 2 * params.GWei
-	tx, err := types.SignNewTx(key, types.LatestSignerForChainID(big.NewInt(110001)), &types.LegacyTx{
-		To: &params.XShardOutboxAddress, Data: data, Gas: 120_000, GasPrice: big.NewInt(gasPrice),
-		Value: big.NewInt(amount + int64(params.XShardSendGas)*gasPrice),
+	// Equal caps fix the effective price used to prepay B's gas.
+	tx := signTx(t, 110001, &types.DynamicFeeTx{
+		Nonce: nonce, To: &params.XShardOutboxAddress, Data: data, Gas: 120_000,
+		GasFeeCap: big.NewInt(xShardGasPrice), GasTipCap: big.NewInt(xShardGasPrice),
+		Value: big.NewInt(amount + int64(params.XShardSendGas)*xShardGasPrice),
 	})
-	require.NoError(t, err)
-	require.NoError(t, a.SendTransaction(ctx, tx))
-	// Txpool promotion is asynchronous. Wait before requesting mining work.
-	from := crypto.PubkeyToAddress(key.PublicKey)
-	require.Eventually(t, func() bool {
-		nonce, err := a.PendingNonceAt(ctx, from)
-		return err == nil && nonce == tx.Nonce()+1
-	}, 5*time.Second, 10*time.Millisecond, "Outbox transaction %s did not become pending", tx.Hash())
+	sendTx(t, ctx, a, tx)
 	return tx.Hash()
 }

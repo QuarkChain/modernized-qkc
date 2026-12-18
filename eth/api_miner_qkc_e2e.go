@@ -29,10 +29,9 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/rawdb"
 )
 
-// TestInsertSibling changes only the simulated seal by default. With noTxs it
-// rebuilds the block without pool transactions, keeping mandatory deposits.
+// TestInsertSibling rebuilds the block without pool transactions, keeping mandatory deposits.
 // The normal import path delivers the sibling's deposits even if it loses the tie.
-func (api *shardMiningAPI) TestInsertSibling(ctx context.Context, hash common.Hash, noTxs *bool) (*types.Header, error) {
+func (api *shardMiningAPI) TestInsertSibling(ctx context.Context, hash common.Hash) (*types.Header, error) {
 	if os.Getenv("QKC_E2E") != "1" {
 		return nil, errors.New("e2e RPC disabled")
 	}
@@ -50,18 +49,15 @@ func (api *shardMiningAPI) TestInsertSibling(ctx context.Context, hash common.Ha
 	if err != nil {
 		return nil, err
 	}
-	sibling := block
-	if noTxs != nil && *noTxs {
-		sibling, err = api.e.Miner().BuildQKCBlock(ctx, miner.QKCBlockArgs{
-			Parent:        header.ParentHash,
-			PrevRootBlock: extra.PrevRootBlock,
-			Timestamp:     header.Time,
-			FeeRecipient:  header.Coinbase,
-			NoTxs:         true,
-		})
-		if err != nil {
-			return nil, err
-		}
+	sibling, err := api.e.Miner().BuildQKCBlock(ctx, miner.QKCBlockArgs{
+		Parent:        header.ParentHash,
+		PrevRootBlock: extra.PrevRootBlock,
+		Timestamp:     header.Time,
+		FeeRecipient:  header.Coinbase,
+		NoTxs:         true,
+	})
+	if err != nil {
+		return nil, err
 	}
 	if sibling.Hash() == hash {
 		extra.Nonce = types.EncodeNonce(extra.Nonce.Uint64() + 1)

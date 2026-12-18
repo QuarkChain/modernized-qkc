@@ -38,70 +38,9 @@ import (
 	posw "github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/qkc/config"
 	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/rpc"
 )
-
-func checkMine(t *testing.T, masterPath, endpoint string) {
-	cfg, err := config.LoadMaster(masterPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	qkcConfig := cfg.Slaves[0].Genesis.Config.QuarkChain
-	if qkcConfig.ConsensusType != params.ConsensusEthash {
-		t.Fatal("mining test requires an Ethash shard")
-	}
-	coinbase := common.Address{0xaa}
-	client, err := rpc.DialHTTP(endpoint)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	var balanceBefore hexutil.Big
-	if err := client.Call(&balanceBefore, "eth_getBalance", coinbase, "0x0"); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("Coinbase before mining: address=%s balance=%s wei CoinbaseAmount=%s wei rewardTaxRate=%s", coinbase, balanceBefore.ToInt(), qkcConfig.PoSW.CoinbaseAmount, qkcConfig.RewardTaxRate)
-	var output bytes.Buffer
-	app := newApp()
-	app.Writer = &output
-	t.Logf("Starting CPU mining client: coinbase=%s", coinbase)
-	if err := app.RunContext(t.Context(), []string{"cluster", "mine", "--rpc", endpoint, "--coinbase", coinbase.Hex()}); err != nil {
-		t.Fatalf("mine: %v\n%s", err, &output)
-	}
-	t.Logf("Mining client completed:\n%s", &output)
-	var head *types.Header
-	if err := client.Call(&head, "eth_getBlockByNumber", "latest", false); err != nil {
-		t.Fatal(err)
-	}
-	if head == nil || head.Number.Uint64() != 1 || head.Coinbase != coinbase || head.QKCDifficulty().Cmp(common.Big1) <= 0 {
-		t.Fatalf("client did not mine the expected block: %+v", head)
-	}
-	t.Logf("Verified imported block: number=%s hash=%s coinbase=%s difficulty=%s", head.Number, head.Hash().TerminalString(), head.Coinbase, head.QKCDifficulty())
-	extra, err := head.QKCExtra()
-	if err != nil || extra.MixHash == (common.Hash{}) {
-		t.Fatalf("missing Ethash seal: %v", err)
-	}
-	t.Logf("Confirmed imported seal: nonce=%d mixHash=%s", extra.Nonce.Uint64(), extra.MixHash.TerminalString())
-	// With no transactions or fees, the balance increase must equal the subsidy
-	// after epoch decay and reward tax, each rounded down separately.
-	if head.TxHash != types.EmptyTxsHash || head.GasUsed != 0 {
-		t.Fatal("reward check requires an empty block without transaction fees")
-	}
-	var balanceAfter hexutil.Big
-	if err := client.Call(&balanceAfter, "eth_getBalance", coinbase, hexutil.EncodeBig(head.Number)); err != nil {
-		t.Fatal(err)
-	}
-	subsidy := qkcConfig.PoSW.BlockRewardAt(head.Number)
-	wantReward := qkcConfig.AfterTax(subsidy)
-	credited := new(big.Int).Sub(balanceAfter.ToInt(), balanceBefore.ToInt())
-	if credited.Cmp(wantReward) != 0 {
-		t.Fatalf("coinbase reward mismatch: before=%s after=%s credited=%s want=%s wei", balanceBefore.ToInt(), balanceAfter.ToInt(), credited, wantReward)
-	}
-	t.Logf("Verified coinbase reward: subsidyAfterDecay=%s expected=%s credited=%s balanceAfter=%s (wei)", subsidy, wantReward, credited, balanceAfter.ToInt())
-}
 
 func TestMineRequiresRPC(t *testing.T) {
 	for _, args := range [][]string{{"cluster", "mine"}, {"cluster", "mine", "--root"}} {
