@@ -114,9 +114,6 @@ func TestE2EMiningConfig(t *testing.T) {
 //   - test_add_minor_block_request_list (partial) — receive each new shard
 //     block from a connected peer before the next root is mined (step 4).
 func TestMultiClusterE2E(t *testing.T) {
-	if testing.Short() {
-		t.Skip("multi-cluster E2E builds and starts cluster and geth")
-	}
 	clusters := newE2EClusters(t, 3)
 	a, b, c := clusters[0], clusters[1], clusters[2]
 	a.start(t)
@@ -137,8 +134,7 @@ func TestMultiClusterE2E(t *testing.T) {
 	shards := []uint64{110001, 110002}
 	// Each round produces two blocks per shard followed by one confirming root.
 	for rootHeight := uint64(1); rootHeight <= 3; rootHeight++ {
-		var shardBlocks []targetBlock
-		var latestShardTime uint64
+		var shardBlocks []*e2eBlock
 		for _, chainID := range shards {
 			for height := 2*rootHeight - 1; height <= 2*rootHeight; height++ {
 				block := a.mineBlock(ctx, t, pow, chainID, height)
@@ -146,52 +142,23 @@ func TestMultiClusterE2E(t *testing.T) {
 					// B must learn this block from A before any later shard or root tip.
 					b.waitForBlock(ctx, t, chainID, height, block.Hash)
 				}
-				shardBlocks = append(shardBlocks, targetBlock{chainID, height, block.Hash})
-				latestShardTime = max(latestShardTime, uint64(block.Timestamp))
+				shardBlocks = append(shardBlocks, block)
+				history = append(history, targetBlock{chainID, height, block.Hash})
 			}
 		}
 		if rootHeight == 3 {
-			root, err := b.blockByNumber(ctx, 0, "latest")
-			if err != nil || root == nil || uint64(root.Number) != rootHeight-1 {
-				t.Fatalf("B root should still be at height %d: got %+v, error %v", rootHeight-1, root, err)
-			}
+			b.requireTip(ctx, t, 0, rootHeight-1, common.Hash{})
 		}
 
-		// Consecutive shard blocks can have timestamps ahead of the wall clock.
-		// Wait until a new root can include the latest shard header in this round.
-		timer := time.NewTimer(time.Until(time.Unix(int64(latestShardTime), 0)))
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			t.Fatal(ctx.Err())
-		}
-		root := a.mineBlock(ctx, t, pow, 0, rootHeight)
-		// Check the exact four hashes so each root confirms its own round.
-		confirmed := make(map[common.Hash]bool)
-		for _, header := range root.ShardBlockHeaders {
-			confirmed[header.Hash] = true
-		}
-		if len(root.ShardBlockHeaders) != len(shardBlocks) {
-			t.Fatalf("root %d confirmed %d shard blocks, want %d", rootHeight, len(root.ShardBlockHeaders), len(shardBlocks))
-		}
-		for _, block := range shardBlocks {
-			if !confirmed[block.hash] {
-				t.Fatalf("root %d did not confirm shard %d block %d (%s)", rootHeight, block.chainID, block.height, block.hash)
-			}
-		}
+		root := a.mineAndCheckRootBlock(ctx, t, pow, rootHeight, shardBlocks)
 		t.Logf("A root %d confirmed both shards through height %d", rootHeight, 2*rootHeight)
 
-		history = append(history, shardBlocks...)
 		history = append(history, targetBlock{0, rootHeight, root.Hash})
 		if rootHeight == 2 {
 			// Start catch-up from genesis so B must fetch the shard blocks referenced
 			// by both roots through the peer connection.
 			for _, chainID := range []uint64{0, 110001, 110002} {
-				block, err := b.blockByNumber(ctx, chainID, "latest")
-				if err != nil || block == nil || block.Number != 0 {
-					t.Fatalf("B chain %d should be at genesis: got %+v, error %v", chainID, block, err)
-				}
+				b.requireTip(ctx, t, chainID, 0, common.Hash{})
 			}
 			b.setPeer(t, a, true)
 			for _, block := range history {

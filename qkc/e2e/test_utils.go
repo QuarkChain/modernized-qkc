@@ -304,6 +304,15 @@ func (c *e2eCluster) blockByNumber(ctx context.Context, chainID uint64, number s
 	return block, err
 }
 
+// requireTip checks the current head without waiting for it to change.
+func (c *e2eCluster) requireTip(ctx context.Context, t *testing.T, chainID, height uint64, want common.Hash) {
+	t.Helper()
+	tip, err := c.blockByNumber(ctx, chainID, "latest")
+	if err != nil || tip == nil || uint64(tip.Number) != height || (want != (common.Hash{}) && tip.Hash != want) {
+		t.Fatalf("cluster %s chain %d: want tip at %d (hash %s), got %+v, error %v", c.dir, chainID, height, want, tip, err)
+	}
+}
+
 // waitForBlock polls the canonical block at height. A source hash in want
 // identifies the expected branch. A zero hash accepts any block at that height.
 func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, height uint64, want common.Hash) *e2eBlock {
@@ -359,4 +368,35 @@ func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard
 		t.Fatalf("chain %d submit block %d: accepted %t, error %v", chainID, height, accepted, err)
 	}
 	return c.waitForBlock(ctx, t, chainID, height, common.Hash{})
+}
+
+// mineAndCheckRootBlock waits until the root timestamp can include all expected
+// shard headers, mines the root block, and checks that it confirms exactly those blocks.
+func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, height uint64, shardBlocks []*e2eBlock) *e2eBlock {
+	t.Helper()
+	var latest hexutil.Uint64
+	for _, block := range shardBlocks {
+		latest = max(latest, block.Timestamp)
+	}
+	timer := time.NewTimer(time.Until(time.Unix(int64(latest), 0)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	root := c.mineBlock(ctx, t, pow, 0, height)
+	if len(root.ShardBlockHeaders) != len(shardBlocks) {
+		t.Fatalf("root %d confirmed %d shard blocks, want %d", height, len(root.ShardBlockHeaders), len(shardBlocks))
+	}
+	confirmed := make(map[common.Hash]bool)
+	for _, header := range root.ShardBlockHeaders {
+		confirmed[header.Hash] = true
+	}
+	for _, block := range shardBlocks {
+		if !confirmed[block.Hash] {
+			t.Fatalf("root %d did not confirm shard block %d (%s)", height, block.Number, block.Hash)
+		}
+	}
+	return root
 }
