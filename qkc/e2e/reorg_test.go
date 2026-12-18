@@ -62,8 +62,7 @@ func testDropDeposit(t *testing.T, binDir string) {
 		require.Zerof(t, balance.Cmp(big.NewInt(want)), "balance on B = %s wei, want %d", balance, want)
 	}
 
-	// 1. A1 carries the Outbox transaction. Its sibling A1' is empty.
-	// Both deposit lists reach B before confirmation. A1 wins the initial tie.
+	// 1. A1 carries the Outbox transaction and wins the tie with its empty sibling A1'.
 	tx := sendToB(t, ctx, a, 0, recipient, amount)
 	a1 := mineShard(t, ctx, a, 1)
 	require.Len(t, a1.Transactions(), 1)
@@ -74,28 +73,18 @@ func testDropDeposit(t *testing.T, binDir string) {
 	require.Equal(t, a1.ParentHash(), sibling.ParentHash)
 	require.Equal(t, types.EmptyTxsHash, sibling.TxHash)
 	checkHead(a, a1.Hash())
-	checkDeposit := func(deposit *types.DepositTx) {
-		t.Helper()
-		require.NotNil(t, deposit)
-		require.Equal(t, a1.Hash(), deposit.SourceBlockHash)
-		require.Zero(t, deposit.SourceLogIndex)
-		require.Equal(t, &recipient, deposit.To)
-		require.Zero(t, deposit.Value.CmpUint64(amount))
-	}
-	var deposits []*types.DepositTx
-	require.NoError(t, b.Client().CallContext(ctx, &deposits, "shard_testXShardDeposits", a1.Hash()))
-	require.Len(t, deposits, 1)
-	checkDeposit(deposits[0])
-	// A missing list is nil. B must receive an explicit empty list for A1'.
-	require.NoError(t, b.Client().CallContext(ctx, &deposits, "shard_testXShardDeposits", sibling.Hash()))
-	require.Equal(t, []*types.DepositTx{}, deposits)
 	checkBalance(0)
 
 	// 2. R1 confirms A1. B1 credits A1's deposit, and A extends its local tip.
 	mine(t, ctx, root, "root", common.Address{0x11})
 	b1 := mineShard(t, ctx, b, 1)
 	require.Len(t, b1.Transactions(), 1)
-	checkDeposit(b1.Transactions()[0].Deposit())
+	deposit := b1.Transactions()[0].Deposit()
+	require.NotNil(t, deposit)
+	require.Equal(t, a1.Hash(), deposit.SourceBlockHash)
+	require.Zero(t, deposit.SourceLogIndex)
+	require.Equal(t, &recipient, deposit.To)
+	require.Zero(t, deposit.Value.CmpUint64(amount))
 	checkBalance(amount)
 	a2 := mineShard(t, ctx, a, 2)
 

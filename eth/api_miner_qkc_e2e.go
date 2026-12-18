@@ -26,7 +26,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/miner"
-	"github.com/ethereum/go-ethereum/qkc/rawdb"
 )
 
 // TestInsertSibling rebuilds the block without pool transactions, keeping mandatory deposits.
@@ -65,16 +64,4 @@ func (api *shardMiningAPI) TestInsertSibling(ctx context.Context, hash common.Ha
 		sibling = block.WithSeal(header)
 	}
 	return sibling.Header(), api.e.Shard().AddShardBlock(ctx, sibling)
-}
-
-// TestXShardDeposits reads the incoming list before root confirmation.
-func (api *shardMiningAPI) TestXShardDeposits(hash common.Hash) ([]*types.DepositTx, error) {
-	if os.Getenv("QKC_E2E") != "1" {
-		return nil, errors.New("e2e RPC disabled")
-	}
-	if err := api.begin(); err != nil {
-		return nil, err
-	}
-	defer api.e.miningRPCs.Done()
-	return rawdb.ReadXShardDeposits(api.e.ChainDb(), hash), nil
 }

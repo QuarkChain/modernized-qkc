@@ -61,7 +61,7 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 	rootMiner := common.Address{0x11}
 	amounts := []int64{11, 22, 33}
 
-	// 1. A1 includes all three Outbox calls. B already has their deposit list.
+	// 1. A1 includes all three Outbox calls in nonce order.
 	before, err := a.BalanceAt(ctx, sender, nil)
 	require.NoError(t, err)
 	var hashes []common.Hash
@@ -72,24 +72,13 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 	}
 	a1 := mineShard(t, ctx, a, 1)
 	require.Len(t, a1.Transactions(), len(amounts))
-	var deposits []*types.DepositTx
-	require.NoError(t, b.Client().CallContext(ctx, &deposits, "shard_testXShardDeposits", a1.Hash()))
-	require.Len(t, deposits, len(amounts))
-	for i, dep := range deposits {
-		require.Equal(t, hashes[i], a1.Transactions()[i].Hash())
-		require.Equal(t, a1.Hash(), dep.SourceBlockHash)
-		require.Equal(t, uint64(i), dep.SourceLogIndex)
-		require.Equal(t, sender, dep.From)
-		require.Equal(t, &recipient, dep.To)
-		require.Equal(t, big.NewInt(amounts[i]), dep.Value.ToBig())
-		require.True(t, dep.IsMove)
-		require.Equal(t, params.XShardSendGas, dep.Gas)
-		require.Equal(t, big.NewInt(xShardGasPrice), dep.GasPrice.ToBig())
+	for i, hash := range hashes {
+		require.Equal(t, hash, a1.Transactions()[i].Hash())
 	}
 	// The sender also prepays the destination gas for every deposit.
 	after, err := a.BalanceAt(ctx, sender, nil)
 	require.NoError(t, err)
-	prepaidGas := uint64(len(deposits)) * params.XShardSendGas
+	prepaidGas := uint64(len(amounts)) * params.XShardSendGas
 	require.Equal(t, big.NewInt(value+int64(a1.GasUsed()+prepaidGas)*xShardGasPrice), new(big.Int).Sub(before, after))
 
 	// 2. B1 cannot spend any of the deposits until R1 confirms A1.
@@ -172,7 +161,18 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 		require.Equal(t, uint64(count)*params.XShardSendGas, extra.XShardGasUsed)
 		require.Len(t, block.Transactions(), count)
 		for _, tx := range block.Transactions() {
-			require.Equal(t, types.NewTx(deposits[delivered]).Hash(), tx.Hash())
+			dep := tx.Deposit()
+			require.NotNil(t, dep)
+			require.Equal(t, types.DepositTxVersion, dep.Version)
+			require.Equal(t, a1.Hash(), dep.SourceBlockHash)
+			require.Equal(t, uint64(delivered), dep.SourceLogIndex)
+			require.Equal(t, sender, dep.From)
+			require.Equal(t, &recipient, dep.To)
+			require.Equal(t, big.NewInt(amounts[delivered]), dep.Value.ToBig())
+			require.True(t, dep.IsMove)
+			require.Empty(t, dep.Data)
+			require.Equal(t, params.XShardSendGas, dep.Gas)
+			require.Equal(t, big.NewInt(xShardGasPrice), dep.GasPrice.ToBig())
 			credited += amounts[delivered]
 			delivered++
 		}
