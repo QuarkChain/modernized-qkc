@@ -18,8 +18,10 @@ package mining
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -73,4 +75,38 @@ func TestGetWorkRebuildsEvictedCandidate(t *testing.T) {
 			t.Fatalf("work for %s: got %s, want %s", step.coinbase, work.SealHash, step.wantHash)
 		}
 	}
+}
+
+func TestMinerCloseWaitsForGetWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewPoWMiner(new(countingWorkBackend), PoWMinerConfig{Search: NewSimulatedSearch(time.Second)})
+		// Hold the build slot so GetWork is waiting for its turn when Close starts.
+		m.build <- struct{}{}
+		result := make(chan error, 1)
+		go func() {
+			_, err := m.GetWork(t.Context(), common.Address{})
+			result <- err
+		}()
+		synctest.Wait()
+
+		closed := make(chan struct{})
+		go func() {
+			m.Close()
+			close(closed)
+		}()
+		synctest.Wait()
+		select {
+		case <-closed:
+			t.Error("Close returned before GetWork finished")
+		default:
+		}
+		<-m.build
+		if err := <-result; err != nil {
+			t.Fatal(err)
+		}
+		<-closed
+		if err := m.StartLocalMining(); !errors.Is(err, ErrMinerClosed) {
+			t.Fatalf("StartLocalMining after Close: %v", err)
+		}
+	})
 }

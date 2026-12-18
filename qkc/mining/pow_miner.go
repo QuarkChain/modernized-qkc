@@ -60,6 +60,9 @@ const (
 )
 
 var (
+	// ErrMinerClosed is returned when requesting or submitting work after Close.
+	ErrMinerClosed = errors.New("miner closed")
+
 	// ErrUnknownWork is returned when submitting work that was not served, has
 	// already been imported, or has been evicted.
 	ErrUnknownWork = errors.New("unknown mining work")
@@ -116,9 +119,11 @@ type PoWMiner struct {
 	config  PoWMinerConfig
 
 	build   chan struct{}                             // Semaphore serializing candidate construction
-	mu      sync.Mutex                                // Protects works and current
+	mu      sync.Mutex                                // Protects works, current and closed
 	works   lru.BasicLRU[common.Hash, *Candidate]     // Served candidates by seal hash
 	current lru.BasicLRU[common.Address, common.Hash] // Current seal hash by coinbase
+	closed  bool
+	calls   sync.WaitGroup
 
 	lifecycle sync.Mutex
 	stop      func() // Stops local mining; nil when it is not running
@@ -147,11 +152,27 @@ func (m *PoWMiner) ResolveCoinbase(coinbase *common.Address) common.Address {
 	return *coinbase
 }
 
+// Register calls under the same lock that Close uses to stop accepting work.
+func (m *PoWMiner) beginWork() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrMinerClosed
+	}
+	m.calls.Add(1)
+	return nil
+}
+
 // GetWork returns the current work for coinbase, building it on the chain head
 // if coinbase has none, its work has expired, or the head or referenced root has
 // changed since it was built. If a new candidate has a stale parent or root
 // reference, GetWork rebuilds once and returns ErrStaleWork if the retry is stale.
 func (m *PoWMiner) GetWork(ctx context.Context, coinbase common.Address) (*MiningWork, error) {
+	if err := m.beginWork(); err != nil {
+		return nil, err
+	}
+	defer m.calls.Done()
+
 	w, err := m.getWork(ctx, coinbase)
 	if err != nil {
 		return nil, err
@@ -237,6 +258,11 @@ func (m *PoWMiner) SubmitWork(sealHash common.Hash, nonce types.BlockNonce, mixH
 // SubmitWorkWithSignature submits a seal with an optional root staking
 // signature over sealHash. Root consensus verifies the signature at import.
 func (m *PoWMiner) SubmitWorkWithSignature(sealHash common.Hash, nonce types.BlockNonce, mixHash common.Hash, signature *[65]byte) error {
+	if err := m.beginWork(); err != nil {
+		return err
+	}
+	defer m.calls.Done()
+
 	head := m.backend.MiningHead()
 	m.mu.Lock()
 	w, ok := m.works.Get(sealHash)
@@ -263,11 +289,16 @@ func (m *PoWMiner) SubmitWorkWithSignature(sealHash common.Hash, nonce types.Blo
 // StartLocalMining begins mining locally for the configured coinbase. It is a
 // no-op if local mining is running. Work served to remote miners is unaffected.
 func (m *PoWMiner) StartLocalMining() error {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	if err := m.beginWork(); err != nil {
+		return err
+	}
+	defer m.calls.Done()
+
 	if m.config.Search == nil {
 		return errors.New("local mining search not configured")
 	}
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
 	if m.stop != nil {
 		return nil
 	}
@@ -303,6 +334,17 @@ func (m *PoWMiner) StopLocalMining() {
 		m.stop()
 		m.stop = nil
 	}
+}
+
+// Close permanently rejects new work and local starts, stops local mining and
+// waits for calls already using the backend to return.
+func (m *PoWMiner) Close() {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+
+	m.StopLocalMining()
+	m.calls.Wait()
 }
 
 // ForwardHeadEvents turns a chain's head events into wakeups on a buffered
@@ -352,6 +394,8 @@ func (m *PoWMiner) mine(ctx context.Context, changed <-chan struct{}) {
 		switch err := m.SubmitWork(w.SealHash, nonce, mixHash); {
 		case err == nil:
 			log.Info("Mined block", "number", w.Number, "sealhash", w.SealHash)
+		case errors.Is(err, ErrMinerClosed):
+			return
 		case errors.Is(err, ErrStaleWork):
 			log.Debug("Discarded stale mined block", "number", w.Number, "sealhash", w.SealHash)
 		default:

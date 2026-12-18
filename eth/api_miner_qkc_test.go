@@ -256,7 +256,7 @@ func TestMiningRPCShutdown(t *testing.T) {
 	// Bypass the RPC transport to exercise admission while the first call drains.
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		_, err := api.GetWork(t.Context(), &address)
-		if errors.Is(err, node.ErrNodeStopped) {
+		if errors.Is(err, mining.ErrMinerClosed) {
 			break
 		}
 		if err != nil || time.Now().After(deadline) {
@@ -264,7 +264,7 @@ func TestMiningRPCShutdown(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if _, err := api.SubmitWork(common.Hash{}, types.BlockNonce{}, common.Hash{}); !errors.Is(err, node.ErrNodeStopped) {
+	if _, err := api.SubmitWork(common.Hash{}, types.BlockNonce{}, common.Hash{}); !errors.Is(err, mining.ErrMinerClosed) {
 		t.Fatalf("submitWork during shutdown: %v", err)
 	}
 	select {

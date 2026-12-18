@@ -22,7 +22,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 )
@@ -32,28 +31,12 @@ type shardMiningAPI struct {
 	e *Ethereum
 }
 
-// Register the call under the same lock that closes admission before Stop waits.
-func (api *shardMiningAPI) begin() error {
-	api.e.lock.RLock()
-	defer api.e.lock.RUnlock()
-	if api.e.miningRPCStopped {
-		return node.ErrNodeStopped
-	}
-	api.e.miningRPCs.Add(1)
-	return nil
-}
-
 // MiningWork is the JSON-RPC result of shard_getWork.
 type MiningWork = mining.RPCMiningWork
 
 // GetWork uses the shard's configured coinbase when omitted. Difficulty is
 // the effective PoSW difficulty; Number selects the Ethash epoch.
 func (api *shardMiningAPI) GetWork(ctx context.Context, coinbase *common.Address) (*MiningWork, error) {
-	if err := api.begin(); err != nil {
-		return nil, err
-	}
-	defer api.e.miningRPCs.Done()
-
 	chainID := api.e.BlockChain().Config().ChainID
 	miner := api.e.PoWMiner()
 	recipient := miner.ResolveCoinbase(coinbase)
@@ -68,11 +51,6 @@ func (api *shardMiningAPI) GetWork(ctx context.Context, coinbase *common.Address
 // SubmitWork verifies and imports a sealed QKC candidate. Invalid seals return
 // an error and leave the work available for another submission.
 func (api *shardMiningAPI) SubmitWork(sealHash common.Hash, nonce types.BlockNonce, mixHash common.Hash) (bool, error) {
-	if err := api.begin(); err != nil {
-		return false, err
-	}
-	defer api.e.miningRPCs.Done()
-
 	chainID := api.e.BlockChain().Config().ChainID
 	if err := api.e.PoWMiner().SubmitWork(sealHash, nonce, mixHash); err != nil {
 		return false, mining.RPCError(err, shard.ErrRootChainUninitialized)

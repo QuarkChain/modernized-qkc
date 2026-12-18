@@ -120,9 +120,6 @@ type Ethereum struct {
 	clusterClient   clusterClient
 	synchronizer    *slave.Synchronizer
 
-	miningRPCs       sync.WaitGroup
-	miningRPCStopped bool // protected by lock
-
 	handler *handler
 	discmix *enode.FairMix
 	dropper *dropper
@@ -538,8 +535,7 @@ func (s *Ethereum) ResetWithGenesisBlock(gb *types.Block) {
 func (s *Ethereum) Miner() *miner.Miner { return s.miner }
 
 // Shard and PoWMiner are owned by Ethereum and called by the cluster service
-// and the mining RPC. Ethereum.Stop must reject new calls and wait for in-flight
-// ones before closing the chain and database.
+// and the mining RPC.
 func (s *Ethereum) Shard() *shard.Shard        { return s.shard }
 func (s *Ethereum) PoWMiner() *mining.PoWMiner { return s.powMiner }
 
@@ -723,14 +719,11 @@ func (s *Ethereum) setupDiscovery() error {
 // Ethereum protocol.
 func (s *Ethereum) Stop() error {
 	if s.isQKC() {
-		s.lock.Lock()
-		s.miningRPCStopped = true
-		s.lock.Unlock()
 		// Closing connections releases pending delivery RPCs before we wait
 		// for mining or handlers. Their shared chain and DB remain available.
 		s.clusterClient.Stop()
 		s.synchronizer.Close()
-		s.miningRPCs.Wait()
+		s.powMiner.Close()
 	}
 	s.discmix.Close()
 	if !s.isQKC() {
@@ -743,9 +736,6 @@ func (s *Ethereum) Stop() error {
 		// TODO(M2): Restore matching handler/dropper Start and Stop calls
 		// when enabling geth P2P components for QKC.
 		s.handler.downloader.Terminate()
-		// Cancel local mining and wait for the mining loop to exit, including any
-		// block build, seal search or block import already in progress.
-		s.powMiner.StopLocalMining()
 	}
 
 	// Then stop everything else.
