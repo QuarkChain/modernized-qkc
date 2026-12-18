@@ -175,6 +175,9 @@ func TestServiceForwardsShardFrames(t *testing.T) {
 		transport := &Transport{rw: remote}
 		for _, opcode := range []wire.CommandOp{wire.CommandOpNewTransactions, wire.CommandOpGetShardHeadersRequest, wire.CommandOpGetShardHeadersResponse} {
 			original := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(opcode), RPCID: 123, Payload: []byte{1, 2, 3}}
+			if opcode == wire.CommandOpNewTransactions {
+				original.RPCID = 0
+			}
 			if err := transport.WriteFrame(original); err != nil {
 				t.Fatal(err)
 			}
@@ -1031,6 +1034,10 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 		sendRaw(t, remote, byte(wire.CommandOpGetRootBlocksRequest), 1, &wire.GetRootBlocksRequest{})
 		await(t, entered)
 		remote.Close()
+		// The reader is in the handler, so detect the disconnect on a write.
+		if _, err := service.SendGetRootBlocks(t.Context(), 2, nil); !errors.Is(err, conn.ErrConnectionClosed) {
+			t.Fatalf("send after disconnect: %v, want connection closed", err)
+		}
 		synctest.Wait()
 
 		select {

@@ -34,8 +34,9 @@ import (
 )
 
 // VirtualRequestHandler handles decoded shard traffic. The notification methods
-// receive the source peer ID. Calls may run concurrently and
-// out of arrival order. Errors close only this virtual connection.
+// receive the source peer ID. Calls run serially per virtual connection and
+// may overlap across peers. Handlers must not wait for another inbound frame
+// on the same connection. Errors close the virtual connection.
 // Retrieval handlers must bound lookup work and encoded response size to fit
 // wire.MaxP2PPayloadLen. Queries may return fewer items than requested.
 type VirtualRequestHandler interface {
@@ -117,9 +118,10 @@ func NewVirtualConn(cfg VirtualConnConfig) (*VirtualConn, error) {
 		knownTxs:  lru.NewBasicLRU[common.Hash, struct{}](maxKnownTransactions),
 	}
 	peer.BaseConn = conn.NewBaseConn(conn.Config{
-		Transport:   peer.transport,
-		Serializers: conn.P2PSerializers(),
-		NonRPCOps:   conn.P2PNonRPCOps(),
+		Transport:      peer.transport,
+		SerialHandlers: true,
+		Serializers:    conn.ShardP2PSerializers(),
+		NonRPCOps:      conn.ShardP2PNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
 			byte(wire.CommandOpNewTip):                 peer.handleNewTip,
 			byte(wire.CommandOpNewTransactions):        peer.handleNewTransactions,
@@ -146,11 +148,14 @@ func (peer *VirtualConn) tipSnapshot() peerTip {
 
 // HandleFrame queues a frame already routed by MasterConn without executing
 // business logic or blocking its reader. The caller transfers ownership of the
-// frame and its payload.
-// The FIFO is unbounded, as in the original virtual transport; ingress work
-// limits must be supplied by the connection owner.
+// frame and its payload. Overflow closes this route so the manager can report
+// the peer to Master without stalling the shared reader.
 func (peer *VirtualConn) HandleFrame(frame *wire.ClusterFrame) error {
-	return peer.transport.receive(frame)
+	err := peer.transport.receive(frame)
+	if err == errVirtualQueueFull {
+		peer.Close()
+	}
+	return err
 }
 
 func (peer *VirtualConn) SendNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
@@ -360,12 +365,6 @@ func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMes
 	// Like eth/handler_eth.go, mark the source peer before handing transactions
 	// to the pool. The broadcast event can then skip the source peer.
 	peer.markTransactionsKnown(unique)
-	// TODO: Handle transaction frames from one peer in order. BaseConn dispatches
-	// each frame in its own goroutine, so a later batch can reach the pool first,
-	// look nonce-gapped and lose everything beyond AccountQueue. Nothing resends
-	// those transactions: they are still in the sender's pool, so no new pool
-	// event fires. The planned virtual connection backpressure change should fix
-	// this.
 	return nil, peer.handler.HandleNewTransactions(peer.ClusterPeerID(), unique)
 }
 

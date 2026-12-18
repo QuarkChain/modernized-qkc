@@ -36,8 +36,8 @@ import (
 // RPC handlers must return a non-nil response. Business rejections belong in
 // the response (for example, ErrorCode), with a nil error. A non-nil error or
 // panic is fatal to the connection. Non-RPC handlers may return a nil response.
-// Handlers run concurrently, without an execution-order guarantee, and are
-// neither canceled nor awaited by Close.
+// Config.SerialHandlers controls ordering per connection. Close neither
+// cancels nor waits for handlers.
 type TypedHandler func(req wire.SSZMessage) (resp wire.SSZMessage, err error)
 
 // OpSerializer describes how to deserialize a request and serialize a response
@@ -117,6 +117,7 @@ type BaseConn struct {
 	typedHandlers       map[byte]TypedHandler
 	nonRPCOps           map[byte]struct{}
 	forwarder           func(wire.Frame) bool
+	serialHandlers      bool
 
 	// -- Protocol state (mu) --
 	mu        sync.RWMutex
@@ -183,6 +184,7 @@ func NewBaseConn(cfg Config) *BaseConn {
 		responseSerializers: responseSerializers,
 		nonRPCOps:           nonRPCOps,
 		forwarder:           cfg.Forwarder,
+		serialHandlers:      cfg.SerialHandlers,
 		activeChan:          make(chan struct{}),
 		closedChan:          make(chan struct{}),
 		pending:             make(map[uint64]*pendingRPC),
@@ -571,7 +573,10 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 	c.handlers.Add(1)
 	c.mu.Unlock()
 
-	// TODO: Bound concurrent handler dispatches to prevent unbounded goroutines.
+	if c.serialHandlers {
+		c.dispatch(frame, handler, ser)
+		return
+	}
 	go c.dispatch(frame, handler, ser)
 }
 

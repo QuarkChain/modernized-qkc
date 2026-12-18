@@ -17,12 +17,19 @@
 package slavenet
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 )
+
+// One peer on one shard. Leave room for bursts of tips and transactions
+// alongside replies from both shard sync and root-driven backfill.
+const maxQueuedVirtualFrames = 32
+
+var errVirtualQueueFull = errors.New("virtual connection receive queue full")
 
 type virtualTransport struct {
 	clusterPeerID uint64
@@ -130,7 +137,9 @@ func (transport *virtualTransport) receive(frame *wire.ClusterFrame) error {
 	if transport.closed {
 		return conn.ErrConnectionClosed
 	}
-
+	if len(transport.queue) >= maxQueuedVirtualFrames {
+		return errVirtualQueueFull
+	}
 	transport.queue = append(transport.queue, frame)
 	transport.cond.Signal()
 	return nil

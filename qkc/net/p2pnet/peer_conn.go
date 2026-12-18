@@ -45,9 +45,11 @@ const (
 
 var errPeerQueueFull = errors.New("peer send queue full")
 
-// PeerHandler handles root-chain traffic and forwards shard frames from peers. Calls may
-// run concurrently. A returned error closes the peer connection. peerID is the
-// locally assigned cluster peer ID.
+// PeerHandler handles root-chain traffic and forwards shard frames from peers.
+// Root handlers and shard forwarding run in wire order on the peer reader.
+// The initial HELLO tip may be handled concurrently. Handlers must not wait
+// for another frame from this peer. A returned error closes the connection.
+// peerID is the locally assigned cluster peer ID.
 // Retrieval handlers may return fewer items than requested. Business services
 // must bound lookup work and response bytes while gathering items, accounting
 // for the complete wire message, including SSZ offsets and the root tip.
@@ -115,8 +117,8 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 		handler:       cfg.Handler,
 		sendQueue:     make(chan *wire.P2PFrame, maxQueuedPeerFrames),
 	}
-	serializers := conn.P2PSerializers()
-	nonRPCOps := conn.P2PNonRPCOps()
+	serializers := conn.ShardP2PSerializers()
+	nonRPCOps := conn.ShardP2PNonRPCOps()
 	forwardOpcodes := make(map[byte]struct{}, 2*len(serializers))
 	for opcode, serializer := range serializers {
 		forwardOpcodes[opcode] = struct{}{}
@@ -124,12 +126,13 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 			forwardOpcodes[serializer.ResponseOpCode] = struct{}{}
 		}
 	}
-	// TODO: Bound inbound root-chain work from external peers without blocking
-	// RPC response matching or shard forwarding.
+	// TODO: Revisit serial root handling if slow requests or reply writes
+	// delay shard forwarding or RPC responses enough to cause timeouts.
 	peer.BaseConn = conn.NewBaseConn(conn.Config{
-		Transport:   transport,
-		Serializers: serializers,
-		NonRPCOps:   nonRPCOps,
+		Transport:      transport,
+		Serializers:    conn.RootP2PSerializers(),
+		SerialHandlers: true,
+		NonRPCOps:      conn.RootP2PNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
 			byte(wire.CommandOpNewTip):                peer.handleNewTip,
 			byte(wire.CommandOpGetRootHeadersRequest): peer.handleGetRootHeaders,
@@ -141,17 +144,18 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 				return false
 			}
 			if _, ok := forwardOpcodes[frame.Opcode]; !ok {
-				peer.Logger().Warn("unsupported P2P opcode", "peer", peer.remoteID, "opcode", frame.Opcode)
+				peer.Logger().Warn("unexpected shard frame", "peer", peer.remoteID, "chain", frame.ChainID, "opcode", frame.Opcode, "rpcid", frame.RPCID)
 				peer.Close()
 				return true
 			}
-			forwarded := &wire.ClusterFrame{
+
+			err := peer.handler.ForwardToSlave(frame.ChainID, &wire.ClusterFrame{
 				ClusterPeerID: peer.clusterPeerID,
 				Opcode:        frame.Opcode,
 				RPCID:         frame.RPCID,
 				Payload:       frame.Payload,
-			}
-			if err := peer.handler.ForwardToSlave(frame.ChainID, forwarded); err != nil {
+			})
+			if err != nil {
 				peer.Logger().Warn("peer frame forwarding failed", "peer", peer.remoteID, "err", err)
 				peer.Close()
 			}
@@ -173,7 +177,8 @@ func (peer *PeerConn) Start() {
 	}
 }
 
-// WaitHandlers also waits for the forwarded-frame writer after closure.
+// WaitHandlers waits for admitted handlers, forwarders and the peer writer
+// to finish after closure.
 func (peer *PeerConn) WaitHandlers() {
 	peer.BaseConn.WaitHandlers()
 
@@ -198,7 +203,7 @@ func (peer *PeerConn) updateRootTip(rootTip *qkctypes.RootBlockHeader) {
 	}
 }
 
-// -- Send to external peer (P2P) ----------------------------------------------
+// -- Send queued shard frames to the peer -------------------------------------
 
 // EnqueueFrame accepts a forwarded frame without waiting for network I/O.
 // The frame and its referenced data must remain immutable after the call.
@@ -231,6 +236,7 @@ func (peer *PeerConn) EnqueueFrame(frame *wire.P2PFrame) error {
 	return nil
 }
 
+// sendLoop writes frames from local slaves to the external peer in queue order.
 func (peer *PeerConn) sendLoop() {
 	defer func() {
 		peer.sendMu.Lock()
@@ -261,6 +267,8 @@ func (peer *PeerConn) sendLoop() {
 		}
 	}
 }
+
+// -- Send root-chain messages to the peer -------------------------------------
 
 // SendNewTip announces the master's root tip with ChainID zero and no shard tip.
 // Slaves announce both their root and shard tips through internal communication;
