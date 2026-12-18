@@ -113,7 +113,7 @@ type ClosePeerCommand struct {
 	ClusterPeerID uint64
 }
 
-// PeerMessageHandledCommand acknowledges a broadcast or request on a virtual connection.
+// PeerMessageHandledCommand acknowledges a broadcast on a virtual connection.
 // The frame's ClusterPeerID and RPC ID are zero. There is no response.
 type PeerMessageHandledCommand struct {
 	ClusterPeerID uint64

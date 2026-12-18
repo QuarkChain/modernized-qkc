@@ -123,16 +123,16 @@ func NewVirtualConn(cfg VirtualConnConfig) (*VirtualConn, error) {
 		Handlers: map[byte]conn.TypedHandler{
 			byte(wire.CommandOpNewTip):                 peer.withHandledNotification(peer.handleNewTip),
 			byte(wire.CommandOpNewTransactions):        peer.withHandledNotification(peer.handleNewTransactions),
-			byte(wire.CommandOpGetShardHeadersRequest): peer.withHandledNotification(peer.handleGetShardHeaders),
-			byte(wire.CommandOpGetShardBlocksRequest):  peer.withHandledNotification(peer.handleGetShardBlocks),
+			byte(wire.CommandOpGetShardHeadersRequest): peer.handleGetShardHeaders,
+			byte(wire.CommandOpGetShardBlocksRequest):  peer.handleGetShardBlocks,
 		},
 		Logger: cfg.Logger,
 	})
 	return peer, nil
 }
 
-// withHandledNotification releases this shard's slot after a successful request or broadcast.
-// BaseConn writes the RPC reply separately. Handler errors close the route.
+// withHandledNotification acknowledges broadcasts after the handler succeeds.
+// RPCs need no separate ACK. Master releases the slot when it queues the reply.
 func (peer *VirtualConn) withHandledNotification(handler conn.TypedHandler) conn.TypedHandler {
 	return func(req wire.SSZMessage) (wire.SSZMessage, error) {
 		resp, err := handler(req)

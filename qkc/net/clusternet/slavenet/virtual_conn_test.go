@@ -352,7 +352,7 @@ func TestVirtualConnInbound(t *testing.T) {
 	require.NoError(t, virtualAwait(t, sent))
 
 	virtualSend(t, remote, 7, byte(wire.CommandOpGetShardHeadersRequest), 1, &wire.GetShardHeadersRequest{Type: wire.HeaderOriginHeight, Data: common.BigToHash(big.NewInt(3)), Limit: 2, Skip: 1, Direction: uint8(wire.DirectionGenesis)})
-	expectPeerMessageHandled(t, remote, 7)
+	// RPCs return the response directly, without a separate broadcast ACK.
 	frame := virtualRead(t, remote)
 	var headers wire.GetShardHeadersResponse
 	if frame.ClusterPeerID != 7 || frame.RPCID != 1 || frame.Opcode != byte(wire.CommandOpGetShardHeadersResponse) {
@@ -365,7 +365,6 @@ func TestVirtualConnInbound(t *testing.T) {
 		t.Fatal("incorrect headers")
 	}
 	virtualSend(t, remote, 7, byte(wire.CommandOpGetShardBlocksRequest), 2, &wire.GetShardBlocksRequest{Hashes: []common.Hash{block.Hash()}})
-	expectPeerMessageHandled(t, remote, 7)
 	frame = virtualRead(t, remote)
 	var blocks wire.GetShardBlocksResponse
 	if frame.ClusterPeerID != 7 || frame.RPCID != 2 || frame.Opcode != byte(wire.CommandOpGetShardBlocksResponse) {
@@ -664,7 +663,6 @@ func TestVirtualConnFailureIsolation(t *testing.T) {
 			virtualSend(t, remote, 99, byte(wire.ClusterOpPing), 1, &wire.PingRequest{})
 			virtualPing(t, remote, 1)
 			virtualSend(t, remote, 8, byte(wire.CommandOpGetShardBlocksRequest), 1, &wire.GetShardBlocksRequest{})
-			expectPeerMessageHandled(t, remote, 8)
 			frame := virtualRead(t, remote)
 			if frame.ClusterPeerID != 8 || frame.Opcode != byte(wire.CommandOpGetShardBlocksResponse) {
 				t.Fatalf("incorrect sibling response: %+v", frame)

@@ -381,10 +381,10 @@ func TestPeerIngressRootAndShards(t *testing.T) {
 		peer.shardMessageHandled(wire.RootChainID())
 		peer.shardMessageHandled(big.NewInt(1))
 		synctest.Wait()
-		time.Sleep(shardAckTimeout)
+		time.Sleep(shardSlotTimeout)
 		synctest.Wait()
 		if peer.IsClosed() {
-			t.Error("waiting for a local root handler started a shard ACK timeout")
+			t.Error("waiting for a local root handler started a shard slot timeout")
 		}
 		if len(tips) != 0 {
 			t.Fatal("root tip ran while root handler was busy")
@@ -432,24 +432,42 @@ func TestPeerIngressBusyShard(t *testing.T) {
 		written := make(chan error, 1)
 		go func() { written <- transport.WriteFrame(b) }()
 		peer.shardMessageHandled(b.ChainID)
-		if err := peer.EnqueueFrame(&wire.P2PFrame{ChainID: a.ChainID, Opcode: byte(wire.CommandOpGetShardBlocksResponse), RPCID: 1}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := transport.ReadFrame(); err != nil {
-			t.Fatal(err)
+
+		// 1. Neither a broadcast ACK nor a local request with the same RPC ID
+		// can complete the inbound request. A reply must match all three fields.
+		peer.shardMessageHandled(a.ChainID)
+		for _, frame := range []*wire.P2PFrame{
+			a,
+			{ChainID: b.ChainID, Opcode: byte(wire.CommandOpGetShardBlocksResponse), RPCID: 1},
+			{ChainID: a.ChainID, Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: 1},
+			{ChainID: a.ChainID, Opcode: byte(wire.CommandOpGetShardBlocksResponse), RPCID: 2},
+		} {
+			if err := peer.EnqueueFrame(frame); err != nil {
+				t.Fatal(err)
+			}
 		}
 		synctest.Wait()
 		if len(forwarded) != 0 || len(written) != 0 {
-			t.Fatal("another shard's ACK or an ordinary reply released the busy shard")
+			t.Fatal("an ACK or unrelated frame released the busy shard")
 		}
-		peer.shardMessageHandled(a.ChainID)
+
+		// 2. The matching reply releases the slot on enqueue, even while
+		// the writer is blocked on the first frame and nothing has been read.
+		reply := &wire.P2PFrame{ChainID: a.ChainID, Opcode: byte(wire.CommandOpGetShardBlocksResponse), RPCID: 1}
+		if err := peer.EnqueueFrame(reply); err != nil {
+			t.Fatal(err)
+		}
 		await(t, forwarded).check(t, 1, next)
 		if err := await(t, written); err != nil {
 			t.Fatal(err)
 		}
 		await(t, forwarded).check(t, 1, b)
 
-		// Closing wakes the reader without forwarding the blocked frame.
+		// 3. A duplicate reply cannot release the next broadcast. Closing
+		// wakes the reader without forwarding the blocked frame.
+		if err := peer.EnqueueFrame(reply); err != nil {
+			t.Fatal(err)
+		}
 		if err := transport.WriteFrame(next); err != nil {
 			t.Fatal(err)
 		}
@@ -631,7 +649,7 @@ func TestPeerIngressTimeout(t *testing.T) {
 		// An idle shard with no ACK must not time out the entire peer.
 		sendRawToChain(t, remote, big.NewInt(2), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
 		synctest.Wait()
-		time.Sleep(2 * shardAckTimeout)
+		time.Sleep(2 * shardSlotTimeout)
 		synctest.Wait()
 		if peer.IsClosed() {
 			t.Fatal("missing ACK closed peer without a blocked reader")
@@ -641,7 +659,7 @@ func TestPeerIngressTimeout(t *testing.T) {
 		sendRawToChain(t, remote, big.NewInt(1), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
 		sendRawToChain(t, remote, big.NewInt(2), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
 		synctest.Wait()
-		time.Sleep(shardAckTimeout - time.Second)
+		time.Sleep(shardSlotTimeout - time.Second)
 		synctest.Wait()
 		if peer.IsClosed() {
 			t.Fatal("reader timed out before the full ACK wait elapsed")
@@ -678,7 +696,9 @@ func TestPeerConnForwardsRawFrames(t *testing.T) {
 		}
 		received := await(t, frames)
 		received.check(t, second.ClusterPeerID(), frame)
-		second.shardMessageHandled(frame.ChainID)
+		if frame.RPCID == 0 {
+			second.shardMessageHandled(frame.ChainID)
+		}
 	}
 }
 
@@ -1119,7 +1139,6 @@ func TestGetHTransportRoundTrip(t *testing.T) {
 	}
 	received := await(t, frames)
 	received.check(t, second.ClusterPeerID(), frame)
-	second.shardMessageHandled(frame.ChainID)
 	response := &wire.P2PFrame{ChainID: frame.ChainID, Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: frame.RPCID, Payload: []byte{0xff}}
 	if err := second.EnqueueFrame(response); err != nil {
 		t.Fatal(err)

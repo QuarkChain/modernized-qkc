@@ -76,7 +76,7 @@ const (
 	// Slave-to-master command requesting disconnection of the peer in its payload.
 	ClusterOpClosePeerCommand ClusterOp = 69 + ClusterOpBase // 0xc5
 
-	// Slave-to-master command reporting completion of a peer request or broadcast.
+	// Slave-to-master command reporting completion of a peer broadcast.
 	ClusterOpPeerMessageHandledCommand ClusterOp = 71 + ClusterOpBase // 0xc7
 )
 

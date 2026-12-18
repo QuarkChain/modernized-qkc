@@ -197,7 +197,7 @@ func (mc *MasterConn) SendClosePeer(peerID uint64) error {
 	return mc.SendCommand(byte(wire.ClusterOpClosePeerCommand), &wire.ClosePeerCommand{ClusterPeerID: peerID})
 }
 
-// SendPeerMessageHandled tells Master that a peer request or broadcast has finished.
+// SendPeerMessageHandled tells Master that a peer broadcast has finished.
 func (mc *MasterConn) SendPeerMessageHandled(peerID uint64) error {
 	if peerID == 0 {
 		return errors.New("cluster peer ID must not be zero")

@@ -198,7 +198,7 @@ func TestServiceForwardsShardFrames(t *testing.T) {
 			if reply.ChainID.Cmp(original.ChainID) != 0 || reply.Opcode != original.Opcode || reply.RPCID != original.RPCID || !bytes.Equal(reply.Payload, original.Payload) {
 				t.Fatalf("altered peer frame: %+v", reply)
 			}
-			if opcode != wire.CommandOpGetShardHeadersResponse {
+			if opcode == wire.CommandOpNewTransactions {
 				service.PeerMessageHandled(2, original.ChainID)
 			}
 		}
