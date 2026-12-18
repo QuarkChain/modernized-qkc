@@ -23,9 +23,11 @@ import (
 	"encoding/json"
 	"math/big"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -181,4 +183,22 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 		require.Equal(t, big.NewInt(credited), balance)
 		checkSupply(delivered, issued, shardShare)
 	}
+}
+
+// sendToB submits an Outbox move from the dev preset's second funded account.
+func sendToB(t *testing.T, ctx context.Context, a *ethclient.Client, nonce uint64, to common.Address, amount int64) common.Hash {
+	t.Helper()
+	outbox, err := abi.JSON(strings.NewReader(`[{"type":"function","name":"send","inputs":[
+		{"type":"uint256"},{"type":"address"},{"type":"uint256"},{"type":"uint64"},{"type":"bool"},{"type":"bytes"}]}]`))
+	require.NoError(t, err)
+	data, err := outbox.Pack("send", big.NewInt(110002), to, big.NewInt(amount), params.XShardSendGas, true, []byte{})
+	require.NoError(t, err)
+	// Equal caps fix the effective price used to prepay B's gas.
+	tx := signTx(t, 110001, &types.DynamicFeeTx{
+		Nonce: nonce, To: &params.XShardOutboxAddress, Data: data, Gas: 120_000,
+		GasFeeCap: big.NewInt(xShardGasPrice), GasTipCap: big.NewInt(xShardGasPrice),
+		Value: big.NewInt(amount + int64(params.XShardSendGas)*xShardGasPrice),
+	})
+	sendTx(t, ctx, a, tx)
+	return tx.Hash()
 }
