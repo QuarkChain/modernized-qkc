@@ -98,11 +98,21 @@ func TestE2EMiningConfig(t *testing.T) {
 //     block and verify that it confirms all four shard blocks from that round.
 //  3. Connect B to A and compare canonical hashes for root heights 1–2 and
 //     shard heights 1–4 on both shards.
-//  4. Keep the clusters connected and mine two more blocks on each shard of A.
-//     Verify B receives them while its root is still at height 2, then mine
-//     root block 3 on A and check that B reaches the same root hash.
+//  4. Mine two more blocks on each shard of A, waiting for B to sync each block
+//     before mining the next. Check that B's root is still at height 2, then
+//     mine root block 3 on A and check that B reaches the same root hash.
 //  5. Start C at genesis and connect it only to B. Verify C catches up to
 //     root height 3 and shard height 6 on both shards.
+//
+// Corresponding scenarios in pyquarkchain's test_cluster.py
+//
+//   - test_single_cluster and test_three_clusters — cluster startup (steps 1 and 5).
+//   - test_get_root_block_header_sync_from_genesis — sync from genesis to the
+//     peer's root tip (steps 3 and 5).
+//   - test_add_root_block_request_list (partial) — fetch missing shard blocks
+//     confirmed by a root (steps 3 and 5).
+//   - test_add_minor_block_request_list (partial) — receive each new shard
+//     block from a connected peer before the next root is mined (step 4).
 func TestMultiClusterE2E(t *testing.T) {
 	if testing.Short() {
 		t.Skip("multi-cluster E2E builds and starts cluster and geth")
@@ -132,15 +142,15 @@ func TestMultiClusterE2E(t *testing.T) {
 		for _, chainID := range shards {
 			for height := 2*rootHeight - 1; height <= 2*rootHeight; height++ {
 				block := a.mineBlock(ctx, t, pow, chainID, height)
+				if rootHeight == 3 {
+					// B must learn this block from A before any later shard or root tip.
+					b.waitForBlock(ctx, t, chainID, height, block.Hash)
+				}
 				shardBlocks = append(shardBlocks, targetBlock{chainID, height, block.Hash})
 				latestShardTime = max(latestShardTime, uint64(block.Timestamp))
 			}
 		}
 		if rootHeight == 3 {
-			// B must receive the new shard blocks before A produces another root.
-			for _, block := range shardBlocks {
-				b.waitForBlock(ctx, t, block.chainID, block.height, block.hash)
-			}
 			root, err := b.blockByNumber(ctx, 0, "latest")
 			if err != nil || root == nil || uint64(root.Number) != rootHeight-1 {
 				t.Fatalf("B root should still be at height %d: got %+v, error %v", rootHeight-1, root, err)
