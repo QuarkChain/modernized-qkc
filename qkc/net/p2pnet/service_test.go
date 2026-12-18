@@ -1034,6 +1034,10 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 		sendRaw(t, remote, byte(wire.CommandOpGetRootBlocksRequest), 1, &wire.GetRootBlocksRequest{})
 		await(t, entered)
 		remote.Close()
+		// The reader is in the handler, so detect the disconnect on a write.
+		if _, err := service.SendGetRootBlocks(t.Context(), 2, nil); !errors.Is(err, conn.ErrConnectionClosed) {
+			t.Fatalf("send after disconnect: %v, want connection closed", err)
+		}
 		synctest.Wait()
 
 		select {

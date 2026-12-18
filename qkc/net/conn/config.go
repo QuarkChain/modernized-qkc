@@ -42,11 +42,9 @@ type Config struct {
 	// By default handlers run concurrently in any order.
 	Handlers map[byte]TypedHandler
 
-	// SerialHandlers runs local requests and broadcasts one at a time in
-	// arrival order, including any reply write. Without a Forwarder they run
-	// directly on the reader. With a Forwarder the reader can still forward
-	// frames and match replies until it reaches the next local request or
-	// broadcast. Serial handlers must not wait for another inbound frame.
+	// SerialHandlers runs requests and broadcasts on the reader goroutine.
+	// The reader waits for the handler and any reply write before reading
+	// the next frame. Handlers must not wait for another frame on this connection.
 	SerialHandlers bool
 
 	// NonRPCOps marks fire-and-forget opcodes that must use rpc_id=0.

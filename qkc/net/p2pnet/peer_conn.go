@@ -46,9 +46,9 @@ const (
 var errPeerQueueFull = errors.New("peer send queue full")
 
 // PeerHandler handles root-chain traffic and forwards shard frames from peers.
-// Root requests and broadcasts run serially per peer and may overlap with
-// shard forwarding and the initial HELLO. Handlers must not wait for another
-// inbound frame from this peer. A returned error closes the peer connection.
+// Root handlers and shard forwarding run in wire order on the peer reader.
+// The initial HELLO tip may be handled concurrently. Handlers must not wait
+// for another frame from this peer. A returned error closes the connection.
 // peerID is the locally assigned cluster peer ID.
 // Retrieval handlers may return fewer items than requested. Business services
 // must bound lookup work and response bytes while gathering items, accounting
@@ -126,6 +126,8 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 			forwardOpcodes[serializer.ResponseOpCode] = struct{}{}
 		}
 	}
+	// TODO: Revisit serial root handling if slow requests or reply writes
+	// delay shard forwarding or RPC responses enough to cause timeouts.
 	peer.BaseConn = conn.NewBaseConn(conn.Config{
 		Transport:      transport,
 		Serializers:    conn.RootP2PSerializers(),

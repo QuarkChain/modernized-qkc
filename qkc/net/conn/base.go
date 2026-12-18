@@ -117,8 +117,7 @@ type BaseConn struct {
 	typedHandlers       map[byte]TypedHandler
 	nonRPCOps           map[byte]struct{}
 	forwarder           func(wire.Frame) bool
-	inlineHandlers      bool
-	handlerSlot         chan struct{}
+	serialHandlers      bool
 
 	// -- Protocol state (mu) --
 	mu        sync.RWMutex
@@ -185,19 +184,12 @@ func NewBaseConn(cfg Config) *BaseConn {
 		responseSerializers: responseSerializers,
 		nonRPCOps:           nonRPCOps,
 		forwarder:           cfg.Forwarder,
+		serialHandlers:      cfg.SerialHandlers,
 		activeChan:          make(chan struct{}),
 		closedChan:          make(chan struct{}),
 		pending:             make(map[uint64]*pendingRPC),
 		state:               ConnectionStateConnecting,
 		log:                 logger,
-	}
-	if cfg.SerialHandlers {
-		if cfg.Forwarder == nil {
-			rc.inlineHandlers = true
-		} else {
-			// Keep the reader available for forwarding while one local handler runs.
-			rc.handlerSlot = make(chan struct{}, 1)
-		}
 	}
 	return rc
 }
@@ -572,16 +564,6 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 		}
 	}
 
-	// Wait on the reader before spawning a goroutine, without holding mu.
-	// Forwarded frames and replies never acquire the slot.
-	if c.handlerSlot != nil {
-		select {
-		case c.handlerSlot <- struct{}{}:
-		case <-c.closedChan:
-			return
-		}
-	}
-
 	// Admission and closure share mu, so WaitHandlers cannot miss a dispatch.
 	c.mu.Lock()
 	if c.state == ConnectionStateClosed {
@@ -591,7 +573,7 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 	c.handlers.Add(1)
 	c.mu.Unlock()
 
-	if c.inlineHandlers {
+	if c.serialHandlers {
 		c.dispatch(frame, handler, ser)
 		return
 	}
@@ -602,9 +584,6 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 
 func (c *BaseConn) dispatch(frame wire.Frame, handler TypedHandler, ser *OpSerializer) {
 	defer c.handlers.Done()
-	if c.handlerSlot != nil {
-		defer func() { <-c.handlerSlot }()
-	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			c.shutdown(fmt.Errorf("handler panic (opcode=0x%x): %v", frame.GetOpcode(), recovered))
