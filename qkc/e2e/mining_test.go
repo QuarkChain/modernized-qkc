@@ -117,6 +117,8 @@ func testMiningAndPoSW(t *testing.T, binDir string) {
 	require.NotEqual(t, common.Hash{}, extra.MixHash)
 
 	// 2. R1 still uses genesis stakes. It confirms A1 for the next root.
+	// A2 already qualifies for the shard discount before R1 confirms A1.
+	require.Equal(t, discounted, getWork(t, ctx, a.Client(), "shard", sender).Difficulty.ToInt())
 	require.Zero(t, getWork(t, ctx, root, "root", sender).DiffDivider)
 	mineFull(root, "root")
 
