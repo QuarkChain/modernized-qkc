@@ -340,7 +340,7 @@ func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, he
 
 // mineBlock requests work at the expected next height, seals it, and waits
 // for the submitted block to appear on the selected canonical chain.
-func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, height uint64) *e2eBlock {
+func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, height uint64, coinbase *common.Address) *e2eBlock {
 	t.Helper()
 	endpoint, namespace := c.rootRPC, "root"
 	if chainID != 0 {
@@ -351,7 +351,7 @@ func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard
 		Number     hexutil.Uint64
 		Difficulty *hexutil.Big
 	}
-	if err := clusterRPCCall(ctx, endpoint, &work, namespace+"_getWork"); err != nil {
+	if err := clusterRPCCall(ctx, endpoint, &work, namespace+"_getWork", coinbase); err != nil {
 		t.Fatal(err)
 	}
 	if uint64(work.Number) != height || work.Difficulty == nil || work.Difficulty.ToInt().Sign() <= 0 {
@@ -370,6 +370,16 @@ func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard
 	return c.waitForBlock(ctx, t, chainID, height, common.Hash{})
 }
 
+// mineBlocks returns the canonical blocks mined over the inclusive height range.
+func (c *e2eCluster) mineBlocks(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, first, last uint64, coinbase *common.Address) []*e2eBlock {
+	t.Helper()
+	var blocks []*e2eBlock
+	for height := first; height <= last; height++ {
+		blocks = append(blocks, c.mineBlock(ctx, t, pow, chainID, height, coinbase))
+	}
+	return blocks
+}
+
 // mineAndCheckRootBlock waits until the root timestamp can include all expected
 // shard headers, mines the root block, and checks that it confirms exactly those blocks.
 func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, height uint64, shardBlocks []*e2eBlock) *e2eBlock {
@@ -385,7 +395,7 @@ func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, po
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	root := c.mineBlock(ctx, t, pow, 0, height)
+	root := c.mineBlock(ctx, t, pow, 0, height, nil)
 	if len(root.ShardBlockHeaders) != len(shardBlocks) {
 		t.Fatalf("root %d confirmed %d shard blocks, want %d", height, len(root.ShardBlockHeaders), len(shardBlocks))
 	}
