@@ -56,7 +56,7 @@ var clusterExecutable func() (string, error)
 
 // newE2EClusters gives each cluster its own ports and data directories while
 // sharing genesis and network settings. The test controls startup and peering.
-func newE2EClusters(t *testing.T, count int) []*e2eCluster {
+func newE2EClusters(t *testing.T, count int, rootPoSW *params.PoSWConfig) []*e2eCluster {
 	t.Helper()
 	executable, err := clusterExecutable()
 	if err != nil {
@@ -97,7 +97,7 @@ func newE2EClusters(t *testing.T, count int) []*e2eCluster {
 			if err != nil {
 				t.Fatal(err)
 			}
-			contents, err := e2eNodeConfig(template, node.chainID == 0, dataDir, privatePort, httpPort, p2pPort)
+			contents, err := e2eNodeConfig(template, node.chainID == 0, dataDir, privatePort, httpPort, p2pPort, rootPoSW)
 			if err != nil {
 				t.Fatalf("configure %s: %v", node.file, err)
 			}
@@ -116,8 +116,26 @@ func newE2EClusters(t *testing.T, count int) []*e2eCluster {
 	return clusters
 }
 
+// startE2EClusters starts isolated clusters and shares a test miner across them.
+func startE2EClusters(t *testing.T, count int, rootPoSW *params.PoSWConfig) (context.Context, []*e2eCluster, *poswshard.PoSW) {
+	t.Helper()
+	clusters := newE2EClusters(t, count, rootPoSW)
+	for _, cluster := range clusters {
+		cluster.start(t)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	t.Cleanup(cancel)
+	pow := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
+	t.Cleanup(func() {
+		if err := pow.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return ctx, clusters, pow
+}
+
 // e2eNodeConfig overrides the dev preset by TOML key so formatting cannot change the test's consensus mode.
-func e2eNodeConfig(template []byte, master bool, dataDir string, privatePort, httpPort, p2pPort int) ([]byte, error) {
+func e2eNodeConfig(template []byte, master bool, dataDir string, privatePort, httpPort, p2pPort int, rootPoSW *params.PoSWConfig) ([]byte, error) {
 	var config map[string]any
 	if err := toml.Unmarshal(template, &config); err != nil {
 		return nil, err
@@ -151,6 +169,15 @@ func e2eNodeConfig(template []byte, master bool, dataDir string, privatePort, ht
 		}
 	}
 	consensus["ConsensusType"] = string(params.ConsensusEthash)
+	if master && rootPoSW != nil {
+		posw, ok := consensus["PoSW"].(map[string]any)
+		if !ok {
+			return nil, errors.New("missing [Root.Genesis.Config.PoSW] table")
+		}
+		posw["AdjustmentCutoff"] = rootPoSW.AdjustmentCutoff
+		posw["AdjustmentFactor"] = rootPoSW.AdjustmentFactor
+		posw["MinimumDifficulty"] = rootPoSW.MinimumDifficulty.String()
+	}
 	return toml.Marshal(config)
 }
 
@@ -289,6 +316,8 @@ type e2eBlock struct {
 	Hash              common.Hash
 	Number            hexutil.Uint64
 	Timestamp         hexutil.Uint64
+	Difficulty        *hexutil.Big
+	TotalDifficulty   *hexutil.Big
 	ShardBlockHeaders []struct{ Hash common.Hash }
 }
 
@@ -298,6 +327,9 @@ func (c *e2eCluster) blockByNumber(ctx context.Context, chainID uint64, number s
 	var block *e2eBlock
 	if chainID == 0 {
 		err := clusterRPCCall(ctx, c.rootRPC, &block, "root_getBlockByNumber", number)
+		if err == nil && block != nil && (block.Difficulty == nil || block.TotalDifficulty == nil) {
+			return nil, errors.New("root block RPC omitted difficulty or total difficulty")
+		}
 		return block, err
 	}
 	err := clusterRPCCall(ctx, c.shardRPC[chainID], &block, "eth_getBlockByNumber", number, false)
@@ -313,9 +345,26 @@ func (c *e2eCluster) requireTip(ctx context.Context, t *testing.T, chainID, heig
 	}
 }
 
+// waitForRewind checks the new head and all former canonical heights above it.
+func (c *e2eCluster) waitForRewind(ctx context.Context, t *testing.T, chainID, oldHeight uint64, head *e2eBlock) {
+	t.Helper()
+	c.waitForBlockByNumber(ctx, t, chainID, "latest", head.Hash)
+	for height := uint64(head.Number) + 1; height <= oldHeight; height++ {
+		block, err := c.blockByNumber(ctx, chainID, hexutil.EncodeUint64(height))
+		if err != nil || block != nil {
+			t.Fatalf("cluster %s chain %d: want no canonical block at %d after rewind to %d, got %+v, error %v", c.dir, chainID, height, head.Number, block, err)
+		}
+	}
+}
+
 // waitForBlock polls the canonical block at height. A source hash in want
 // identifies the expected branch. A zero hash accepts any block at that height.
 func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, height uint64, want common.Hash) *e2eBlock {
+	t.Helper()
+	return c.waitForBlockByNumber(ctx, t, chainID, hexutil.EncodeUint64(height), want)
+}
+
+func (c *e2eCluster) waitForBlockByNumber(ctx context.Context, t *testing.T, chainID uint64, number string, want common.Hash) *e2eBlock {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -323,7 +372,7 @@ func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, he
 	defer ticker.Stop()
 	var got common.Hash
 	for {
-		block, err := c.blockByNumber(ctx, chainID, hexutil.EncodeUint64(height))
+		block, err := c.blockByNumber(ctx, chainID, number)
 		if err == nil && block != nil {
 			got = block.Hash
 			if got != (common.Hash{}) && (want == (common.Hash{}) || want == got) {
@@ -332,7 +381,7 @@ func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, he
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("cluster %s chain %d block %d: got %s, want %s: %v (last RPC error: %v)", c.dir, chainID, height, got, want, ctx.Err(), err)
+			t.Fatalf("cluster %s chain %d block %s: got %s, want %s: %v (last RPC error: %v)", c.dir, chainID, number, got, want, ctx.Err(), err)
 		case <-ticker.C:
 		}
 	}
@@ -340,7 +389,7 @@ func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, he
 
 // mineBlock requests work at the expected next height, seals it, and waits
 // for the submitted block to appear on the selected canonical chain.
-func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, height uint64) *e2eBlock {
+func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, height uint64, coinbase *common.Address) *e2eBlock {
 	t.Helper()
 	endpoint, namespace := c.rootRPC, "root"
 	if chainID != 0 {
@@ -351,7 +400,7 @@ func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard
 		Number     hexutil.Uint64
 		Difficulty *hexutil.Big
 	}
-	if err := clusterRPCCall(ctx, endpoint, &work, namespace+"_getWork"); err != nil {
+	if err := clusterRPCCall(ctx, endpoint, &work, namespace+"_getWork", coinbase); err != nil {
 		t.Fatal(err)
 	}
 	if uint64(work.Number) != height || work.Difficulty == nil || work.Difficulty.ToInt().Sign() <= 0 {
@@ -370,6 +419,16 @@ func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard
 	return c.waitForBlock(ctx, t, chainID, height, common.Hash{})
 }
 
+// mineBlocks returns the canonical blocks mined over the inclusive height range.
+func (c *e2eCluster) mineBlocks(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, first, last uint64, coinbase *common.Address) []*e2eBlock {
+	t.Helper()
+	var blocks []*e2eBlock
+	for height := first; height <= last; height++ {
+		blocks = append(blocks, c.mineBlock(ctx, t, pow, chainID, height, coinbase))
+	}
+	return blocks
+}
+
 // mineAndCheckRootBlock waits until the root timestamp can include all expected
 // shard headers, mines the root block, and checks that it confirms exactly those blocks.
 func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, height uint64, shardBlocks []*e2eBlock) *e2eBlock {
@@ -378,14 +437,8 @@ func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, po
 	for _, block := range shardBlocks {
 		latest = max(latest, block.Timestamp)
 	}
-	timer := time.NewTimer(time.Until(time.Unix(int64(latest), 0)))
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	root := c.mineBlock(ctx, t, pow, 0, height)
+	waitForBlockTime(ctx, t, uint64(latest))
+	root := c.mineBlock(ctx, t, pow, 0, height, nil)
 	if len(root.ShardBlockHeaders) != len(shardBlocks) {
 		t.Fatalf("root %d confirmed %d shard blocks, want %d", height, len(root.ShardBlockHeaders), len(shardBlocks))
 	}
@@ -399,4 +452,15 @@ func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, po
 		}
 	}
 	return root
+}
+
+func waitForBlockTime(ctx context.Context, t *testing.T, timestamp uint64) {
+	t.Helper()
+	timer := time.NewTimer(time.Until(time.Unix(int64(timestamp), 0)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 }
