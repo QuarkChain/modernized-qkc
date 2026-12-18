@@ -21,6 +21,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"os"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/internal/clustertest"
 	"github.com/ethereum/go-ethereum/internal/reexec"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/naoina/toml"
 )
 
@@ -57,6 +59,8 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// TestE2EMiningConfig checks that both master and shard configs select Ethash
+// and disable automatic mining when the TOML template uses different spacing and quotes.
 func TestE2EMiningConfig(t *testing.T) {
 	for _, tt := range []struct {
 		name, table string
@@ -66,9 +70,8 @@ func TestE2EMiningConfig(t *testing.T) {
 		{"shard", "Eth.Genesis.Config.QuarkChain", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			// The preset can change whitespace and quoting without changing its meaning.
 			template := "[Node]\nStartLocalMining  = true\n[Node.P2P]\n[" + tt.table + "]\nConsensusType\t= 'POW_SIMULATE'\n"
-			data, err := e2eNodeConfig([]byte(template), tt.master, t.TempDir(), 1, 2, 3)
+			data, err := e2eNodeConfig([]byte(template), tt.master, t.TempDir(), 1, 2, 3, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -91,18 +94,19 @@ func TestE2EMiningConfig(t *testing.T) {
 	}
 }
 
-// TestMultiClusterE2E drives mining through RPC to verify cold catch-up and live sync.
+// TestMultiClusterE2E checks that B can sync from genesis, follow new blocks
+// mined by A, and serve those blocks to a third cluster.
 //
-//  1. Start A and B at genesis with automatic mining disabled and keep them disconnected.
-//  2. On A, run two rounds. Mine two blocks on each shard, then mine one root
-//     block and verify that it confirms all four shard blocks from that round.
-//  3. Connect B to A and compare canonical hashes for root heights 1–2 and
-//     shard heights 1–4 on both shards.
-//  4. Mine two more blocks on each shard of A, waiting for B to sync each block
-//     before mining the next. Check that B's root is still at height 2, then
-//     mine root block 3 on A and check that B reaches the same root hash.
-//  5. Start C at genesis and connect it only to B. Verify C catches up to
-//     root height 3 and shard height 6 on both shards.
+//  1. Start clusters A and B at genesis and keep them disconnected.
+//  2. A mines two rounds. In each round it mines two blocks on each of its two
+//     shards, then a root block. Check that the root confirms exactly those four blocks.
+//  3. B connects to A. Check that B's canonical hashes match A's at root
+//     heights 1–2 and at heights 1–4 on each shard.
+//  4. A mines two more blocks on each shard. Wait for B to import each block
+//     before A mines the next. B's root tip is still at height 2 when all four
+//     arrive. A then mines root block 3 and B imports that same block.
+//  5. Start C at genesis and connect it only to B. Compare C's canonical hashes
+//     with A's at root heights 1–3 and at heights 1–6 on each shard.
 //
 // Corresponding scenarios in pyquarkchain's test_cluster.py
 //
@@ -114,7 +118,7 @@ func TestE2EMiningConfig(t *testing.T) {
 //   - test_add_minor_block_request_list (partial) — receive each new shard
 //     block from a connected peer before the next root is mined (step 4).
 func TestMultiClusterE2E(t *testing.T) {
-	clusters := newE2EClusters(t, 3)
+	clusters := newE2EClusters(t, 3, nil)
 	a, b, c := clusters[0], clusters[1], clusters[2]
 	a.start(t)
 	b.start(t)
@@ -182,17 +186,18 @@ func TestMultiClusterE2E(t *testing.T) {
 	t.Log("C caught up to all three rounds from B")
 }
 
-// TestMultiClusterRootSync verifies that a peer can resume root sync from a
-// shared tip and that a peer on a fork replaces its divergent root blocks.
+// TestMultiClusterRootSync checks how two clusters resume root sync with A.
+// B already has the first three blocks of A's chain. C has its own fork after block 2.
 //
-//  1. Mine two root blocks on A. Connect C to A, wait for it to sync block 2,
-//     then disconnect C.
-//  2. Mine root block 3 on A. Connect B to A, wait for it to sync block 3,
-//     then disconnect B.
-//  3. Mine competing root blocks 3–5 on C with a different coinbase and extend
-//     A to height 10. Check that B is still at A's block 3 and C is at its own block 5.
-//  4. Reconnect A to each peer. Check that B and C both reach A's tip and
-//     that their canonical root hashes match A's at every height from 1 to 10.
+//  1. A mines root blocks 1 and 2. C connects to A, syncs A's block 2, then
+//     disconnects from A.
+//  2. A mines root block 3. B connects to A, syncs A's block 3, then
+//     disconnects from A.
+//  3. While disconnected, C mines its own root blocks 3–5 and A mines blocks
+//     4–10. Check that A and C have different hashes at height 3 and that B
+//     still has A's block 3 as its tip.
+//  4. A reconnects to B and then to C. B catches up from height 3 and C
+//     replaces its fork. Compare each peer's canonical hashes with A's at heights 1–10.
 //
 // Corresponding scenarios in pyquarkchain's test_cluster.py
 //
@@ -200,15 +205,8 @@ func TestMultiClusterE2E(t *testing.T) {
 //   - test_get_root_block_header_sync_with_fork — C switches branches after its
 //     last common block at height 2 (steps 1, 3, and 4).
 func TestMultiClusterRootSync(t *testing.T) {
-	clusters := newE2EClusters(t, 3)
+	ctx, clusters, pow := startE2EClusters(t, 3, nil)
 	a, b, c := clusters[0], clusters[1], clusters[2]
-	for _, cluster := range clusters {
-		cluster.start(t)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	pow := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
-	defer pow.Close()
 
 	roots := a.mineBlocks(ctx, t, pow, 0, 1, 2, nil)
 	c.setPeer(t, a, true)
@@ -240,65 +238,185 @@ func TestMultiClusterRootSync(t *testing.T) {
 	}
 }
 
-// TestMultiClusterShardSync verifies shard fork choice on a new shard tip and
-// when a root block confirms a competing shard block at the same height.
+// TestMultiClusterRootForkChoice checks two root forks. Each cluster keeps its
+// own tip on equal total difficulty (TD). Once the shorter fork has higher TD,
+// both clusters should agree on that fork.
 //
-//  1. With A and B disconnected, mine independent branches on shard 110001
-//     from genesis to height 13 on A and height 12 on B.
-//  2. Connect B to A and mine block 14 on A. Check that B's canonical hashes
-//     match A's at heights 1–14 while B's root is still at genesis.
-//  3. With C still isolated, mine different blocks at height 1 on shard 110002
-//     on B and C. Mine root block 1 on B and check that it confirms all 14
-//     synced blocks on shard 110001 and B's block on shard 110002.
-//  4. Connect C only to B. Check that C imports B's root, fetches all 14
-//     blocks on shard 110001, and replaces its own block 1 on shard 110002
-//     with the block confirmed by that root.
+//  1. A and B each mine a root block at height 1. Check that the hashes differ
+//     and the TDs match. B connects to A, then C connects only to B. Once C
+//     has B's block, check that A and B still have their own blocks as tips.
+//  2. B disconnects from A. A mines nine more blocks to height 10. B waits
+//     before mining block 2 so the longer interval lowers its difficulty.
+//     Once ten blocks at that difficulty would add less TD than A's nine,
+//     B mines blocks 2–11. Compare both tips' TDs via RPC.
+//  3. A reconnects to B. Check that B's canonical hashes match A's at heights
+//     1–10, that B's tip is A's block 10, and that height 11 has no canonical block on B.
 //
-// Corresponding scenarios in pyquarkchain's test_cluster.py
+// Corresponding scenarios in pyquarkchain's test_root_state.py
 //
-//   - test_shard_synchronizer_with_fork — B follows A's new shard tip (steps 1–2).
-//   - test_add_root_block_request_list — C fetches missing blocks and adopts
-//     the root-confirmed branch on the other shard (steps 3–4).
-func TestMultiClusterShardSync(t *testing.T) {
-	const shard1, shard2 = 110001, 110002
-	clusters := newE2EClusters(t, 3)
+//   - test_root_chain_fork_using_largest_total_diff — the shorter root chain wins on TD.
+//   - test_reorg_with_shorter_chain — the old height above the new tip has no canonical block.
+func TestMultiClusterRootForkChoice(t *testing.T) {
+	// With a one-second cutoff, later blocks can never increase difficulty.
+	rules := &params.PoSWConfig{AdjustmentCutoff: 1, AdjustmentFactor: 128, MinimumDifficulty: big.NewInt(1)}
+	ctx, clusters, pow := startE2EClusters(t, 3, rules)
 	a, b, c := clusters[0], clusters[1], clusters[2]
-	for _, cluster := range clusters {
-		cluster.start(t)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	pow := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
-	defer pow.Close()
 
-	blocks := a.mineBlocks(ctx, t, pow, shard1, 1, 13, nil)
 	forkMiner := common.Address{0xbb}
-	fork := b.mineBlocks(ctx, t, pow, shard1, 1, 12, &forkMiner)
+	b1 := b.mineBlock(ctx, t, pow, 0, 1, &forkMiner)
+	a1 := a.mineBlock(ctx, t, pow, 0, 1, nil)
+	if a1.Hash == b1.Hash || a1.TotalDifficulty.ToInt().Cmp(b1.TotalDifficulty.ToInt()) != 0 {
+		t.Fatalf("expected distinct roots with equal TD: A %s TD %s, B %s TD %s", a1.Hash, a1.TotalDifficulty, b1.Hash, b1.TotalDifficulty)
+	}
+	b.setPeer(t, a, true)
+	c.setPeer(t, b, true)
+	c.waitForBlock(ctx, t, 0, 1, b1.Hash)
+	a.requireTip(ctx, t, 0, 1, a1.Hash)
+	b.requireTip(ctx, t, 0, 1, b1.Hash)
+	b.setPeer(t, a, false)
+
+	roots := append([]*e2eBlock{a1}, a.mineBlocks(ctx, t, pow, 0, 2, 10, nil)...)
+	heavy := roots[len(roots)-1]
+	const forkHeight = 11
+	waitForLighterRootFork(ctx, t, rules, b1, heavy, int64(forkHeight-b1.Number))
+	fork := b.mineBlocks(ctx, t, pow, 0, 2, forkHeight, &forkMiner)
+	light := fork[len(fork)-1]
+	if light.Number <= heavy.Number || light.TotalDifficulty.ToInt().Cmp(heavy.TotalDifficulty.ToInt()) >= 0 {
+		t.Fatalf("expected B's fork to be longer and lighter: A height %d TD %s, B height %d TD %s", heavy.Number, heavy.TotalDifficulty, light.Number, light.TotalDifficulty)
+	}
+	a.setPeer(t, b, true)
+	for _, root := range roots {
+		b.waitForBlock(ctx, t, 0, uint64(root.Number), root.Hash)
+	}
+	b.waitForRewind(ctx, t, 0, forkHeight, heavy)
+}
+
+// waitForLighterRootFork finds the earliest time B can mine its next block
+// such that parent TD + length * next block difficulty < target TD.
+// With the one-second cutoff, each subsequent block's difficulty can only stay
+// the same or fall, so this bounds the TD of B's entire fork.
+func waitForLighterRootFork(ctx context.Context, t *testing.T, rules *params.PoSWConfig, parent, target *e2eBlock, length int64) {
+	t.Helper()
+	budget := new(big.Int).Sub(target.TotalDifficulty.ToInt(), parent.TotalDifficulty.ToInt())
+	for gap := uint64(1); gap <= 100; gap++ {
+		timestamp := uint64(parent.Timestamp) + gap
+		diff := poswshard.CalcDifficulty(rules, timestamp, uint64(parent.Timestamp), parent.Difficulty.ToInt())
+		if new(big.Int).Mul(diff, big.NewInt(length)).Cmp(budget) < 0 {
+			waitForBlockTime(ctx, t, timestamp)
+			return
+		}
+	}
+	t.Fatalf("cannot mine a lighter %d-block fork from root %d to compete with root %d", length, parent.Number, target.Number)
+}
+
+// TestMultiClusterShardSync checks that B switches to A's longer shard branch
+// when both clusters still have the genesis root as their tip.
+//
+//  1. With A and B disconnected, A mines to height 13 on shard 110001 and B
+//     mines to height 12 on the same shard. Their blocks differ from height 1.
+//  2. B connects to A, then A mines shard block 14. Check that B's canonical
+//     hashes match A's at heights 1–14 and that B's root tip is still at genesis.
+//  3. B mines its first root block. Check that it confirms all 14 shard blocks
+//     that B synced from A.
+//
+// Covers test_shard_synchronizer_with_fork in pyquarkchain's test_cluster.py.
+func TestMultiClusterShardSync(t *testing.T) {
+	const shard = 110001
+	ctx, clusters, pow := startE2EClusters(t, 2, nil)
+	a, b := clusters[0], clusters[1]
+
+	blocks := a.mineBlocks(ctx, t, pow, shard, 1, 13, nil)
+	forkMiner := common.Address{0xbb}
+	fork := b.mineBlocks(ctx, t, pow, shard, 1, 12, &forkMiner)
 	if fork[0].Hash == blocks[0].Hash {
 		t.Fatal("expected different shard branches from genesis")
 	}
-	b.requireTip(ctx, t, shard1, 12, fork[11].Hash)
+	b.requireTip(ctx, t, shard, 12, fork[11].Hash)
 	b.setPeer(t, a, true)
-	blocks = append(blocks, a.mineBlock(ctx, t, pow, shard1, 14, nil))
+	blocks = append(blocks, a.mineBlock(ctx, t, pow, shard, 14, nil))
+	for _, block := range blocks {
+		b.waitForBlock(ctx, t, shard, uint64(block.Number), block.Hash)
+	}
+	b.requireTip(ctx, t, 0, 0, common.Hash{})
+	b.mineAndCheckRootBlock(ctx, t, pow, 1, blocks)
+}
+
+// TestMultiClusterRootConfirmedShardSync checks that B fetches the shard blocks
+// confirmed by A's root, even when B already has a longer, conflicting shard branch.
+//
+//  1. A mines seven blocks on shard 110001 and one on shard 110002, then
+//     mines root block 1. Check that it confirms all eight shard blocks.
+//  2. While disconnected from A, B mines two blocks on shard 110002. Its
+//     block 1 differs from A's. B's shard 110001 is still at genesis.
+//  3. B connects to A and imports A's root block 1. Check that B has A's
+//     blocks 1–7 on shard 110001. On shard 110002, B's tip must switch from
+//     its own block 2 to A's confirmed block 1, and height 2 must have no canonical block.
+//
+// Covers test_add_root_block_request_list in pyquarkchain's test_cluster.py.
+func TestMultiClusterRootConfirmedShardSync(t *testing.T) {
+	const shard1, shard2 = 110001, 110002
+	ctx, clusters, pow := startE2EClusters(t, 2, nil)
+	a, b := clusters[0], clusters[1]
+
+	blocks := a.mineBlocks(ctx, t, pow, shard1, 1, 7, nil)
+	chosen := a.mineBlock(ctx, t, pow, shard2, 1, nil)
+	root := a.mineAndCheckRootBlock(ctx, t, pow, 1, append(blocks, chosen))
+	forkMiner := common.Address{0xbb}
+	fork := b.mineBlocks(ctx, t, pow, shard2, 1, 2, &forkMiner)
+	if fork[0].Hash == chosen.Hash {
+		t.Fatal("expected different blocks at height 1 on the second shard")
+	}
+	b.requireTip(ctx, t, shard1, 0, common.Hash{})
+	b.requireTip(ctx, t, shard2, 2, fork[1].Hash)
+
+	b.setPeer(t, a, true)
+	b.waitForBlock(ctx, t, 0, 1, root.Hash)
 	for _, block := range blocks {
 		b.waitForBlock(ctx, t, shard1, uint64(block.Number), block.Hash)
 	}
-	b.requireTip(ctx, t, 0, 0, common.Hash{})
+	b.waitForRewind(ctx, t, shard2, 2, chosen)
+}
 
-	// C has no blocks on shard1 and a competing block at height 1 on shard2.
-	competing := c.mineBlock(ctx, t, pow, shard2, 1, &forkMiner)
-	chosen := b.mineBlock(ctx, t, pow, shard2, 1, nil)
-	if competing.Hash == chosen.Hash {
-		t.Fatal("expected different blocks at height 1 on the second shard")
+// TestMultiClusterShardRewindOnRootReorg checks how far B rewinds shard
+// 110001 when it switches to A's root branch and that branch confirms no new shard blocks.
+//
+//  1. A mines root block 1. B connects to A. Once B's canonical root hash at
+//     height 1 matches A's, B disconnects. Both now build on the same root block.
+//  2. B mines shard block 1 referencing that common root. B then mines its own
+//     root block 2, which confirms shard block 1. B's next two shard blocks
+//     (heights 2 and 3) both reference B's root block 2.
+//  3. A mines a different root block 2 and extends it with root block 3.
+//     Neither root block confirms any shard blocks.
+//  4. A reconnects to B. After B adopts A's root block 3, check that B's shard
+//     tip is its original block 1, which still references the common root.
+//     B's shard blocks 2 and 3 referenced B's old root fork, so neither height
+//     has a canonical shard block after the switch.
+//
+// Related pyquarkchain scenario in test_shard_state.py
+//
+//   - test_add_root_block_revert_header_tip — a root fork switch rewinds the
+//     shard tip to a block whose root reference is still on the canonical chain.
+func TestMultiClusterShardRewindOnRootReorg(t *testing.T) {
+	const shard = 110001
+	ctx, clusters, pow := startE2EClusters(t, 2, nil)
+	a, b := clusters[0], clusters[1]
+
+	root1 := a.mineBlock(ctx, t, pow, 0, 1, nil)
+	b.setPeer(t, a, true)
+	b.waitForBlock(ctx, t, 0, 1, root1.Hash)
+	b.setPeer(t, a, false)
+
+	compatible := b.mineBlock(ctx, t, pow, shard, 1, nil)
+	forkRoot := b.mineAndCheckRootBlock(ctx, t, pow, 2, []*e2eBlock{compatible})
+	tail := b.mineBlocks(ctx, t, pow, shard, 2, 3, nil)
+	b.requireTip(ctx, t, shard, 3, tail[1].Hash)
+
+	root2 := a.mineAndCheckRootBlock(ctx, t, pow, 2, nil)
+	root3 := a.mineAndCheckRootBlock(ctx, t, pow, 3, nil)
+	if root2.Hash == forkRoot.Hash {
+		t.Fatal("expected distinct roots at height 2")
 	}
-	// Mining on B also verifies its master received all the synced shard headers.
-	root := b.mineAndCheckRootBlock(ctx, t, pow, 1, append(blocks, chosen))
-	c.requireTip(ctx, t, shard1, 0, common.Hash{})
-	c.requireTip(ctx, t, shard2, 1, competing.Hash)
-	c.setPeer(t, b, true)
-	c.waitForBlock(ctx, t, 0, 1, root.Hash)
-	for _, block := range blocks {
-		c.waitForBlock(ctx, t, shard1, uint64(block.Number), block.Hash)
-	}
-	c.waitForBlock(ctx, t, shard2, 1, chosen.Hash)
+	a.setPeer(t, b, true)
+	b.waitForBlock(ctx, t, 0, 3, root3.Hash)
+	b.waitForRewind(ctx, t, shard, 3, compatible)
 }
