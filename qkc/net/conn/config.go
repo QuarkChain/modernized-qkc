@@ -39,12 +39,15 @@ type Config struct {
 	// Handlers maps inbound request opcodes to their handlers. Its keys define
 	// which request opcodes this endpoint accepts. Requests without a handler
 	// are rejected, even if their serializer is registered for outbound use.
-	// Handlers run concurrently without an execution-order guarantee.
+	// By default handlers run concurrently in any order.
 	Handlers map[byte]TypedHandler
 
-	// OnHandled, if set, runs at the end of each local dispatch, after any
-	// response write. It is not called for forwarded frames or inbound replies.
-	OnHandled func()
+	// SerialHandlers runs local requests and broadcasts one at a time in
+	// arrival order, including any reply write. Without a Forwarder they run
+	// directly on the reader. With a Forwarder the reader can still forward
+	// frames and match replies until it reaches the next local request or
+	// broadcast. Serial handlers must not wait for another inbound frame.
+	SerialHandlers bool
 
 	// NonRPCOps marks fire-and-forget opcodes that must use rpc_id=0.
 	// Each opcode must have a request serializer in Serializers.

@@ -132,13 +132,6 @@ func (service *Service) Close() error {
 	return nil
 }
 
-// PeerMessageHandled releases the source shard's slot on this peer.
-func (service *Service) PeerMessageHandled(peerID uint64, sourceChainID *big.Int) {
-	if peer, err := service.peerForSend(peerID); err == nil {
-		peer.shardMessageHandled(sourceChainID)
-	}
-}
-
 // ClosePeer disconnects one peer without waiting for its handlers to return.
 // Keep the peer in the map until runPeer's deferred cleanup drains its handlers
 // and removes it, preventing reuse of the ID while old handlers still run.

@@ -90,8 +90,6 @@ func NewClusterMessage(op ClusterOp) (SSZMessage, error) {
 		return &DestroyVirtualConnResponse{}, nil
 	case ClusterOpClosePeerCommand:
 		return &ClosePeerCommand{}, nil
-	case ClusterOpPeerMessageHandledCommand:
-		return &PeerMessageHandledCommand{}, nil
 	case ClusterOpAddRootBlockRequest:
 		return &AddRootBlockRequest{}, nil
 	case ClusterOpAddRootBlockResponse:

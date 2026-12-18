@@ -36,8 +36,8 @@ import (
 // RPC handlers must return a non-nil response. Business rejections belong in
 // the response (for example, ErrorCode), with a nil error. A non-nil error or
 // panic is fatal to the connection. Non-RPC handlers may return a nil response.
-// Handlers run concurrently, without an execution-order guarantee, and are
-// neither canceled nor awaited by Close.
+// Config.SerialHandlers controls ordering per connection. Close neither
+// cancels nor waits for handlers.
 type TypedHandler func(req wire.SSZMessage) (resp wire.SSZMessage, err error)
 
 // OpSerializer describes how to deserialize a request and serialize a response
@@ -117,7 +117,8 @@ type BaseConn struct {
 	typedHandlers       map[byte]TypedHandler
 	nonRPCOps           map[byte]struct{}
 	forwarder           func(wire.Frame) bool
-	onHandled           func()
+	inlineHandlers      bool
+	handlerSlot         chan struct{}
 
 	// -- Protocol state (mu) --
 	mu        sync.RWMutex
@@ -184,12 +185,19 @@ func NewBaseConn(cfg Config) *BaseConn {
 		responseSerializers: responseSerializers,
 		nonRPCOps:           nonRPCOps,
 		forwarder:           cfg.Forwarder,
-		onHandled:           cfg.OnHandled,
 		activeChan:          make(chan struct{}),
 		closedChan:          make(chan struct{}),
 		pending:             make(map[uint64]*pendingRPC),
 		state:               ConnectionStateConnecting,
 		log:                 logger,
+	}
+	if cfg.SerialHandlers {
+		if cfg.Forwarder == nil {
+			rc.inlineHandlers = true
+		} else {
+			// Keep the reader available for forwarding while one local handler runs.
+			rc.handlerSlot = make(chan struct{}, 1)
+		}
 	}
 	return rc
 }
@@ -564,6 +572,16 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 		}
 	}
 
+	// Wait on the reader before spawning a goroutine, without holding mu.
+	// Forwarded frames and replies never acquire the slot.
+	if c.handlerSlot != nil {
+		select {
+		case c.handlerSlot <- struct{}{}:
+		case <-c.closedChan:
+			return
+		}
+	}
+
 	// Admission and closure share mu, so WaitHandlers cannot miss a dispatch.
 	c.mu.Lock()
 	if c.state == ConnectionStateClosed {
@@ -573,6 +591,10 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 	c.handlers.Add(1)
 	c.mu.Unlock()
 
+	if c.inlineHandlers {
+		c.dispatch(frame, handler, ser)
+		return
+	}
 	go c.dispatch(frame, handler, ser)
 }
 
@@ -580,8 +602,8 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 
 func (c *BaseConn) dispatch(frame wire.Frame, handler TypedHandler, ser *OpSerializer) {
 	defer c.handlers.Done()
-	if c.onHandled != nil {
-		defer c.onHandled()
+	if c.handlerSlot != nil {
+		defer func() { <-c.handlerSlot }()
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {

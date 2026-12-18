@@ -197,14 +197,6 @@ func (mc *MasterConn) SendClosePeer(peerID uint64) error {
 	return mc.SendCommand(byte(wire.ClusterOpClosePeerCommand), &wire.ClosePeerCommand{ClusterPeerID: peerID})
 }
 
-// SendPeerMessageHandled tells Master that a peer broadcast has finished.
-func (mc *MasterConn) SendPeerMessageHandled(peerID uint64) error {
-	if peerID == 0 {
-		return errors.New("cluster peer ID must not be zero")
-	}
-	return mc.SendCommand(byte(wire.ClusterOpPeerMessageHandledCommand), &wire.PeerMessageHandledCommand{ClusterPeerID: peerID})
-}
-
 // ── topology & shard activation handlers ───────────────────────────────────
 
 // handlePing handles the master's PING.

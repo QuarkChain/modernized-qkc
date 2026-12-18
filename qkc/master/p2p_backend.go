@@ -42,11 +42,6 @@ func (b *Backend) HandlePeerClosed(peerID uint64) {
 	b.synchronizer.CancelPeerSync(peerID)
 }
 
-// PeerMessageHandled releases the source shard's inbound slot on the external peer.
-func (b *Backend) PeerMessageHandled(peerID uint64, sourceChainID *big.Int) {
-	b.p2pService.PeerMessageHandled(peerID, sourceChainID)
-}
-
 // ClosePeer asks the P2P service to disconnect the external peer identified by
 // its cluster peer ID. It does not wait for peer handlers or sync cleanup.
 func (b *Backend) ClosePeer(peerID uint64) {

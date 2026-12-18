@@ -198,9 +198,6 @@ func TestServiceForwardsShardFrames(t *testing.T) {
 			if reply.ChainID.Cmp(original.ChainID) != 0 || reply.Opcode != original.Opcode || reply.RPCID != original.RPCID || !bytes.Equal(reply.Payload, original.Payload) {
 				t.Fatalf("altered peer frame: %+v", reply)
 			}
-			if opcode == wire.CommandOpNewTransactions {
-				service.PeerMessageHandled(2, original.ChainID)
-			}
 		}
 		if err := service.ForwardToPeer(99, &wire.P2PFrame{ChainID: big.NewInt(3)}); err == nil {
 			t.Fatal("accepted unknown peer")
@@ -1020,7 +1017,6 @@ func TestServiceVirtualConnACKWait(t *testing.T) {
 func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, backend := newTestService(t)
-		backend.forwardToSlave = func(*big.Int, *wire.ClusterFrame) error { return nil }
 		entered := make(chan struct{})
 		notified := make(chan uint64, 1)
 		backend.peerClosed = func(peerID uint64) { notified <- peerID }
@@ -1037,20 +1033,9 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 		replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
 		sendRaw(t, remote, byte(wire.CommandOpGetRootBlocksRequest), 1, &wire.GetRootBlocksRequest{})
 		await(t, entered)
-		// Leave a shard ACK outstanding while the root handler is blocked.
-		peer, err := service.peerForSend(2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sendRawToChain(t, remote, big.NewInt(1), byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{})
-		synctest.Wait()
-		checkChainSlots(t, peer, 2)
 		remote.Close()
 		synctest.Wait()
 
-		// Passive shutdown reaches PeerConn.Close through Service.cleanupPeer
-		// before WaitHandlers can return.
-		checkChainSlots(t, peer, 0)
 		select {
 		case <-notified:
 			t.Fatal("backend notified before handlers drained")

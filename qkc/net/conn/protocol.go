@@ -31,7 +31,6 @@ func ClusterSerializers() map[byte]*OpSerializer {
 	return map[byte]*OpSerializer{
 		byte(wire.ClusterOpSyncShardBlocksRequest):    OpSerializerFor[wire.SyncShardBlocksRequest, wire.SyncShardBlocksResponse](byte(wire.ClusterOpSyncShardBlocksResponse)),
 		byte(wire.ClusterOpClosePeerCommand):          OpSerializerFor[wire.ClosePeerCommand, wire.ClosePeerCommand](byte(wire.ClusterOpClosePeerCommand)),
-		byte(wire.ClusterOpPeerMessageHandledCommand): OpSerializerFor[wire.PeerMessageHandledCommand, wire.PeerMessageHandledCommand](byte(wire.ClusterOpPeerMessageHandledCommand)),
 		byte(wire.ClusterOpPing):                      OpSerializerFor[wire.PingRequest, wire.PongResponse](byte(wire.ClusterOpPong)),
 		byte(wire.ClusterOpConnectToSlavesRequest):    OpSerializerFor[wire.ConnectToSlavesRequest, wire.ConnectToSlavesResponse](byte(wire.ClusterOpConnectToSlavesResponse)),
 		byte(wire.ClusterOpCreateVirtualConnRequest):  OpSerializerFor[wire.CreateVirtualConnRequest, wire.CreateVirtualConnResponse](byte(wire.ClusterOpCreateVirtualConnResponse)),
@@ -47,10 +46,7 @@ func ClusterSerializers() map[byte]*OpSerializer {
 
 // ClusterNonRPCOps returns cluster commands that do not expect a response.
 func ClusterNonRPCOps() map[byte]struct{} {
-	return map[byte]struct{}{
-		byte(wire.ClusterOpClosePeerCommand):          {},
-		byte(wire.ClusterOpPeerMessageHandledCommand): {},
-	}
+	return map[byte]struct{}{byte(wire.ClusterOpClosePeerCommand): {}}
 }
 
 // RootP2PSerializers returns an independent registry for root-chain P2P commands and RPCs

@@ -113,12 +113,6 @@ type ClosePeerCommand struct {
 	ClusterPeerID uint64
 }
 
-// PeerMessageHandledCommand acknowledges a broadcast on a virtual connection.
-// The frame's ClusterPeerID and RPC ID are zero. There is no response.
-type PeerMessageHandledCommand struct {
-	ClusterPeerID uint64
-}
-
 // AddShardBlockHeaderRequest reports an accepted shard block to Master.
 // ShardBlockHeader carries an RLP-encoded geth header.
 type AddShardBlockHeaderRequest struct {

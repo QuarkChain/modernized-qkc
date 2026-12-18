@@ -34,8 +34,9 @@ import (
 )
 
 // VirtualRequestHandler handles decoded shard traffic. The notification methods
-// receive the source peer ID. Calls may run concurrently and
-// out of arrival order. Errors close only this virtual connection.
+// receive the source peer ID. Calls run serially per virtual connection and
+// may overlap across peers. Handlers must not wait for another inbound frame
+// on the same connection. Errors close the virtual connection.
 // Retrieval handlers must bound lookup work and encoded response size to fit
 // wire.MaxP2PPayloadLen. Queries may return fewer items than requested.
 type VirtualRequestHandler interface {
@@ -117,30 +118,19 @@ func NewVirtualConn(cfg VirtualConnConfig) (*VirtualConn, error) {
 		knownTxs:  lru.NewBasicLRU[common.Hash, struct{}](maxKnownTransactions),
 	}
 	peer.BaseConn = conn.NewBaseConn(conn.Config{
-		Transport:   peer.transport,
-		Serializers: conn.ShardP2PSerializers(),
-		NonRPCOps:   conn.ShardP2PNonRPCOps(),
+		Transport:      peer.transport,
+		SerialHandlers: true,
+		Serializers:    conn.ShardP2PSerializers(),
+		NonRPCOps:      conn.ShardP2PNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
-			byte(wire.CommandOpNewTip):                 peer.withHandledNotification(peer.handleNewTip),
-			byte(wire.CommandOpNewTransactions):        peer.withHandledNotification(peer.handleNewTransactions),
+			byte(wire.CommandOpNewTip):                 peer.handleNewTip,
+			byte(wire.CommandOpNewTransactions):        peer.handleNewTransactions,
 			byte(wire.CommandOpGetShardHeadersRequest): peer.handleGetShardHeaders,
 			byte(wire.CommandOpGetShardBlocksRequest):  peer.handleGetShardBlocks,
 		},
 		Logger: cfg.Logger,
 	})
 	return peer, nil
-}
-
-// withHandledNotification acknowledges broadcasts after the handler succeeds.
-// RPCs need no separate ACK. Master releases the slot when it queues the reply.
-func (peer *VirtualConn) withHandledNotification(handler conn.TypedHandler) conn.TypedHandler {
-	return func(req wire.SSZMessage) (wire.SSZMessage, error) {
-		resp, err := handler(req)
-		if err != nil || peer.IsClosed() {
-			return resp, err
-		}
-		return resp, peer.transport.masterConn.SendPeerMessageHandled(peer.ClusterPeerID())
-	}
 }
 
 func (peer *VirtualConn) ClusterPeerID() uint64 { return peer.transport.clusterPeerID }
@@ -158,10 +148,14 @@ func (peer *VirtualConn) tipSnapshot() peerTip {
 
 // HandleFrame queues a frame already routed by MasterConn without executing
 // business logic or blocking its reader. The caller transfers ownership of the
-// frame and its payload.
-// Master admits one request or broadcast per peer on this shard. Replies bypass that limit.
+// frame and its payload. Overflow closes this route so the manager can report
+// the peer to Master without stalling the shared reader.
 func (peer *VirtualConn) HandleFrame(frame *wire.ClusterFrame) error {
-	return peer.transport.receive(frame)
+	err := peer.transport.receive(frame)
+	if err == errVirtualQueueFull {
+		peer.Close()
+	}
+	return err
 }
 
 func (peer *VirtualConn) SendNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error {
@@ -371,9 +365,6 @@ func (peer *VirtualConn) handleNewTransactions(req wire.SSZMessage) (wire.SSZMes
 	// Like eth/handler_eth.go, mark the source peer before handing transactions
 	// to the pool. The broadcast event can then skip the source peer.
 	peer.markTransactionsKnown(unique)
-	// Master waits for the broadcast ACK before forwarding the next batch
-	// from this peer on this shard. withHandledNotification sends the ACK
-	// only after HandleNewTransactions succeeds.
 	return nil, peer.handler.HandleNewTransactions(peer.ClusterPeerID(), unique)
 }
 

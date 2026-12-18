@@ -26,6 +26,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -151,18 +152,6 @@ func virtualRead(t *testing.T, remote net.Conn) *wire.ClusterFrame {
 	}
 	return frame
 }
-
-func expectPeerMessageHandled(t *testing.T, remote net.Conn, id uint64) {
-	t.Helper()
-	frame := virtualRead(t, remote)
-	require.Zero(t, frame.ClusterPeerID)
-	require.Equal(t, byte(wire.ClusterOpPeerMessageHandledCommand), frame.Opcode)
-	require.Zero(t, frame.RPCID)
-	var command wire.PeerMessageHandledCommand
-	require.NoError(t, command.UnmarshalSSZ(frame.Payload))
-	require.Equal(t, id, command.ClusterPeerID)
-}
-
 func virtualPing(t *testing.T, remote net.Conn, rpcID uint64) {
 	t.Helper()
 	virtualSend(t, remote, 0, byte(wire.ClusterOpPing), rpcID, &wire.PingRequest{})
@@ -176,50 +165,52 @@ func virtualHeader(number int64) *types.Header {
 }
 
 func TestVirtualConnLatestTip(t *testing.T) {
-	master, remote, registry := virtualMaster(t)
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	releaseOlder := sync.OnceFunc(func() { close(release) })
-	defer releaseOlder()
-	peer := virtualConn(t, master, registry, 7, &virtualConnHandler{
-		newTip: func(_ uint64, root *qkctypes.RootBlockHeader, shard *types.Header) error {
-			if root.Number == 1 {
-				close(entered)
-				<-release
-			}
-			root.Number = 100
-			shard.Number.SetInt64(100)
-			return nil
-		},
+	synctest.Test(t, func(t *testing.T) {
+		master, remote, registry := virtualMaster(t)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		releaseOlder := sync.OnceFunc(func() { close(release) })
+		defer releaseOlder()
+		peer := virtualConn(t, master, registry, 7, &virtualConnHandler{
+			newTip: func(_ uint64, root *qkctypes.RootBlockHeader, shard *types.Header) error {
+				if root.Number == 1 {
+					close(entered)
+					<-release
+				}
+				root.Number = 100
+				shard.Number.SetInt64(100)
+				return nil
+			},
+		})
+		sendTip := func(number uint32) {
+			root, err := (&qkctypes.RootBlockHeader{Number: number}).MarshalSSZ()
+			require.NoError(t, err)
+			shard, err := rlp.EncodeToBytes(virtualHeader(int64(number)))
+			require.NoError(t, err)
+			virtualSend(t, remote, 7, byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{RootTip: root, ShardTip: shard})
+		}
+		sendTip(1)
+		virtualAwait(t, entered)
+		snapshot := peer.tipSnapshot()
+		require.NotNil(t, snapshot.RootTip)
+		require.Equal(t, uint32(1), snapshot.RootTip.Number)
+		sendTip(2)
+		synctest.Wait()
+		require.Equal(t, uint32(1), peer.tipSnapshot().RootTip.Number)
+		virtualPing(t, remote, 1)
+		releaseOlder()
+		synctest.Wait()
+		peer.Close()
+		peer.WaitHandlers()
+		snapshot = peer.tipSnapshot()
+		require.Equal(t, uint32(2), snapshot.RootTip.Number)
+		require.Equal(t, int64(2), snapshot.ShardTip.Number.Int64())
+		snapshot.RootTip.Number = 3
+		snapshot.ShardTip.Number.SetInt64(3)
+		snapshot = peer.tipSnapshot()
+		require.Equal(t, uint32(2), snapshot.RootTip.Number)
+		require.Equal(t, int64(2), snapshot.ShardTip.Number.Int64())
 	})
-	sendTip := func(number uint32) {
-		root, err := (&qkctypes.RootBlockHeader{Number: number}).MarshalSSZ()
-		require.NoError(t, err)
-		shard, err := rlp.EncodeToBytes(virtualHeader(int64(number)))
-		require.NoError(t, err)
-		virtualSend(t, remote, 7, byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{RootTip: root, ShardTip: shard})
-	}
-	sendTip(1)
-	virtualAwait(t, entered)
-	snapshot := peer.tipSnapshot()
-	require.NotNil(t, snapshot.RootTip)
-	require.Equal(t, uint32(1), snapshot.RootTip.Number)
-	sendTip(2)
-	// The second handler can finish while the first is still blocked.
-	expectPeerMessageHandled(t, remote, 7)
-	require.Equal(t, uint32(2), peer.tipSnapshot().RootTip.Number)
-	releaseOlder()
-	expectPeerMessageHandled(t, remote, 7)
-	peer.Close()
-	peer.WaitHandlers()
-	snapshot = peer.tipSnapshot()
-	require.Equal(t, uint32(2), snapshot.RootTip.Number)
-	require.Equal(t, int64(2), snapshot.ShardTip.Number.Int64())
-	snapshot.RootTip.Number = 3
-	snapshot.ShardTip.Number.SetInt64(3)
-	snapshot = peer.tipSnapshot()
-	require.Equal(t, uint32(2), snapshot.RootTip.Number)
-	require.Equal(t, int64(2), snapshot.ShardTip.Number.Int64())
 }
 
 func TestVirtualConnConstruction(t *testing.T) {
@@ -331,13 +322,10 @@ func TestVirtualConnInbound(t *testing.T) {
 	if virtualAwait(t, calls) != "tip" {
 		t.Fatal("tip not delivered")
 	}
-	expectPeerMessageHandled(t, remote, 7)
 	virtualSend(t, remote, 7, byte(wire.CommandOpNewTransactions), 0, &wire.NewTransactionsCommand{Transactions: transactionData})
 	if virtualAwait(t, calls) != "transactions" {
 		t.Fatal("transactions not delivered")
 	}
-	expectPeerMessageHandled(t, remote, 7)
-
 	// Skip the inbound transaction and send the new transaction only once.
 	newTx := types.NewTx(&types.LegacyTx{Gas: 21000, Nonce: transaction.Nonce() + 1})
 	sent := make(chan error, 1)
@@ -352,7 +340,6 @@ func TestVirtualConnInbound(t *testing.T) {
 	require.NoError(t, virtualAwait(t, sent))
 
 	virtualSend(t, remote, 7, byte(wire.CommandOpGetShardHeadersRequest), 1, &wire.GetShardHeadersRequest{Type: wire.HeaderOriginHeight, Data: common.BigToHash(big.NewInt(3)), Limit: 2, Skip: 1, Direction: uint8(wire.DirectionGenesis)})
-	// RPCs return the response directly, without a separate broadcast ACK.
 	frame := virtualRead(t, remote)
 	var headers wire.GetShardHeadersResponse
 	if frame.ClusterPeerID != 7 || frame.RPCID != 1 || frame.Opcode != byte(wire.CommandOpGetShardHeadersResponse) {
@@ -429,38 +416,30 @@ func TestVirtualConnTransactionBatchLimits(t *testing.T) {
 				require.NoError(t, err)
 				virtualSend(t, remote, 7, byte(wire.CommandOpNewTransactions), 0, &wire.NewTransactionsCommand{Transactions: encoded})
 				virtualAwait(t, received)
-				expectPeerMessageHandled(t, remote, 7)
 				outgoing = append(types.Transactions{known}, transactions...)
 			}
 			sent := make(chan error, 1)
 			go func() { sent <- peer.SendTransactions(outgoing) }()
 
-			// 1. Read all outbound batches before looping them back. A later batch
-			// and the ACK for an earlier one share the same MasterConn writer.
-			commands := make([]wire.NewTransactionsCommand, len(test.batchCounts))
-			for i := range commands {
+			offset := 0
+			for _, count := range test.batchCounts {
 				frame := virtualRead(t, remote)
 				require.Equal(t, byte(wire.CommandOpNewTransactions), frame.Opcode)
 				require.LessOrEqual(t, len(frame.Payload), wire.MaxP2PPayloadLen)
-				if test.dataSize != 0 && i == 0 {
+				if test.dataSize != 0 && offset == 0 {
 					require.Greater(t, len(frame.Payload), targetTransactionBatchSize)
 				}
-				require.NoError(t, commands[i].UnmarshalSSZ(frame.Payload))
-			}
-			require.NoError(t, virtualAwait(t, sent))
-
-			// 2. Like Master, wait for each inbound batch's ACK before sending the next.
-			offset := 0
-			for i, count := range test.batchCounts {
-				virtualSend(t, remote, 7, byte(wire.CommandOpNewTransactions), 0, &commands[i])
+				var command wire.NewTransactionsCommand
+				require.NoError(t, command.UnmarshalSSZ(frame.Payload))
+				virtualSend(t, remote, 7, byte(wire.CommandOpNewTransactions), 0, &command)
 				batch := virtualAwait(t, received)
-				expectPeerMessageHandled(t, remote, 7)
 				require.Equal(t, count, len(batch), "transactions in batch")
 				for i, tx := range batch {
 					require.Equal(t, transactions[offset+i].Hash(), tx.Hash())
 				}
 				offset += count
 			}
+			require.NoError(t, virtualAwait(t, sent))
 		})
 	}
 }
@@ -763,16 +742,34 @@ func TestVirtualConnCloseUnblocksWrite(t *testing.T) {
 }
 
 func TestVirtualConnSlowHandlerDoesNotBlockMaster(t *testing.T) {
-	master, remote, registry := virtualMaster(t)
-	started, release := make(chan struct{}), make(chan struct{})
-	defer close(release)
-	peer := virtualConn(t, master, registry, 7, &virtualConnHandler{
-		getBlocks: func([]common.Hash) ([]*types.Block, error) { close(started); <-release; return nil, nil },
+	synctest.Test(t, func(t *testing.T) {
+		master, remote, registry := virtualMaster(t)
+		started, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		peer := virtualConn(t, master, registry, 7, &virtualConnHandler{
+			getBlocks: func([]common.Hash) ([]*types.Block, error) { close(started); <-release; return nil, nil },
+		})
+		virtualSend(t, remote, 7, byte(wire.CommandOpGetShardBlocksRequest), 1, &wire.GetShardBlocksRequest{})
+		virtualAwait(t, started)
+		// The virtual reader cannot match a reply until the current handler
+		// finishes, but the shared master reader can still process a ping.
+		done := make(chan error, 1)
+		go func() {
+			_, err := peer.SendGetShardBlocks(t.Context(), nil)
+			done <- err
+		}()
+		request := virtualRead(t, remote)
+		virtualSend(t, remote, 7, byte(wire.CommandOpGetShardBlocksResponse), request.RPCID, &wire.GetShardBlocksResponse{})
+		virtualPing(t, remote, 1)
+		synctest.Wait()
+		require.Empty(t, done)
+		unblock()
+		reply := virtualRead(t, remote)
+		require.Equal(t, byte(wire.CommandOpGetShardBlocksResponse), reply.Opcode)
+		require.NoError(t, virtualAwait(t, done))
+		peer.Close()
 	})
-	virtualSend(t, remote, 7, byte(wire.CommandOpGetShardBlocksRequest), 1, &wire.GetShardBlocksRequest{})
-	virtualAwait(t, started)
-	virtualPing(t, remote, 1)
-	peer.Close()
 }
 
 func TestVirtualConnWriteValidation(t *testing.T) {
@@ -859,6 +856,30 @@ func TestVirtualConnInvalidCommands(t *testing.T) {
 	}
 }
 
+func TestVirtualConnQueueOverflow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		master, remote, registry := virtualMaster(t)
+		release := make(chan struct{})
+		defer close(release)
+		peer := virtualConn(t, master, registry, 7, &virtualConnHandler{
+			getBlocks: func([]common.Hash) ([]*types.Block, error) {
+				<-release
+				return nil, nil
+			},
+		})
+		virtualSend(t, remote, 7, byte(wire.CommandOpGetShardBlocksRequest), 1, &wire.GetShardBlocksRequest{})
+		synctest.Wait()
+		for range maxQueuedVirtualFrames {
+			require.NoError(t, peer.HandleFrame(&wire.ClusterFrame{ClusterPeerID: 7, Opcode: byte(wire.CommandOpNewTip)}))
+		}
+		// Replies share the same FIFO and count towards its limit.
+		err := peer.HandleFrame(&wire.ClusterFrame{ClusterPeerID: 7, Opcode: byte(wire.CommandOpGetShardBlocksResponse), RPCID: 1})
+		require.ErrorIs(t, err, errVirtualQueueFull)
+		require.True(t, peer.IsClosed())
+		virtualPing(t, remote, 1)
+	})
+}
+
 func TestVirtualConnConcurrentReceiveClose(t *testing.T) {
 	master, _, registry := virtualMaster(t)
 	peer := virtualConn(t, master, registry, 7, &virtualConnHandler{})
@@ -867,7 +888,7 @@ func TestVirtualConnConcurrentReceiveClose(t *testing.T) {
 		workers.Go(func() {
 			for range 100 {
 				err := peer.HandleFrame(&wire.ClusterFrame{ClusterPeerID: 7, Opcode: 255})
-				if err != nil && !errors.Is(err, conn.ErrConnectionClosed) {
+				if err != nil && !errors.Is(err, conn.ErrConnectionClosed) && !errors.Is(err, errVirtualQueueFull) {
 					t.Error(err)
 				}
 			}
