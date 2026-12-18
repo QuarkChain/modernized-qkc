@@ -23,12 +23,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -40,6 +38,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/internal/clustertest"
 	"github.com/ethereum/go-ethereum/internal/reexec"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
@@ -47,30 +46,6 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/rpc"
 )
-
-func init() {
-	reexec.Register("cluster-test-watchdog", func() {
-		// The watchdog leads the cluster's process group. Keep it alive when
-		// the test sends Ctrl-C to that group.
-		signal.Ignore(os.Interrupt)
-		_, _ = os.Stdout.Write([]byte{1})
-		_, _ = io.Copy(io.Discard, os.Stdin)
-		// EOF means the test finished or died. Kill any remaining processes,
-		// including this watchdog, while the group still belongs to us.
-		_ = syscall.Kill(-os.Getpid(), syscall.SIGKILL)
-	})
-	reexec.Register("cluster-test-launcher", func() {
-		// The group is joined before this check. If the test died while this
-		// process was being started, the watchdog may have already signaled it.
-		if strconv.Itoa(os.Getppid()) != os.Args[1] {
-			os.Exit(1)
-		}
-		if err := syscall.Exec(os.Args[2], os.Args[2:], os.Environ()); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	})
-}
 
 func TestMain(m *testing.M) {
 	if !reexec.Init() {
@@ -121,63 +96,13 @@ Private Keys
 	}
 }
 
-// startTestCluster starts cmd in a group that is cleaned up even if the test
-// process dies before its defers can run. Call the returned function to close
-// the lifetime pipe and wait for the watchdog.
-func startTestCluster(t *testing.T, cmd *exec.Cmd) func() {
-	t.Helper()
-	readEnd, writeEnd, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer readEnd.Close()
-	watchdog := exec.Command(reexec.Self())
-	watchdog.Args[0] = "cluster-test-watchdog"
-	watchdog.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	watchdog.Stdin = readEnd
-	ready, err := watchdog.StdoutPipe()
-	if err != nil {
-		writeEnd.Close()
-		t.Fatal(err)
-	}
-	if err := watchdog.Start(); err != nil {
-		writeEnd.Close()
-		t.Fatal(err)
-	}
-	stop := func() {
-		writeEnd.Close()
-		_ = watchdog.Wait()
-	}
-	var ack [1]byte
-	if _, err := io.ReadFull(ready, ack[:]); err != nil {
-		stop()
-		t.Fatalf("start cluster watchdog: %v", err)
-	}
-	group := watchdog.Process.Pid
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
-	cmd.Args = append([]string{"cluster-test-launcher", strconv.Itoa(os.Getpid()), cmd.Path}, cmd.Args[1:]...)
-	cmd.Path = reexec.Self()
-	if cmd.Cancel != nil {
-		cmd.Cancel = func() error {
-			return syscall.Kill(-group, syscall.SIGKILL)
-		}
-	}
-	if err := cmd.Start(); err != nil {
-		stop()
-		t.Fatal(err)
-	}
-	return stop
-}
-
 func TestClusterRestart(t *testing.T) {
 	t.Setenv("GETH_NETWORKID", "99")
 	binDir := t.TempDir()
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binDir+string(os.PathSeparator), "./cmd/cluster", "./cmd/geth")
-	build.Dir = filepath.Join("..", "..")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build cluster and geth: %v\n%s", err, output)
+	executable, err := clustertest.Build(t.Context(), "../..", binDir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	executable := filepath.Join(binDir, "cluster")
 	dir := t.TempDir()
 	devDir := filepath.Join("qkc", "config", "dev")
 	type nodeConfig struct {
@@ -189,7 +114,7 @@ func TestClusterRestart(t *testing.T) {
 		{"slave-110001.toml", "qkc-shard-110001.ipc", 38000, 18545},
 		{"slave-110002.toml", "qkc-shard-110002.ipc", 38001, 18546},
 	}
-	ports := reserveClusterPorts(t, 2*len(configs)+1)
+	ports := clustertest.ReservePorts(t, 2*len(configs)+1)
 	endpoints := make([]string, len(configs))
 	for i := range configs {
 		endpoints[i] = fmt.Sprintf("http://127.0.0.1:%d", ports[2*i+1])
@@ -297,7 +222,7 @@ func TestClusterRestart(t *testing.T) {
 		cmd.Dir = dir
 		var output bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &output, &output
-		defer startTestCluster(t, cmd)()
+		defer clustertest.Start(t, cmd)()
 		if err := cmd.Wait(); err == nil || ctx.Err() != nil || !strings.Contains(output.String(), "address already in use") {
 			t.Fatalf("expected a slave bind failure: %v\n%s", err, &output)
 		}
@@ -330,7 +255,7 @@ func TestClusterRestart(t *testing.T) {
 		cmd.Dir = dir
 		var output bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &output, &output
-		defer startTestCluster(t, cmd)()
+		defer clustertest.Start(t, cmd)()
 		var exitErr *exec.ExitError
 		if err := cmd.Wait(); !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || ctx.Err() != nil {
 			t.Fatalf("expected launcher to exit on slave startup failure: %v\n%s", err, &output)
@@ -378,7 +303,7 @@ exec "$QKC_TEST_GETH" "$@"
 		defer cancel()
 		cmd := exec.CommandContext(ctx, filepath.Join(bin, "cluster"), "--config", masterPath)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = dir, logfile, logfile
-		defer startTestCluster(t, cmd)()
+		defer clustertest.Start(t, cmd)()
 		defer func() {
 			if cmd.ProcessState == nil {
 				cmd.Process.Kill()
@@ -496,26 +421,6 @@ exec "$QKC_TEST_GETH" "$@"
 	})
 }
 
-func reserveClusterPorts(t *testing.T, count int) []int {
-	t.Helper()
-	var listeners []net.Listener
-	defer func() {
-		for _, l := range listeners {
-			l.Close()
-		}
-	}()
-	var ports []int
-	for range count {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		listeners = append(listeners, l)
-		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
-	}
-	return ports
-}
-
 func checkCluster(t *testing.T, executable, dir string, endpoints []string, wantExit int, stop func(*os.Process, []int) error, flags ...string) []common.Hash {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -534,7 +439,7 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 	}
 	cmd := exec.Command(executable, flags...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, output, output
-	defer startTestCluster(t, cmd)()
+	defer clustertest.Start(t, cmd)()
 	done := make(chan struct{})
 	var runErr error
 	go func() {
