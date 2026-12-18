@@ -45,6 +45,9 @@ func testRootConfirmationAndRewards(t *testing.T, binDir string) {
 	// after rounding and B reports zero. The root receives an equal tax share.
 	const reward = 123 + 61
 
+	// confirm mines a root block and checks that it includes blockA then
+	// blockB and pays rootMiner the expected reward. The returned hash lets
+	// us verify the next shard blocks' root references and reward deposit.
 	confirm := func(height uint64, blockA, blockB *types.Block) common.Hash {
 		t.Helper()
 		mine(t, ctx, root, "root", rootMiner)

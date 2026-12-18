@@ -20,6 +20,8 @@ package master
 
 import (
 	"context"
+	"errors"
+	"os"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -30,6 +32,9 @@ import (
 // TestInsertBlock builds on a chosen parent because submitWork rejects stale work.
 // InsertBlock still validates the block, selects the tip and broadcasts to both shards.
 func (api *miningAPI) TestInsertBlock(ctx context.Context, parentHash common.Hash, headers map[string][]*types.Header) (common.Hash, error) {
+	if os.Getenv("QKC_E2E") != "1" {
+		return common.Hash{}, errors.New("e2e RPC disabled")
+	}
 	b := api.backend.backend
 	parent, err := b.chain.GetRootHeader(parentHash)
 	if err != nil {

@@ -21,15 +21,21 @@ package eth
 import (
 	"context"
 	"errors"
+	"os"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/miner"
 	"github.com/ethereum/go-ethereum/qkc/rawdb"
 )
 
-// TestInsertSibling changes only the simulated seal, preserving every transaction.
+// TestInsertSibling changes only the simulated seal by default. With noTxs it
+// rebuilds the block without pool transactions, keeping mandatory deposits.
 // The normal import path delivers the sibling's deposits even if it loses the tie.
-func (api *shardMiningAPI) TestInsertSibling(ctx context.Context, hash common.Hash) (*types.Header, error) {
+func (api *shardMiningAPI) TestInsertSibling(ctx context.Context, hash common.Hash, noTxs *bool) (*types.Header, error) {
+	if os.Getenv("QKC_E2E") != "1" {
+		return nil, errors.New("e2e RPC disabled")
+	}
 	if err := api.begin(); err != nil {
 		return nil, err
 	}
@@ -44,13 +50,32 @@ func (api *shardMiningAPI) TestInsertSibling(ctx context.Context, hash common.Ha
 	if err != nil {
 		return nil, err
 	}
-	extra.Nonce = types.EncodeNonce(extra.Nonce.Uint64() + 1)
-	header.Extra = extra.Encode()
-	return header, api.e.Shard().AddShardBlock(ctx, block.WithSeal(header))
+	sibling := block
+	if noTxs != nil && *noTxs {
+		sibling, err = api.e.Miner().BuildQKCBlock(ctx, miner.QKCBlockArgs{
+			Parent:        header.ParentHash,
+			PrevRootBlock: extra.PrevRootBlock,
+			Timestamp:     header.Time,
+			FeeRecipient:  header.Coinbase,
+			NoTxs:         true,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if sibling.Hash() == hash {
+		extra.Nonce = types.EncodeNonce(extra.Nonce.Uint64() + 1)
+		header.Extra = extra.Encode()
+		sibling = block.WithSeal(header)
+	}
+	return sibling.Header(), api.e.Shard().AddShardBlock(ctx, sibling)
 }
 
 // TestXShardDeposits reads the incoming list before root confirmation.
 func (api *shardMiningAPI) TestXShardDeposits(hash common.Hash) ([]*types.DepositTx, error) {
+	if os.Getenv("QKC_E2E") != "1" {
+		return nil, errors.New("e2e RPC disabled")
+	}
 	if err := api.begin(); err != nil {
 		return nil, err
 	}

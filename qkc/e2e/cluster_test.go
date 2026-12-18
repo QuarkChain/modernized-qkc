@@ -108,6 +108,7 @@ func startCluster(t *testing.T, ctx context.Context, binDir string, overrides ma
 	t.Cleanup(func() { logs.Close() })
 	cmd := exec.Command(filepath.Join(binDir, "cluster"), "--config", "master.toml")
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, logs, logs
+	cmd.Env = append(cmd.Environ(), "QKC_E2E=1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

@@ -34,8 +34,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// e2e case 2 — Reorgs in one cluster
+// Case 2 — Check that shards follow the root-selected fork and deposits roll back and replay without double credit.
 func testReorgs(t *testing.T, binDir string) {
+	t.Run("ReplayDeposit", func(t *testing.T) {
+		testReorg(t, binDir, false)
+	})
+	t.Run("DropDeposit", func(t *testing.T) {
+		testReorg(t, binDir, true)
+	})
+}
+
+func testReorg(t *testing.T, binDir string, noTxs bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 
@@ -63,6 +72,8 @@ func testReorgs(t *testing.T, binDir string) {
 		require.Equal(t, &recipient, deposit.To)
 		require.Zero(t, deposit.Value.CmpUint64(amount))
 	}
+	// credit mines B1 and checks that its only transaction credits the
+	// recipient with the deposit from the specified block on A.
 	credit := func(hash common.Hash) *types.Block {
 		t.Helper()
 		block := mineShard(t, ctx, b, 1)
@@ -72,21 +83,30 @@ func testReorgs(t *testing.T, binDir string) {
 		return block
 	}
 
-	// 1. A1 and its sibling A1' carry the same Outbox transaction. Both lists
-	// reach B before either block is confirmed. A1 wins the initial tie.
+	// 1. A1 carries the Outbox transaction. A1' either repeats it or is empty.
+	// Both deposit lists reach B before confirmation. A1 wins the initial tie.
 	tx := sendToB(t, ctx, a, recipient, amount)
 	a1 := mineShard(t, ctx, a, 1)
 	require.Len(t, a1.Transactions(), 1)
 	require.Equal(t, tx, a1.Transactions()[0].Hash())
 	var sibling types.Header
-	require.NoError(t, a.Client().CallContext(ctx, &sibling, "shard_testInsertSibling", a1.Hash()))
+	require.NoError(t, a.Client().CallContext(ctx, &sibling, "shard_testInsertSibling", a1.Hash(), noTxs))
 	require.NotEqual(t, a1.Hash(), sibling.Hash())
 	require.Equal(t, a1.ParentHash(), sibling.ParentHash)
-	require.Equal(t, a1.TxHash(), sibling.TxHash)
+	if noTxs {
+		require.Equal(t, types.EmptyTxsHash, sibling.TxHash)
+	} else {
+		require.Equal(t, a1.TxHash(), sibling.TxHash)
+	}
 	checkHead(a, a1.Hash())
 	for _, hash := range []common.Hash{a1.Hash(), sibling.Hash()} {
 		var deposits []*types.DepositTx
 		require.NoError(t, b.Client().CallContext(ctx, &deposits, "shard_testXShardDeposits", hash))
+		if noTxs && hash == sibling.Hash() {
+			// A missing list is nil. B must receive an explicit empty list.
+			require.Equal(t, []*types.DepositTx{}, deposits)
+			continue
+		}
 		require.Len(t, deposits, 1)
 		checkDeposit(deposits[0], hash)
 	}
@@ -114,7 +134,15 @@ func testReorgs(t *testing.T, binDir string) {
 	checkHead(b, b1.ParentHash())
 	checkBalance(0)
 
-	// 4. B replays the deposit from A1' once. The next block has no deposits.
+	// 4. B can only credit deposits from A1'. If it was empty, neither B1'
+	// nor B2' may restore the old branch's credit.
+	if noTxs {
+		for height := uint64(1); height <= 2; height++ {
+			require.Empty(t, mineShard(t, ctx, b, height).Transactions())
+			checkBalance(0)
+		}
+		return
+	}
 	credit(sibling.Hash())
 	require.Empty(t, mineShard(t, ctx, b, 2).Transactions())
 	checkBalance(amount)
