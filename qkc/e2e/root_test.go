@@ -42,9 +42,8 @@ func testRootConfirmationAndRewards(t *testing.T, binDir string) {
 		settings["MaxBlocksPerRootBlock"] = "1"
 	})
 	rootMiner := common.Address{0x11}
-	// The dev preset pays 123 wei on the root. At 50% tax, A reports 61 wei
-	// after rounding and B reports zero. The root receives an equal tax share.
-	const reward = 123 + 61
+	// At the dev preset's 50% tax rate, the root gets each shard's rounded after-tax amount.
+	const reward = 123 + 123/2 + 0 // Root subsidy + shard A tax + shard B tax
 
 	// confirm mines a root block and checks that it includes blockA then
 	// blockB and pays rootMiner the expected reward. The returned hash lets
@@ -111,6 +110,9 @@ func testRootConfirmationAndRewards(t *testing.T, binDir string) {
 	checkBalance(a, a2, reward)
 	checkBalance(b, b2, 0)
 
-	// 3. R2 confirms A2 and B2, showing that both shards advanced past A1 and B1.
+	// 3. Leave two blocks pending on each shard. R2 must confirm the oldest
+	// pair, and R3 must pick up the remaining pair without new shard blocks.
+	a3, b3 := mineShard(t, ctx, a, 3), mineShard(t, ctx, b, 3)
 	confirm(2, a2, b2)
+	confirm(3, a3, b3)
 }
