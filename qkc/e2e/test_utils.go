@@ -35,9 +35,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/consensus/poswshard"
-	"github.com/ethereum/go-ethereum/internal/clustertest"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
+	clustertest "github.com/ethereum/go-ethereum/qkc/test"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/naoina/toml"
 )
@@ -46,7 +46,6 @@ import (
 type e2eCluster struct {
 	executable string
 	dir        string
-	masterIPC  string
 	rootRPC    string
 	shardRPC   map[uint64]string
 }
@@ -86,7 +85,6 @@ func newE2EClusters(t *testing.T, count int) []*e2eCluster {
 		cluster := &e2eCluster{
 			executable: executable,
 			dir:        clusterDir,
-			masterIPC:  filepath.Join(clusterDir, "master", "qkc-master.ipc"),
 			shardRPC:   make(map[uint64]string),
 		}
 		for _, node := range nodes {
@@ -127,6 +125,9 @@ func e2eNodeConfig(template []byte, master bool, dataDir string, privatePort, ht
 		return nil, errors.New("missing [Node] table")
 	}
 	node["DataDir"] = dataDir
+	// Test data directories can exceed the Unix socket path limit. Use loopback HTTP for RPC.
+	node["IPCPath"] = ""
+	node["HTTPHost"] = "127.0.0.1"
 	node["PrivatePort"] = privatePort
 	node["HTTPPort"] = httpPort
 	node["StartLocalMining"] = false
@@ -134,6 +135,8 @@ func e2eNodeConfig(template []byte, master bool, dataDir string, privatePort, ht
 	consensusPath := "Eth.Genesis.Config.QuarkChain"
 	if master {
 		consensusPath = "Root.Genesis.Config"
+		modules, _ := node["HTTPModules"].([]any)
+		node["HTTPModules"] = append(modules, "admin")
 		p2pConfig, ok := node["P2P"].(map[string]any)
 		if !ok {
 			return nil, errors.New("missing [Node.P2P] table")
@@ -225,7 +228,7 @@ func (c *e2eCluster) start(t *testing.T) func() {
 	}
 }
 
-// clusterRPCCall uses a short-lived HTTP or IPC client for one RPC request.
+// clusterRPCCall uses a short-lived HTTP client for one RPC request.
 func clusterRPCCall(ctx context.Context, endpoint string, result any, method string, args ...any) error {
 	client, err := rpc.DialContext(ctx, endpoint)
 	if err != nil {
@@ -238,7 +241,7 @@ func clusterRPCCall(ctx context.Context, endpoint string, result any, method str
 	return nil
 }
 
-// setPeer uses master IPC to add or remove a static TCP peer, then waits for
+// setPeer uses the master's HTTP RPC to add or remove a static TCP peer, then waits for
 // the dialing master to report the expected devp2p peer state. Callers use
 // block RPCs separately to check sync progress.
 func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
@@ -247,7 +250,7 @@ func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	var node p2p.NodeInfo
-	if err := clusterRPCCall(ctx, remote.masterIPC, &node, "admin_nodeInfo"); err != nil {
+	if err := clusterRPCCall(ctx, remote.rootRPC, &node, "admin_nodeInfo"); err != nil {
 		t.Fatal(err)
 	}
 	// addPeer schedules a dial. Poll admin_peers for the connection result.
@@ -256,14 +259,14 @@ func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
 		method = "admin_addPeer"
 	}
 	var ok bool
-	if err := clusterRPCCall(ctx, c.masterIPC, &ok, method, node.Enode); err != nil || !ok {
+	if err := clusterRPCCall(ctx, c.rootRPC, &ok, method, node.Enode); err != nil || !ok {
 		t.Fatalf("%s for %s: result %t, error %v", method, node.Enode, ok, err)
 	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		var peers []p2p.PeerInfo
-		if err := clusterRPCCall(ctx, c.masterIPC, &peers, "admin_peers"); err != nil {
+		if err := clusterRPCCall(ctx, c.rootRPC, &peers, "admin_peers"); err != nil {
 			t.Fatal(err)
 		}
 		var present bool
