@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -30,9 +31,9 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/poswshard"
-	"github.com/ethereum/go-ethereum/internal/clustertest"
 	"github.com/ethereum/go-ethereum/internal/reexec"
 	"github.com/ethereum/go-ethereum/params"
+	clustertest "github.com/ethereum/go-ethereum/qkc/test"
 	"github.com/naoina/toml"
 )
 
@@ -70,7 +71,8 @@ func TestE2EMiningConfig(t *testing.T) {
 		{"shard", "Eth.Genesis.Config.QuarkChain", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			template := "[Node]\nStartLocalMining  = true\n[Node.P2P]\n[" + tt.table + "]\nConsensusType\t= 'POW_SIMULATE'\n"
+			// The preset can change whitespace and quoting without changing its meaning.
+			template := "[Node]\nStartLocalMining  = true\nIPCPath = 'node.ipc'\nHTTPModules = ['web3']\n[Node.P2P]\n[" + tt.table + "]\nConsensusType\t= 'POW_SIMULATE'\n"
 			data, err := e2eNodeConfig([]byte(template), tt.master, t.TempDir(), 1, 2, 3, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -80,6 +82,17 @@ func TestE2EMiningConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			node, _ := config["Node"].(map[string]any)
+			if got := node["IPCPath"]; got != "" {
+				t.Errorf("IPCPath = %v, want empty", got)
+			}
+			modules, _ := node["HTTPModules"].([]any)
+			wantModules := []any{"web3"}
+			if tt.master {
+				wantModules = append(wantModules, "admin")
+			}
+			if !slices.Equal(modules, wantModules) {
+				t.Errorf("HTTPModules = %v, want %v", modules, wantModules)
+			}
 			if got := node["StartLocalMining"]; got != false {
 				t.Errorf("StartLocalMining = %v, want false", got)
 			}
