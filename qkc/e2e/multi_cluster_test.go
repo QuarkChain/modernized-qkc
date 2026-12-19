@@ -390,28 +390,29 @@ func TestMultiClusterRootConfirmedShardSync(t *testing.T) {
 	b.waitForRewind(ctx, t, shard2, 2, chosen)
 }
 
-// TestMultiClusterShardRewindOnRootReorg checks how far B rewinds shard
-// 110001 when it switches to A's root branch and that branch confirms no new shard blocks.
+// TestMultiClusterShardRewindOnRootReorg checks that B rewinds shard 110001
+// after switching to a root fork with higher TD and that A can sync and
+// confirm the next shard block mined by B.
 //
-//  1. A mines root block 1. B connects to A. Once B's canonical root hash at
-//     height 1 matches A's, B disconnects. Both now build on the same root block.
-//  2. B mines shard block 1 referencing that common root. B then mines its own
-//     root block 2, which confirms shard block 1. B's next two shard blocks
-//     (heights 2 and 3) both reference B's root block 2.
-//  3. A mines a different root block 2 and extends it with root block 3.
-//     Neither root block confirms any shard blocks.
-//  4. A reconnects to B. After B adopts A's root block 3, check that B's shard
-//     tip is its original block 1, which still references the common root.
-//     B's shard blocks 2 and 3 referenced B's old root fork, so neither height
-//     has a canonical shard block after the switch.
+//  1. B connects to A, syncs A's root block 1, then disconnects.
+//  2. A mines root block 2 without shard headers. B mines shard block 1, then
+//     delays its own root block 2 so it has lower TD. B's root confirms shard
+//     block 1, and B mines shard blocks 2 and 3 referencing that root.
+//  3. A reconnects to B. Check that B adopts A's root block 2 and rewinds to
+//     shard block 1. Heights 2 and 3 must have no canonical shard blocks on B.
+//  4. B mines a replacement shard block 2. Check that A receives it before
+//     mining root block 3, then confirms shard block 1 and the replacement.
 //
-// Related pyquarkchain scenario in test_shard_state.py
+// Related pyquarkchain scenarios
 //
-//   - test_add_root_block_revert_header_tip — a root fork switch rewinds the
-//     shard tip to a block whose root reference is still on the canonical chain.
+//   - test_shard_state.py: test_add_root_block_revert_header_tip — rewind to
+//     the last shard block that still references a canonical root.
+//   - test_cluster.py: test_handle_get_minor_block_list_request_with_total_diff —
+//     propagate a new shard block after switching to a higher-TD root fork.
 func TestMultiClusterShardRewindOnRootReorg(t *testing.T) {
 	const shard = 110001
-	ctx, clusters, pow := startE2EClusters(t, 2, nil)
+	rules := &params.PoSWConfig{AdjustmentCutoff: 1, AdjustmentFactor: 128, MinimumDifficulty: big.NewInt(1)}
+	ctx, clusters, pow := startE2EClusters(t, 2, rules)
 	a, b := clusters[0], clusters[1]
 
 	root1 := a.mineBlock(ctx, t, pow, 0, 1, nil)
@@ -419,17 +420,24 @@ func TestMultiClusterShardRewindOnRootReorg(t *testing.T) {
 	b.waitForBlock(ctx, t, 0, 1, root1.Hash)
 	b.setPeer(t, a, false)
 
+	root2 := a.mineAndCheckRootBlock(ctx, t, pow, 2, nil)
 	compatible := b.mineBlock(ctx, t, pow, shard, 1, nil)
+	waitForLighterRootFork(ctx, t, rules, root1, root2, 1)
 	forkRoot := b.mineAndCheckRootBlock(ctx, t, pow, 2, []*e2eBlock{compatible})
+	if root2.Hash == forkRoot.Hash || root2.TotalDifficulty.ToInt().Cmp(forkRoot.TotalDifficulty.ToInt()) <= 0 {
+		t.Fatalf("expected distinct roots at height 2 with higher TD on A: A %s TD %s, B %s TD %s", root2.Hash, root2.TotalDifficulty, forkRoot.Hash, forkRoot.TotalDifficulty)
+	}
 	tail := b.mineBlocks(ctx, t, pow, shard, 2, 3, nil)
 	b.requireTip(ctx, t, shard, 3, tail[1].Hash)
 
-	root2 := a.mineAndCheckRootBlock(ctx, t, pow, 2, nil)
-	root3 := a.mineAndCheckRootBlock(ctx, t, pow, 3, nil)
-	if root2.Hash == forkRoot.Hash {
-		t.Fatal("expected distinct roots at height 2")
-	}
 	a.setPeer(t, b, true)
-	b.waitForBlock(ctx, t, 0, 3, root3.Hash)
+	b.waitForBlock(ctx, t, 0, 2, root2.Hash)
 	b.waitForRewind(ctx, t, shard, 3, compatible)
+
+	replacement := b.mineBlock(ctx, t, pow, shard, 2, nil)
+	if replacement.Hash == tail[0].Hash {
+		t.Fatalf("B reused old shard block 2 (%s) after the root switch", replacement.Hash)
+	}
+	a.waitForBlock(ctx, t, shard, 2, replacement.Hash)
+	a.mineAndCheckRootBlock(ctx, t, pow, 3, []*e2eBlock{compatible, replacement})
 }
