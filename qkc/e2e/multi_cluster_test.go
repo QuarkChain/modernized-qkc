@@ -68,7 +68,7 @@ func TestE2EMiningConfig(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// The preset can change whitespace and quoting without changing its meaning.
 			template := "[Node]\nStartLocalMining  = true\n[Node.P2P]\n[" + tt.table + "]\nConsensusType\t= 'POW_SIMULATE'\n"
-			data, err := e2eNodeConfig([]byte(template), tt.master, t.TempDir(), 1, 2, 3)
+			data, err := e2eNodeConfig([]byte(template), tt.master, t.TempDir(), "/tmp/test.ipc", 1, 2, 3)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,6 +77,9 @@ func TestE2EMiningConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			node, _ := config["Node"].(map[string]any)
+			if got := node["IPCPath"]; got != "/tmp/test.ipc" {
+				t.Errorf("IPCPath = %v, want /tmp/test.ipc", got)
+			}
 			if got := node["StartLocalMining"]; got != false {
 				t.Errorf("StartLocalMining = %v, want false", got)
 			}
