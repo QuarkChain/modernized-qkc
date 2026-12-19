@@ -44,9 +44,9 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/ethereum/go-ethereum/internal/clustertest"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
+	clustertest "github.com/ethereum/go-ethereum/qkc/test"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/naoina/toml"
@@ -57,7 +57,6 @@ import (
 type e2eCluster struct {
 	executable string
 	dir        string
-	ipcDir     string
 	rootRPC    string
 	shardRPC   map[uint64]string
 }
@@ -74,9 +73,6 @@ func newE2EClusters(t *testing.T, count int, extraChainIDs ...uint64) []*e2eClus
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	ipcDir, err := os.MkdirTemp("/tmp", "qkc-ipc-") //nolint:usetesting // t.TempDir includes TMPDIR and the test name, which can exceed the Unix socket path limit.
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, os.RemoveAll(ipcDir)) })
 	// All clusters in the test use the same shard genesis for each chain ID.
 	// Prepare the templates once, before assigning cluster-specific ports and paths.
 	templateDir := filepath.Join("..", "..", "qkc", "config", "dev")
@@ -97,7 +93,6 @@ func newE2EClusters(t *testing.T, count int, extraChainIDs ...uint64) []*e2eClus
 		cluster := &e2eCluster{
 			executable: executable,
 			dir:        clusterDir,
-			ipcDir:     filepath.Join(ipcDir, strconv.Itoa(i)),
 			shardRPC:   make(map[uint64]string),
 		}
 		// Write the master and its shard TOMLs side by side so the master can
@@ -111,7 +106,7 @@ func newE2EClusters(t *testing.T, count int, extraChainIDs ...uint64) []*e2eClus
 			if err != nil {
 				t.Fatal(err)
 			}
-			contents, err := e2eNodeConfig(template, id == 0, dataDir, cluster.ipcPath(id), privatePort, httpPort, p2pPort)
+			contents, err := e2eNodeConfig(template, id == 0, dataDir, privatePort, httpPort, p2pPort)
 			if err != nil {
 				t.Fatalf("configure %s: %v", file, err)
 			}
@@ -131,7 +126,7 @@ func newE2EClusters(t *testing.T, count int, extraChainIDs ...uint64) []*e2eClus
 }
 
 // e2eNodeConfig overrides the dev preset by TOML key so formatting cannot change the test's consensus mode.
-func e2eNodeConfig(template []byte, master bool, dataDir, ipcPath string, privatePort, httpPort, p2pPort int) ([]byte, error) {
+func e2eNodeConfig(template []byte, master bool, dataDir string, privatePort, httpPort, p2pPort int) ([]byte, error) {
 	var config map[string]any
 	if err := toml.Unmarshal(template, &config); err != nil {
 		return nil, err
@@ -141,10 +136,20 @@ func e2eNodeConfig(template []byte, master bool, dataDir, ipcPath string, privat
 		return nil, errors.New("missing [Node] table")
 	}
 	node["DataDir"] = dataDir
-	node["IPCPath"] = ipcPath
+	// Test data directories can exceed the Unix socket path limit. Use loopback HTTP for RPC.
+	node["IPCPath"] = ""
+	node["HTTPHost"] = "127.0.0.1"
 	node["PrivatePort"] = privatePort
 	node["HTTPPort"] = httpPort
 	node["StartLocalMining"] = false
+
+	modules, _ := node["HTTPModules"].([]any)
+	modules = append(modules, "admin")
+	if !master {
+		// The transaction tests inspect shard pools and stored deposit lists over HTTP.
+		modules = append(modules, "txpool", "debug")
+	}
+	node["HTTPModules"] = modules
 
 	consensusPath := "Eth.Genesis.Config.QuarkChain"
 	if master {
@@ -335,7 +340,7 @@ func (c *e2eCluster) start(t *testing.T) func() {
 	}
 }
 
-// clusterRPCCall uses a short-lived HTTP or IPC client for one RPC request.
+// clusterRPCCall uses a short-lived HTTP client for one RPC request.
 func clusterRPCCall(ctx context.Context, endpoint string, result any, method string, args ...any) error {
 	client, err := rpc.DialContext(ctx, endpoint)
 	if err != nil {
@@ -395,23 +400,18 @@ func waitForPendingTx(ctx context.Context, t *testing.T, client *ethclient.Clien
 	}
 }
 
-// requireOnlyPendingTx checks the sender's entire shard pool via IPC. Hash
+// requireOnlyPendingTx checks the sender's entire shard pool via HTTP. Hash
 // lookups on a shard still at genesis can report that indexing is in progress.
 func (c *e2eCluster) requireOnlyPendingTx(ctx context.Context, t *testing.T, chainID uint64, sender common.Address, want *types.Transaction) {
 	t.Helper()
 	var pool struct {
 		Pending, Queued map[string]struct{ Hash common.Hash }
 	}
-	err := clusterRPCCall(ctx, c.ipcPath(chainID), &pool, "txpool_contentFrom", sender)
+	err := clusterRPCCall(ctx, c.shardRPC[chainID], &pool, "txpool_contentFrom", sender)
 	require.NoError(t, err)
 	require.Empty(t, pool.Queued, "shard %d queued transactions", chainID)
 	require.Len(t, pool.Pending, 1, "shard %d pending transactions", chainID)
 	require.Equal(t, want.Hash(), pool.Pending[strconv.FormatUint(want.Nonce(), 10)].Hash, "shard %d pending hash", chainID)
-}
-
-// ipcPath returns the node's local socket. Chain ID zero selects the master.
-func (c *e2eCluster) ipcPath(chainID uint64) string {
-	return filepath.Join(c.ipcDir, strconv.FormatUint(chainID, 10)+".ipc")
 }
 
 // replayKnownShardBlocks re-imports blocks already stored on this shard via admin_importChain.
@@ -429,7 +429,7 @@ func (c *e2eCluster) replayKnownShardBlocks(ctx context.Context, t *testing.T, i
 	path := filepath.Join(t.TempDir(), "blocks.rlp")
 	require.NoError(t, os.WriteFile(path, stream.Bytes(), 0600))
 	var accepted bool
-	require.NoError(t, clusterRPCCall(ctx, c.ipcPath(id), &accepted, "admin_importChain", path))
+	require.NoError(t, clusterRPCCall(ctx, c.shardRPC[id], &accepted, "admin_importChain", path))
 	require.True(t, accepted)
 }
 
@@ -527,12 +527,12 @@ func (c *e2eCluster) mineBlockWithCrossShardTransfers(ctx context.Context, t *te
 }
 
 // checkDeliveredDeposits reads the destination's persisted list before a root
-// confirms the source. The IPC debug API exposes the qkc/rawdb key by source hash.
+// confirms the source. The debug API exposes the qkc/rawdb key by source hash.
 func (c *e2eCluster) checkDeliveredDeposits(ctx context.Context, t *testing.T, destination uint64, source common.Hash, want ...transferDeposit) {
 	t.Helper()
 	key := hexutil.Encode(append([]byte("qkc_xShard"), source[:]...))
 	var data hexutil.Bytes
-	require.NoError(t, clusterRPCCall(ctx, c.ipcPath(destination), &data, "debug_dbGet", key))
+	require.NoError(t, clusterRPCCall(ctx, c.shardRPC[destination], &data, "debug_dbGet", key))
 	var list []*types.DepositTx
 	require.NoError(t, rlp.DecodeBytes(data, &list))
 	var got []transferDeposit
@@ -587,7 +587,7 @@ func balanceChange(ctx context.Context, t *testing.T, client *ethclient.Client, 
 	return balance.Sub(balance, initial)
 }
 
-// setPeer uses master IPC to add or remove a static TCP peer, then waits for
+// setPeer uses the master's HTTP RPC to add or remove a static TCP peer, then waits for
 // the dialing master to report the expected devp2p peer state. Callers use
 // block RPCs separately to check sync progress.
 func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
@@ -596,7 +596,7 @@ func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	var node p2p.NodeInfo
-	if err := clusterRPCCall(ctx, remote.ipcPath(0), &node, "admin_nodeInfo"); err != nil {
+	if err := clusterRPCCall(ctx, remote.rootRPC, &node, "admin_nodeInfo"); err != nil {
 		t.Fatal(err)
 	}
 	// addPeer schedules a dial. Poll admin_peers for the connection result.
@@ -605,14 +605,14 @@ func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
 		method = "admin_addPeer"
 	}
 	var ok bool
-	if err := clusterRPCCall(ctx, c.ipcPath(0), &ok, method, node.Enode); err != nil || !ok {
+	if err := clusterRPCCall(ctx, c.rootRPC, &ok, method, node.Enode); err != nil || !ok {
 		t.Fatalf("%s for %s: result %t, error %v", method, node.Enode, ok, err)
 	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		var peers []p2p.PeerInfo
-		if err := clusterRPCCall(ctx, c.ipcPath(0), &peers, "admin_peers"); err != nil {
+		if err := clusterRPCCall(ctx, c.rootRPC, &peers, "admin_peers"); err != nil {
 			t.Fatal(err)
 		}
 		var present bool
@@ -702,7 +702,7 @@ func (c *e2eCluster) waitForRootDelivery(ctx context.Context, t *testing.T, root
 	for id := range c.shardRPC {
 		for {
 			var data hexutil.Bytes
-			err := clusterRPCCall(ctx, c.ipcPath(id), &data, "debug_dbGet", key)
+			err := clusterRPCCall(ctx, c.shardRPC[id], &data, "debug_dbGet", key)
 			if err == nil && len(data) > 0 {
 				break
 			}

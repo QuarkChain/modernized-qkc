@@ -16,7 +16,7 @@
 
 //go:build unix
 
-package clustertest
+package test
 
 import (
 	"context"
