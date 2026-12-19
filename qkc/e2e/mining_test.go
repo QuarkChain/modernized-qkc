@@ -57,6 +57,7 @@ func testMiningAndPoSW(t *testing.T, binDir string) {
 			settings["Difficulty"] = strconv.Quote(full.String())
 		} else {
 			settings["Mixhash"] = strconv.Quote(common.BigToHash(full).Hex())
+			settings["WindowSize"] = "2"
 		}
 	})
 
@@ -186,6 +187,11 @@ func testMiningAndPoSW(t *testing.T, binDir string) {
 	checkReward(sender, tip.CoinbaseAmount.ToInt())
 	checkReward(signer, common.Big0)
 	checkReward(miner, big.NewInt(61))
+
+	// A4's two-block window starts at A3. A2 drops out, so the staker regains the discount.
+	a4 := getWork(t, ctx, a.Client(), "shard", sender)
+	require.Equal(t, a3.Number+1, a4.Number)
+	require.Equal(t, discounted, a4.Difficulty.ToInt())
 
 	// 6. One root slot remains. With the staker's unauthorized signature,
 	// the same R3 work must fail at discounted difficulty and pass at full difficulty.
