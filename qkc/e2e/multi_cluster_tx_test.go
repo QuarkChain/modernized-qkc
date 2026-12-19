@@ -158,6 +158,56 @@ func TestMultiClusterCrossShardTransfer(t *testing.T) {
 	}
 }
 
+// TestMultiClusterCrossShardTransferRootReorg checks that removing a root
+// confirmation rolls back a cross-shard credit and that confirming the same
+// source block again credits the recipient exactly once on the winning fork.
+//
+//  1. Disconnect A and B at root 1. On A, mine a transfer on shard 110001,
+//     confirm it in root 2, and verify that shard 110002 pays the recipient.
+//  2. On B, mine a competing root fork through height 3 that confirms an
+//     empty destination block. Reconnect and check that A adopts B's higher-TD
+//     fork and the recipient's balance returns to its pre-transfer value.
+//  3. A confirms the original source block in root 4. On both clusters, check
+//     that B's next destination block pays the deposit and the following block
+//     leaves the balance unchanged.
+//
+// Extends pyquarkchain's test_broadcast_cross_shard_transactions (test_cluster.py)
+// with the root-driven shard reorg in test_shard_reorg_by_adding_root_block
+// (test_shard_state.py).
+func TestMultiClusterCrossShardTransferRootReorg(t *testing.T) {
+	const source, destination = 110001, 110002
+	ctx, a, b, pow := startTwoConnectedClusters(t)
+	b.setPeer(t, a, false)
+
+	// The source block references the common root, so either fork can confirm it.
+	transfer := crossShardTransfer{destination, common.HexToAddress("0xcafe"), 54321, 1}
+	sourceBlock, deposits := a.mineBlockWithCrossShardTransfers(ctx, t, pow, source, 1, utils.DeveloperKey, []crossShardTransfer{transfer})
+	payingRoot := a.mineAndCheckRootBlock(ctx, t, pow, 2, []*e2eBlock{sourceBlock})
+	paid := a.mineBlock(ctx, t, pow, destination, 1)
+	a.checkBlockDeposits(ctx, t, destination, paid, transfer.recipient, transfer.amount, deposits...)
+
+	b.mineAndCheckRootBlock(ctx, t, pow, 2, nil)
+	unpaid := b.mineBlock(ctx, t, pow, destination, 1)
+	winningRoot := b.mineAndCheckRootBlock(ctx, t, pow, 3, []*e2eBlock{unpaid})
+	require.NotNil(t, payingRoot.TotalDifficulty)
+	require.NotNil(t, winningRoot.TotalDifficulty)
+	require.Positive(t, winningRoot.TotalDifficulty.ToInt().Cmp(payingRoot.TotalDifficulty.ToInt()), "B's root fork must have higher TD")
+
+	a.setPeer(t, b, true)
+	a.waitForRootDelivery(ctx, t, winningRoot)
+	a.requireTip(ctx, t, destination, 1, unpaid.Hash)
+	a.checkBlockDeposits(ctx, t, destination, unpaid, transfer.recipient, 0)
+
+	confirmed := a.mineAndCheckRootBlock(ctx, t, pow, 4, []*e2eBlock{sourceBlock})
+	b.waitForRootDelivery(ctx, t, confirmed)
+	credited := b.mineBlock(ctx, t, pow, destination, 2)
+	next := b.mineBlock(ctx, t, pow, destination, 3)
+	for _, cluster := range []*e2eCluster{a, b} {
+		cluster.checkBlockDeposits(ctx, t, destination, credited, transfer.recipient, transfer.amount, deposits...)
+		cluster.checkBlockDeposits(ctx, t, destination, next, transfer.recipient, transfer.amount)
+	}
+}
+
 // TestMultiClusterCrossShardTransfer1x2 checks routing from one source block
 // to two destination shards, as in
 // test_broadcast_cross_shard_transactions_1x2 in pyquarkchain's test_cluster.py.

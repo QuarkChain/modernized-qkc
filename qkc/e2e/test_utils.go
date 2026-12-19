@@ -638,6 +638,7 @@ type e2eBlock struct {
 	Hash              common.Hash
 	Miner             common.Address
 	CoinbaseAmount    *hexutil.Big
+	TotalDifficulty   *hexutil.Big
 	Number            hexutil.Uint64
 	Timestamp         hexutil.Uint64
 	ShardBlockHeaders []struct{ Hash common.Hash }
