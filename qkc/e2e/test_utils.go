@@ -42,6 +42,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/mining"
 	clustertest "github.com/ethereum/go-ethereum/qkc/test"
@@ -77,8 +78,12 @@ func newE2EClusters(t *testing.T, count int, extraChainIDs ...uint64) []*e2eClus
 		templateDir = prepareExtendedConfigs(t, templateDir, extraChainIDs)
 	}
 	chainIDs := append([]uint64{0, 110001, 110002}, extraChainIDs...) // chain ID 0 denotes the master
-	// Each process needs private and HTTP RPC ports. The dev preset keeps P2P disabled.
-	ports := clustertest.ReservePorts(t, 2*len(chainIDs)*count)
+	// Only multi-cluster tests need a P2P listener on each master.
+	portsPerCluster := 2 * len(chainIDs)
+	if count > 1 {
+		portsPerCluster++
+	}
+	ports := clustertest.ReservePorts(t, portsPerCluster*count)
 	clusters := make([]*e2eCluster, count)
 	for i := range clusters {
 		clusterDir := filepath.Join(dir, strconv.Itoa(i))
@@ -96,12 +101,16 @@ func newE2EClusters(t *testing.T, count int, extraChainIDs ...uint64) []*e2eClus
 			file := e2eConfigFile(id)
 			privatePort, httpPort := ports[0], ports[1]
 			ports = ports[2:]
+			var p2pPort int
+			if id == 0 && count > 1 {
+				p2pPort, ports = ports[0], ports[1:]
+			}
 			dataDir := filepath.Join(clusterDir, strings.TrimSuffix(file, ".toml"))
 			template, err := os.ReadFile(filepath.Join(templateDir, file))
 			if err != nil {
 				t.Fatal(err)
 			}
-			contents, err := e2eNodeConfig(template, dataDir, privatePort, httpPort)
+			contents, err := e2eNodeConfig(template, dataDir, privatePort, httpPort, p2pPort)
 			if err != nil {
 				t.Fatalf("configure %s: %v", file, err)
 			}
@@ -122,7 +131,7 @@ func newE2EClusters(t *testing.T, count int, extraChainIDs ...uint64) []*e2eClus
 
 // e2eNodeConfig keeps the dev preset's POW_SIMULATE engine and disables
 // automatic mining so that the test controls when each block is produced.
-func e2eNodeConfig(template []byte, dataDir string, privatePort, httpPort int) ([]byte, error) {
+func e2eNodeConfig(template []byte, dataDir string, privatePort, httpPort, p2pPort int) ([]byte, error) {
 	var config map[string]any
 	if err := toml.Unmarshal(template, &config); err != nil {
 		return nil, err
@@ -138,6 +147,18 @@ func e2eNodeConfig(template []byte, dataDir string, privatePort, httpPort int) (
 	node["PrivatePort"] = privatePort
 	node["HTTPPort"] = httpPort
 	node["StartLocalMining"] = false
+	if p2pPort != 0 {
+		modules, _ := node["HTTPModules"].([]any)
+		node["HTTPModules"] = append(modules, "admin")
+		peers, ok := node["P2P"].(map[string]any)
+		if !ok {
+			return nil, errors.New("missing [Node.P2P] table")
+		}
+		peers["ListenAddr"] = fmt.Sprintf("127.0.0.1:%d", p2pPort)
+		peers["NAT"] = "extip:127.0.0.1"
+		peers["MaxPeers"] = 8
+		peers["NoDial"] = false
+	}
 	return toml.Marshal(config)
 }
 
@@ -511,11 +532,25 @@ func balanceChange(ctx context.Context, t *testing.T, client *ethclient.Client, 
 	return balance.Sub(balance, initial)
 }
 
+// addPeer schedules a connection between masters. The caller waits for the
+// advertised root and the resulting shard heads to become canonical.
+func (c *e2eCluster) addPeer(ctx context.Context, t *testing.T, remote *e2eCluster) {
+	t.Helper()
+	var node p2p.NodeInfo
+	require.NoError(t, clusterRPCCall(ctx, remote.rootRPC, &node, "admin_nodeInfo"))
+	var accepted bool
+	require.NoError(t, clusterRPCCall(ctx, c.rootRPC, &accepted, "admin_addPeer", node.Enode))
+	require.True(t, accepted)
+}
+
 // e2eBlock holds the RPC fields used to check canonical blocks and confirmations.
 type e2eBlock struct {
 	Hash              common.Hash
+	ParentHash        common.Hash
 	Number            hexutil.Uint64
 	Timestamp         hexutil.Uint64
+	TotalDifficulty   *hexutil.Big
+	Transactions      []common.Hash
 	ShardBlockHeaders []struct{ Hash common.Hash }
 }
 
@@ -535,13 +570,18 @@ func (c *e2eCluster) blockByNumber(ctx context.Context, chainID uint64, number s
 // identifies the expected branch. A zero hash accepts any block at that height.
 func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, height uint64, want common.Hash) *e2eBlock {
 	t.Helper()
+	return c.waitForBlockByNumber(ctx, t, chainID, hexutil.EncodeUint64(height), want)
+}
+
+func (c *e2eCluster) waitForBlockByNumber(ctx context.Context, t *testing.T, chainID uint64, number string, want common.Hash) *e2eBlock {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	var got common.Hash
 	for {
-		block, err := c.blockByNumber(ctx, chainID, hexutil.EncodeUint64(height))
+		block, err := c.blockByNumber(ctx, chainID, number)
 		if err == nil && block != nil {
 			got = block.Hash
 			if got != (common.Hash{}) && (want == (common.Hash{}) || want == got) {
@@ -550,7 +590,7 @@ func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, he
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("cluster %s chain %d block %d: got %s, want %s: %v (last RPC error: %v)", c.dir, chainID, height, got, want, ctx.Err(), err)
+			t.Fatalf("cluster %s chain %d block %s: got %s, want %s: %v (last RPC error: %v)", c.dir, chainID, number, got, want, ctx.Err(), err)
 		case <-ticker.C:
 		}
 	}
