@@ -46,6 +46,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	clustertest "github.com/ethereum/go-ethereum/qkc/test"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -123,6 +124,21 @@ func newE2EClusters(t *testing.T, count int, extraChainIDs ...uint64) []*e2eClus
 		clusters[i] = cluster
 	}
 	return clusters
+}
+
+// startClusterPair starts the configured clusters and connects B to A at root block 1.
+func startClusterPair(t *testing.T, a, b *e2eCluster) (context.Context, *poswshard.PoSW) {
+	t.Helper()
+	a.start(t)
+	b.start(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	t.Cleanup(cancel)
+	pow := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
+	t.Cleanup(func() { require.NoError(t, pow.Close()) })
+	root := a.mineBlock(ctx, t, pow, 0, 1)
+	b.setPeer(t, a, true)
+	b.waitForRootDelivery(ctx, t, root)
+	return ctx, pow
 }
 
 // e2eNodeConfig overrides the dev preset by TOML key so formatting cannot change the test's consensus mode.
@@ -716,38 +732,43 @@ func (c *e2eCluster) waitForRootDelivery(ctx context.Context, t *testing.T, root
 	}
 }
 
-// mineBlock requests work at the expected next height, seals it, and waits
-// for the submitted block to appear on the selected canonical chain.
-func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, height uint64, coinbase ...common.Address) *e2eBlock {
+// miningRPC routes mining requests to the root (chain ID zero) or a shard.
+func (c *e2eCluster) miningRPC(ctx context.Context, chainID uint64, result any, method string, args ...any) error {
+	if chainID == 0 {
+		return clusterRPCCall(ctx, c.rootRPC, result, "root_"+method, args...)
+	}
+	return clusterRPCCall(ctx, c.shardRPC[chainID], result, "shard_"+method, args...)
+}
+
+// getWork requests a candidate for the expected height and optional miner.
+func (c *e2eCluster) getWork(ctx context.Context, t *testing.T, chainID, height uint64, coinbase ...common.Address) *mining.RPCMiningWork {
 	t.Helper()
-	endpoint, namespace := c.rootRPC, "root"
-	if chainID != 0 {
-		endpoint, namespace = c.shardRPC[chainID], "shard"
-	}
-	var work struct {
-		SealHash   common.Hash
-		Number     hexutil.Uint64
-		Difficulty *hexutil.Big
-	}
+	var work mining.RPCMiningWork
 	var miner *common.Address
 	if len(coinbase) > 0 {
 		require.Len(t, coinbase, 1, "only one miner may be selected per block")
 		miner = &coinbase[0]
 	}
-	if err := clusterRPCCall(ctx, endpoint, &work, namespace+"_getWork", miner); err != nil {
+	if err := c.miningRPC(ctx, chainID, &work, "getWork", miner); err != nil {
 		t.Fatal(err)
 	}
 	if uint64(work.Number) != height || work.Difficulty == nil || work.Difficulty.ToInt().Sign() <= 0 {
 		t.Fatalf("chain %d work: height %d, difficulty %v, want height %d and positive difficulty", chainID, work.Number, work.Difficulty, height)
 	}
-	// Shards report effective difficulty. Root staking is disabled in the dev
-	// preset, so root work uses the reported base difficulty.
+	return &work
+}
+
+// mineBlock seals shard work at its effective difficulty or unsigned root work
+// at its base difficulty, then waits for the submitted block to become canonical.
+func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, height uint64, coinbase ...common.Address) *e2eBlock {
+	t.Helper()
+	work := c.getWork(ctx, t, chainID, height, coinbase...)
 	nonce, mixHash, ok := pow.SearchNonce(ctx, height, work.SealHash, work.Difficulty.ToInt(), 0)
 	if !ok {
 		t.Fatalf("chain %d failed to seal block %d: %v", chainID, height, ctx.Err())
 	}
 	var accepted bool
-	if err := clusterRPCCall(ctx, endpoint, &accepted, namespace+"_submitWork", work.SealHash, nonce, mixHash); err != nil || !accepted {
+	if err := c.miningRPC(ctx, chainID, &accepted, "submitWork", work.SealHash, nonce, mixHash); err != nil || !accepted {
 		t.Fatalf("chain %d submit block %d: accepted %t, error %v", chainID, height, accepted, err)
 	}
 	return c.waitForBlock(ctx, t, chainID, height, common.Hash{})
