@@ -442,5 +442,6 @@ func TestMultiClusterShardRewindOnRootReorg(t *testing.T) {
 		t.Fatalf("B reused old shard block 2 (%s) after the root switch", replacement.Hash)
 	}
 	a.waitForBlock(ctx, t, shard, 2, replacement.Hash)
+	a.waitForShardBlockCommit(ctx, t, shard, replacement.Hash)
 	a.mineAndCheckRootBlock(ctx, t, pow, 3, []*e2eBlock{compatible, replacement})
 }
