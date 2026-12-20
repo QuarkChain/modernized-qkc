@@ -56,6 +56,7 @@ func setTestPoSWRules(rules map[string]any, enabled bool) {
 //     discounts work for the staker. An unstaked miner still gets full difficulty.
 //  3. B mines with the discount. After A syncs the block, both clusters must
 //     offer full difficulty again because the staker used its one slot.
+//  4. After another miner produces block 3, both clusters offer the discount again.
 func TestMultiClusterShardPoSW(t *testing.T) {
 	const disabled, enabled = 110001, 110002
 	const baseDifficulty = 100
@@ -96,6 +97,11 @@ func TestMultiClusterShardPoSW(t *testing.T) {
 	for _, c := range clusters {
 		require.Equal(t, big.NewInt(baseDifficulty), c.getWork(ctx, t, enabled, 3, utils.DeveloperAddr).Difficulty.ToInt())
 	}
+	next := a.mineBlock(ctx, t, pow, enabled, 3, common.Address{0xbb})
+	b.waitForBlock(ctx, t, enabled, 3, next.Hash)
+	for _, c := range clusters {
+		require.Equal(t, big.NewInt(baseDifficulty/poswDiffDivider), c.getWork(ctx, t, enabled, 4, utils.DeveloperAddr).Difficulty.ToInt())
+	}
 }
 
 // TestMultiClusterRootPoSW covers test_posw_on_root_chain in pyquarkchain's test_cluster.py.
@@ -106,6 +112,7 @@ func TestMultiClusterShardPoSW(t *testing.T) {
 //     and signed by the authorized signer. Only the last submission reaches A.
 //  3. Both clusters report the quota is exhausted. Even the authorized signer
 //     cannot use the discount again, but ordinary full-difficulty mining succeeds.
+//  4. After another miner produces block 5, both clusters offer the discount again.
 func TestMultiClusterRootPoSW(t *testing.T) {
 	const stakingChain = 110001
 	clusters := newE2EClusters(t, 2)
@@ -155,6 +162,11 @@ func TestMultiClusterRootPoSW(t *testing.T) {
 	require.ErrorContains(t, err, "invalid Ethash proof of work")
 	full := a.mineBlock(ctx, t, pow, 0, 4, utils.DeveloperAddr)
 	b.waitForRootDelivery(ctx, t, full)
+	other := a.mineBlock(ctx, t, pow, 0, 5, common.Address{0xbb})
+	b.waitForRootDelivery(ctx, t, other)
+	for _, c := range clusters {
+		require.EqualValues(t, poswDiffDivider, c.getWork(ctx, t, 0, 6, utils.DeveloperAddr).DiffDivider)
+	}
 }
 
 // mineStakeDeposit locks one mining slot with the funded dev account in
