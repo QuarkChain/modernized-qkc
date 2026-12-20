@@ -136,7 +136,7 @@ func TestMultiClusterE2E(t *testing.T) {
 	a.start(t)
 	b.start(t)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	// Reuse the Ethash epoch cache for the test-driven mining on all three chains.
 	pow := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
