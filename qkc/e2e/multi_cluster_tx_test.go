@@ -149,6 +149,11 @@ func TestMultiClusterCrossShardTransfer(t *testing.T) {
 
 	root := a.mineAndCheckRootBlock(ctx, t, pow, 3, []*e2eBlock{fork.canonical, fork.tip, destBefore})
 	b.waitForRootDelivery(ctx, t, root)
+	for _, cluster := range []*e2eCluster{a, b} {
+		balance, err := cluster.shardClient(ctx, t, destination).BalanceAt(ctx, transfer.recipient, nil)
+		require.NoError(t, err)
+		require.Zero(t, balance.Sign(), "cluster %s credited recipient before the next destination block", cluster.dir)
+	}
 	b.replayKnownShardBlocks(ctx, t, source, fork.canonical.Hash, fork.side.Hash)
 	b.replayKnownShardBlocks(ctx, t, destination, destBefore.Hash)
 	b.requireTip(ctx, t, source, 2, fork.tip.Hash)
