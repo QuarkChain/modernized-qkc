@@ -33,10 +33,9 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/config"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 )
-
-const xShardGasPrice = 2 * params.GWei
 
 // E2E Case 4 — B executes confirmed deposits in order and uses the remaining
 // gas for a same-shard transfer. Total supply accounts for rewards and burnt fees.
@@ -73,10 +72,25 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 	}
 	a1 := mineShard(t, ctx, a, 1)
 	require.Len(t, a1.Transactions(), len(amounts))
+	receipts, err := a.BlockReceipts(ctx, rpc.BlockNumberOrHashWithHash(a1.Hash(), false))
+	require.NoError(t, err)
+	require.Len(t, receipts, len(amounts))
+
+	// In A1 the Outbox charges B's gas at each source transaction's effective
+	// gas price and refunds the excess to the sender.
+	var a1Fees, prepaidFees int64
+	depositFees := make([]int64, len(receipts))
+	for i, receipt := range receipts {
+		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+		price := receipt.EffectiveGasPrice.Int64()
+		require.Less(t, price, a1.Transactions()[i].GasFeeCap().Int64())
+		a1Fees += int64(receipt.GasUsed) * price
+		depositFees[i] = int64(params.XShardSendGas) * price
+		prepaidFees += depositFees[i]
+	}
 	after, err := a.BalanceAt(ctx, sender, nil)
 	require.NoError(t, err)
-	prepaidGas := uint64(len(amounts)) * params.XShardSendGas
-	require.Equal(t, big.NewInt(value+int64(a1.GasUsed()+prepaidGas)*xShardGasPrice), new(big.Int).Sub(before, after))
+	require.Equal(t, big.NewInt(value+a1Fees+prepaidFees), new(big.Int).Sub(before, after))
 
 	// 2. B1 cannot spend any of the deposits until R1 confirms A1.
 	checkBalance := func(block *types.Block, want int64) {
@@ -95,7 +109,7 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 	const shardShare, rootSubsidy = 123 / 2, 123
 	a1Burn := int64(a1.GasUsed()) * a1.BaseFee().Int64()
 	require.Positive(t, a1Burn)
-	tips := int64(a1.GasUsed())*xShardGasPrice - a1Burn
+	tips := a1Fees - a1Burn
 	a1Tax := shardShare + tips/2
 
 	// Include every genesis account and every new address this scenario touches.
@@ -110,14 +124,12 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 			accounts[shard] = append(accounts[shard], addr)
 		}
 	}
-	const depositFee = int64(params.XShardSendGas) * xShardGasPrice
-	const depositTax = depositFee / 2
 	checkSupply := func(delivered int, netIssued, pendingTax int64) {
 		t.Helper()
 		// Unexecuted deposits carry both value and prepaid gas.
 		inFlight := pendingTax
-		for _, amount := range amounts[delivered:] {
-			inFlight += amount + depositFee
+		for i := delivered; i < len(amounts); i++ {
+			inFlight += amounts[i] + depositFees[i]
 		}
 		total := big.NewInt(inFlight)
 		for shard, addrs := range accounts {
@@ -166,7 +178,7 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 			require.Equal(t, &recipient, dep.To)
 			require.Equal(t, big.NewInt(amounts[first+i]), dep.Value.ToBig())
 			require.Equal(t, params.XShardSendGas, dep.Gas)
-			require.Equal(t, big.NewInt(xShardGasPrice), dep.GasPrice.ToBig())
+			require.Equal(t, receipts[first+i].EffectiveGasPrice, dep.GasPrice.ToBig())
 		}
 	}
 
@@ -181,7 +193,7 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 	require.Equal(t, budget, b2.GasUsed())
 	require.Less(t, b2.GasLimit()-b2.GasUsed(), local.Gas())
 	checkBalance(b2, amounts[0]+amounts[1])
-	checkSupply(2, netIssued, shardShare+2*depositTax)
+	checkSupply(2, netIssued, shardShare+(depositFees[0]+depositFees[1])/2)
 
 	// 5. B3 uses the remaining gas for the transfer after the last deposit.
 	b3 := mineShard(t, ctx, b, 3)
@@ -196,7 +208,7 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 	b3Burn := int64(params.TxGas) * b3.BaseFee().Int64()
 	b3Tax := int64(params.TxGas) * tip.Int64() / 2
 	netIssued -= b3Burn
-	pendingTax := shardShare + int64(len(amounts))*depositTax + b3Tax
+	pendingTax := shardShare + prepaidFees/2 + b3Tax
 	checkSupply(len(amounts), netIssued, pendingTax)
 
 	// 6. B3 can be newer than R2. By R3 both B blocks and A2 are confirmed.
@@ -218,11 +230,12 @@ func sendToB(t *testing.T, ctx context.Context, a *ethclient.Client, nonce uint6
 	require.NoError(t, err)
 	data, err := outbox.Pack("send", big.NewInt(110002), to, big.NewInt(amount), params.XShardSendGas, true, []byte{})
 	require.NoError(t, err)
-	// Equal caps fix the effective price used to prepay B's gas.
+	// Prepay B's gas at the fee cap to cover any valid execution price.
+	const feeCap = 3 * params.GWei
 	tx := signTx(t, 110001, &types.DynamicFeeTx{
 		Nonce: nonce, To: &params.XShardOutboxAddress, Data: data, Gas: 120_000,
-		GasFeeCap: big.NewInt(xShardGasPrice), GasTipCap: big.NewInt(xShardGasPrice),
-		Value: big.NewInt(amount + int64(params.XShardSendGas)*xShardGasPrice),
+		GasFeeCap: big.NewInt(feeCap), GasTipCap: big.NewInt(params.GWei),
+		Value: big.NewInt(amount + int64(params.XShardSendGas)*feeCap),
 	})
 	sendTx(t, ctx, a, tx)
 	return tx.Hash()
