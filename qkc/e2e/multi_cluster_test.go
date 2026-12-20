@@ -89,6 +89,8 @@ func TestE2EMiningConfig(t *testing.T) {
 			wantModules := []any{"web3"}
 			if tt.master {
 				wantModules = append(wantModules, "admin")
+			} else {
+				wantModules = append(wantModules, "debug")
 			}
 			if !slices.Equal(modules, wantModules) {
 				t.Errorf("HTTPModules = %v, want %v", modules, wantModules)
@@ -349,6 +351,7 @@ func TestMultiClusterShardSync(t *testing.T) {
 	blocks = append(blocks, a.mineBlock(ctx, t, pow, shard, 14, nil))
 	for _, block := range blocks {
 		b.waitForBlock(ctx, t, shard, uint64(block.Number), block.Hash)
+		b.waitForShardBlockCommit(ctx, t, shard, block.Hash)
 	}
 	b.requireTip(ctx, t, 0, 0, common.Hash{})
 	b.mineAndCheckRootBlock(ctx, t, pow, 1, blocks)

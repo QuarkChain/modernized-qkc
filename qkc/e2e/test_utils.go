@@ -163,6 +163,9 @@ func e2eNodeConfig(template []byte, master bool, dataDir string, privatePort, ht
 		p2pConfig["NAT"] = "extip:127.0.0.1"
 		p2pConfig["MaxPeers"] = 8
 		p2pConfig["NoDial"] = false
+	} else {
+		modules, _ := node["HTTPModules"].([]any)
+		node["HTTPModules"] = append(modules, "debug")
 	}
 	consensus := config
 	for _, key := range strings.Split(consensusPath, ".") {
@@ -465,5 +468,31 @@ func waitForBlockTime(ctx context.Context, t *testing.T, timestamp uint64) {
 	case <-timer.C:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+}
+
+// waitForShardBlockCommit waits for the commit marker written after the master
+// acknowledges the block's header and coinbase amount.
+func (c *e2eCluster) waitForShardBlockCommit(ctx context.Context, t *testing.T, chainID uint64, hash common.Hash) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	key := hexutil.Encode(append([]byte("qkc_shard_commit"), hash.Bytes()...))
+	for {
+		var marker hexutil.Bytes
+		err := clusterRPCCall(ctx, c.shardRPC[chainID], &marker, "debug_dbGet", key)
+		if err == nil {
+			if len(marker) != 1 || marker[0] != 1 {
+				t.Fatalf("unexpected shard commit marker for %s: %x", hash, []byte(marker))
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for shard %d block %s report: %v (last RPC error: %v)", chainID, hash, ctx.Err(), err)
+		case <-ticker.C:
+		}
 	}
 }
