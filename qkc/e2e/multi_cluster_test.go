@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -31,10 +32,12 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/poswshard"
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/internal/reexec"
 	"github.com/ethereum/go-ethereum/params"
 	clustertest "github.com/ethereum/go-ethereum/qkc/test"
 	"github.com/naoina/toml"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -444,4 +447,104 @@ func TestMultiClusterShardRewindOnRootReorg(t *testing.T) {
 	a.waitForBlock(ctx, t, shard, 2, replacement.Hash)
 	a.waitForShardBlockCommit(ctx, t, shard, replacement.Hash)
 	a.mineAndCheckRootBlock(ctx, t, pow, 3, []*e2eBlock{compatible, replacement})
+}
+
+// TestMultiClusterRootConfirmationAndRewards checks how B applies A's root
+// reward and continues confirming shard blocks after syncing A's first root.
+//
+//  1. Limit each root to one header per shard. A mines block 1 on shards
+//     110001 and 110002, then confirms both in root 1. B syncs root 1.
+//  2. B mines block 2 on each shard. On both clusters, check that both blocks
+//     reference root 1 and that only shard 110001 credits its 184 wei reward.
+//     Check the deposit's source hash, log index, recipient and value.
+//  3. B mines block 3 on both shards. Check that root 2 confirms the two
+//     height-2 headers in shard order and root 3 confirms the height-3 pair.
+//     A then syncs root 3.
+//
+// Extends TestCluster/RootConfirmationAndRewards from qkc/e2e/root_test.go
+// on the qkc-single-cluster-e2e branch.
+func TestMultiClusterRootConfirmationAndRewards(t *testing.T) {
+	clusters := newE2EClusters(t, 2, nil)
+	shards := []uint64{110001, 110002}
+	for _, cluster := range clusters {
+		for _, id := range shards {
+			path := filepath.Join(cluster.dir, fmt.Sprintf("slave-%d.toml", id))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			var cfg map[string]any
+			require.NoError(t, toml.Unmarshal(data, &cfg))
+			genesis := cfg["Eth"].(map[string]any)["Genesis"].(map[string]any)
+			genesis["Config"].(map[string]any)["QuarkChain"].(map[string]any)["MaxBlocksPerRootBlock"] = 1
+			data, err = toml.Marshal(cfg)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, data, 0600))
+		}
+	}
+	ctx, _, pow := startConfiguredClusters(t, clusters)
+	a, b := clusters[0], clusters[1]
+	b.setPeer(t, a, true)
+	minePair := func(cluster *e2eCluster, height uint64) []*e2eBlock {
+		t.Helper()
+		var pair []*e2eBlock
+		for _, id := range shards {
+			pair = append(pair, cluster.mineBlock(ctx, t, pow, id, height, nil))
+		}
+		return pair
+	}
+	rootMiner := common.Address{0x11}
+	const reward = 123 + 123/2 // dev root subsidy and the first shard's tax
+	confirm := func(cluster *e2eCluster, height uint64, pair []*e2eBlock) *e2eBlock {
+		t.Helper()
+		waitForBlockTime(ctx, t, uint64(max(pair[0].Timestamp, pair[1].Timestamp)))
+		root := cluster.mineBlock(ctx, t, pow, 0, height, &rootMiner)
+		require.Len(t, root.ShardBlockHeaders, len(pair))
+		for i, block := range pair {
+			require.Equal(t, block.Hash, root.ShardBlockHeaders[i].Hash)
+		}
+		require.Equal(t, rootMiner, root.Miner)
+		require.NotNil(t, root.CoinbaseAmount)
+		require.Equal(t, big.NewInt(reward), root.CoinbaseAmount.ToInt())
+		return root
+	}
+
+	first := minePair(a, 1)
+	root := confirm(a, 1, first)
+	b.waitForRootDelivery(ctx, t, root)
+	second := minePair(b, 2)
+	for _, cluster := range clusters {
+		for i, id := range shards {
+			cluster.waitForBlock(ctx, t, id, 2, second[i].Hash)
+			client, err := ethclient.DialContext(ctx, cluster.shardRPC[id])
+			require.NoError(t, err)
+			t.Cleanup(client.Close)
+			before, err := client.BalanceAtHash(ctx, rootMiner, first[i].Hash)
+			require.NoError(t, err)
+			require.Zero(t, before.Sign())
+			block, err := client.BlockByHash(ctx, second[i].Hash)
+			require.NoError(t, err)
+			extra, err := block.Header().QKCExtra()
+			require.NoError(t, err)
+			require.Equal(t, root.Hash, extra.PrevRootBlock)
+			balance, err := client.BalanceAtHash(ctx, rootMiner, block.Hash())
+			require.NoError(t, err)
+			if id == 110002 {
+				require.Empty(t, block.Transactions())
+				require.Zero(t, balance.Sign())
+				continue
+			}
+			require.Len(t, block.Transactions(), 1)
+			deposit := block.Transactions()[0].Deposit()
+			require.NotNil(t, deposit)
+			require.Equal(t, root.Hash, deposit.SourceBlockHash)
+			require.Zero(t, deposit.SourceLogIndex)
+			require.Equal(t, &rootMiner, deposit.To)
+			require.Equal(t, big.NewInt(reward), deposit.Value.ToBig())
+			require.Equal(t, big.NewInt(reward), balance)
+		}
+	}
+
+	third := minePair(b, 3)
+	confirm(b, 2, second)
+	last := confirm(b, 3, third)
+	a.waitForRootDelivery(ctx, t, last)
 }

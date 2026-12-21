@@ -117,7 +117,11 @@ func newE2EClusters(t *testing.T, count int, rootPoSW *params.PoSWConfig) []*e2e
 // startE2EClusters starts isolated clusters and shares a test miner across them.
 func startE2EClusters(t *testing.T, count int, rootPoSW *params.PoSWConfig) (context.Context, []*e2eCluster, *poswshard.PoSW) {
 	t.Helper()
-	clusters := newE2EClusters(t, count, rootPoSW)
+	return startConfiguredClusters(t, newE2EClusters(t, count, rootPoSW))
+}
+
+func startConfiguredClusters(t *testing.T, clusters []*e2eCluster) (context.Context, []*e2eCluster, *poswshard.PoSW) {
+	t.Helper()
 	for _, cluster := range clusters {
 		cluster.start(t)
 	}
@@ -324,6 +328,8 @@ type e2eBlock struct {
 	Timestamp         hexutil.Uint64
 	Difficulty        *hexutil.Big
 	TotalDifficulty   *hexutil.Big
+	Miner             common.Address
+	CoinbaseAmount    *hexutil.Big
 	ShardBlockHeaders []struct{ Hash common.Hash }
 }
 
@@ -493,6 +499,32 @@ func (c *e2eCluster) waitForShardBlockCommit(ctx context.Context, t *testing.T, 
 		case <-ctx.Done():
 			t.Fatalf("waiting for shard %d block %s report: %v (last RPC error: %v)", chainID, hash, ctx.Err(), err)
 		case <-ticker.C:
+		}
+	}
+}
+
+// waitForRootDelivery waits for the canonical root to reach every shard in this cluster.
+// The master's RPC can expose the root before the shards persist it and its confirmations.
+func (c *e2eCluster) waitForRootDelivery(ctx context.Context, t *testing.T, root *e2eBlock) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	c.waitForBlock(ctx, t, 0, uint64(root.Number), root.Hash)
+	key := hexutil.Encode(append([]byte("qkc_rb"), root.Hash[:]...))
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for id := range c.shardRPC {
+		for {
+			var data hexutil.Bytes
+			err := clusterRPCCall(ctx, c.shardRPC[id], &data, "debug_dbGet", key)
+			if err == nil && len(data) > 0 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("cluster %s shard %d waiting for root %d (%s): %v (last RPC error: %v)", c.dir, id, root.Number, root.Hash, ctx.Err(), err)
+			case <-ticker.C:
+			}
 		}
 	}
 }
