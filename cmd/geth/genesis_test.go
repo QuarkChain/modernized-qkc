@@ -145,7 +145,12 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 		{name: "negative balance", from: `Balance = "1000000000000000000000000"`, to: `Balance = "-1"`, want: "balance must be a nonnegative uint256"},
 		{name: "large balance", from: `Balance = "1000000000000000000000000"`, to: `Balance = "115792089237316195423570985008687907853269984665640564039457584007913129639936"`, want: "balance must be a nonnegative uint256"},
 		{name: "base fee", from: "Nonce = 0", to: "Nonce = 0\nBaseFee = \"-1\"", want: "base fee requires London"},
-		{name: "blob gas", from: "Nonce = 0", to: "Nonce = 0\nBlobGasUsed = 0", want: "blob gas fields require Cancun"},
+		{name: "zero blob gas before Cancun", from: inline, to: strings.NewReplacer(
+			"[Eth.Genesis]", "[Eth.Genesis]\nBlobGasUsed = 0",
+			"CancunTime = 0\n", "", "PragueTime = 0\n", "", "OsakaTime = 0\n", "",
+		).Replace(inline), want: "blob gas fields require Cancun"},
+		{name: "zero blob gas at Osaka", from: "Nonce = 0", to: "Nonce = 0\nBlobGasUsed = 0"},
+		{name: "nonzero blob gas at Osaka", from: "Nonce = 0", to: "Nonce = 0\nBlobGasUsed = 1", want: "blob gas fields require Cancun and must be zero"},
 		{name: "slot", from: "Nonce = 0", to: "Nonce = 0\nSlotNumber = 0", want: "slot number requires Amsterdam"},
 		{name: "merge", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nTerminalTotalDifficulty = \"0\"", want: "Ethereum Merge transition"},
 		{name: "UBT", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nEnableUBTAtGenesis = true", want: "does not support UBT"},
