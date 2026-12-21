@@ -49,6 +49,10 @@ PetersburgBlock = "0"
 IstanbulBlock = "0"
 BerlinBlock = "0"
 LondonBlock = "0"
+ShanghaiTime = 0
+CancunTime = 0
+PragueTime = 0
+OsakaTime = 0
 
 [Eth.Genesis.Config.QuarkChain]
 ConsensusType = "POW_SIMULATE"

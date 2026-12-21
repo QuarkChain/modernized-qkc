@@ -540,6 +540,14 @@ func (c *ChainConfig) Description() string {
 
 	// Create a list of forks post-merge
 	banner += "Post-Merge hard forks (timestamp based):\n"
+	if c.QuarkChain != nil {
+		for f, last := forks.Shanghai, c.LatestFork(math.MaxUint64); f <= last; f++ {
+			if ts := c.Timestamp(f); ts != nil {
+				banner += fmt.Sprintf(" - %-29s@%-10v\n", f.String()+":", *ts)
+			}
+		}
+		return banner
+	}
 	if c.ShanghaiTime != nil {
 		banner += fmt.Sprintf(" - Shanghai:                    @%-10v\n", *c.ShanghaiTime)
 	}
@@ -883,6 +891,10 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		}
 	}
 
+	// QKC keeps the Cancun header fields at zero and does not require a blob schedule.
+	if c.QuarkChain != nil && c.BlobScheduleConfig == nil {
+		return nil
+	}
 	// Check that all forks with blobs explicitly define the blob schedule configuration.
 	bsc := c.BlobScheduleConfig
 	if bsc == nil {
