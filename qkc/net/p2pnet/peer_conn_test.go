@@ -293,6 +293,15 @@ func TestPeerConnQueueLimitsDisconnectPeer(t *testing.T) {
 				}
 				synctest.Wait()
 				if limit == "bytes" {
+					root := &wire.P2PFrame{
+						ChainID: wire.RootChainID(),
+						Opcode:  byte(wire.CommandOpGetRootBlocksResponse),
+						RPCID:   1,
+						Payload: frame.Payload,
+					}
+					if err := peer.WriteFrame(root); err != nil {
+						t.Fatalf("maximum-size root response after eight shard responses: %v", err)
+					}
 					// Fill the remaining 8 MiB while the first response is still in flight.
 					broadcast := &wire.P2PFrame{
 						ChainID: big.NewInt(3),
@@ -303,7 +312,7 @@ func TestPeerConnQueueLimitsDisconnectPeer(t *testing.T) {
 						t.Fatalf("broadcast at byte limit: %v", err)
 					}
 				}
-				// A root RPC shares the capacity already occupied by shard frames.
+				// A root RPC uses the same queue as all other outbound frames.
 				if _, err := peer.SendGetRootBlocks(t.Context(), nil); !errors.Is(err, errPeerQueueFull) {
 					t.Fatalf("root RPC on full queue returned %v", err)
 				}

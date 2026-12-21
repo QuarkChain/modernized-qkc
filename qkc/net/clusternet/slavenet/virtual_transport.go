@@ -25,9 +25,13 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 )
 
-// One peer on one shard. Leave room for bursts of tips and transactions
-// alongside replies from both shard sync and root-driven backfill.
-const maxQueuedVirtualFrames = 32
+const (
+	maxQueuedVirtualFrames = 512
+
+	// Per peer on one shard: one maximum-size reply each for shard sync
+	// and root-driven backfill, plus 8 MiB for broadcasts. Count P2P headers.
+	maxQueuedVirtualBytes = 2*wire.MaxP2PFrameSize + 8*1024*1024
+)
 
 var errVirtualQueueFull = errors.New("virtual connection receive queue full")
 
@@ -35,11 +39,12 @@ type virtualTransport struct {
 	clusterPeerID uint64
 	masterConn    *MasterConn
 
-	mu      sync.Mutex
-	cond    *sync.Cond
-	queue   []*wire.ClusterFrame
-	closed  bool
-	closeCh chan struct{}
+	mu          sync.Mutex
+	cond        *sync.Cond
+	queue       []*wire.ClusterFrame
+	queuedBytes int
+	closed      bool
+	closeCh     chan struct{}
 }
 
 func newVirtualTransport(clusterPeerID uint64, masterConn *MasterConn) *virtualTransport {
@@ -66,6 +71,7 @@ func (transport *virtualTransport) ReadFrame() (wire.Frame, error) {
 	frame := transport.queue[0]
 	transport.queue[0] = nil
 	transport.queue = transport.queue[1:]
+	transport.queuedBytes -= wire.P2PFrameHeaderSize + len(frame.Payload)
 	return frame, nil
 }
 
@@ -121,6 +127,7 @@ func (transport *virtualTransport) Close() error {
 
 	transport.closed = true
 	transport.queue = nil
+	transport.queuedBytes = 0
 	close(transport.closeCh)
 	transport.cond.Broadcast()
 	return nil
@@ -137,10 +144,12 @@ func (transport *virtualTransport) receive(frame *wire.ClusterFrame) error {
 	if transport.closed {
 		return conn.ErrConnectionClosed
 	}
-	if len(transport.queue) >= maxQueuedVirtualFrames {
+	size := wire.P2PFrameHeaderSize + len(frame.Payload)
+	if len(transport.queue) >= maxQueuedVirtualFrames || transport.queuedBytes+size > maxQueuedVirtualBytes {
 		return errVirtualQueueFull
 	}
 	transport.queue = append(transport.queue, frame)
+	transport.queuedBytes += size
 	transport.cond.Signal()
 	return nil
 }

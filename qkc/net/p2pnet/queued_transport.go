@@ -26,13 +26,13 @@ import (
 )
 
 const (
-	// Both limits include the frame being written. Allow bursts of tip and
-	// transaction broadcasts while a large shard response is in flight.
+	// Both limits include the frame being written.
 	maxQueuedPeerFrames = 512
 
-	// Budget one maximum-size response per shard for an eight-shard sync,
-	// plus 8 MiB for other traffic. Sizes include headers before compression.
-	maxQueuedPeerBytes = 8*wire.MaxP2PFrameSize + 8*1024*1024
+	// Allow one maximum-size response from each of eight shards and one
+	// from the root chain, plus 8 MiB for other traffic. Sizes include
+	// headers before compression.
+	maxQueuedPeerBytes = (8+1)*wire.MaxP2PFrameSize + 8*1024*1024
 )
 
 var errPeerQueueFull = errors.New("peer send queue full")
@@ -65,7 +65,8 @@ func (t *queuedTransport) Start(onError func(error)) {
 	go t.sendLoop(onError)
 }
 
-// Close rejects new frames and interrupts any in-flight write.
+// Close rejects new frames and requests peer disconnection. An in-flight
+// devp2p write may continue until it completes or reaches its write deadline.
 func (t *queuedTransport) Close() error {
 	t.sendMu.Lock()
 	close(t.closed)
@@ -73,7 +74,8 @@ func (t *queuedTransport) Close() error {
 	return t.FrameTransport.Close()
 }
 
-// Wait returns after the writer has released all queued frames.
+// Wait blocks until the writer exits. The writer discards queued frames
+// only after any in-flight write finishes or times out.
 func (t *queuedTransport) Wait() {
 	t.writer.Wait()
 }
