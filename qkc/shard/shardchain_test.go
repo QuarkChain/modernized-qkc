@@ -798,6 +798,17 @@ func TestInsertShardBlockUnknownParent(t *testing.T) {
 	}
 }
 
+func TestInsertShardBlockCoreImportError(t *testing.T) {
+	env := newTestEnv(t)
+	block := env.makeBlocks(env.genesis, 1, env.rootGenesis, 1)[0]
+	header := block.Header()
+	header.GasLimit-- // Fail core header validation after root-reference checks.
+	err := env.sc.InsertShardBlock(block.WithSeal(header))
+	if !errors.Is(err, ErrInsertShardBlock) || errors.Is(err, ErrVerifyShardBlock) {
+		t.Fatalf("core import failure marker mismatch: %v", err)
+	}
+}
+
 // TestInsertShardBlockRootChainUninitialized checks that no block is accepted
 // before the root tip is known. Fork a is blocks in the code.
 //
@@ -892,6 +903,9 @@ func TestInsertShardBlockRootReference(t *testing.T) {
 	}
 	for _, test := range tests {
 		err := env.sc.InsertShardBlock(test.block)
+		if !errors.Is(err, ErrVerifyShardBlock) {
+			t.Errorf("%s: missing root-reference error marker: %v", test.name, err)
+		}
 		if !errors.Is(err, test.err) {
 			t.Errorf("%s: error mismatch: have %v, want %v", test.name, err, test.err)
 		}
@@ -1358,6 +1372,9 @@ func TestInsertShardBlockForkChoiceError(t *testing.T) {
 
 	fork := env.makeBlocks(env.genesis, 1, env.rootGenesis, 2)[0]
 	err := env.sc.InsertShardBlock(fork)
+	if errors.Is(err, ErrVerifyShardBlock) || errors.Is(err, ErrInsertShardBlock) {
+		t.Fatalf("fork-choice failure incorrectly marked as verification or import: %v", err)
+	}
 	if !errors.Is(err, ErrShardStateInconsistency) || !errors.Is(err, ErrUnknownConfirmedBlock) || errors.Is(err, ErrClusterStateInconsistency) {
 		t.Fatalf("missing fork-choice confirmation error mismatch: %v", err)
 	}
