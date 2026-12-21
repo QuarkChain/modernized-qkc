@@ -28,8 +28,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// E2E Case 1 — The root chain confirms blocks from both shards.
-// Only the first shard credits the root miner's reward.
+// TestRootConfirmationAndRewards checks confirmation order and payment of
+// the root miner's reward.
+//
+//  1. Confirm one block per shard and check the subsidy and taxes.
+//  2. Verify that only shard A credits the root miner.
+//  3. Confirm two pending pairs in order, one per root block.
+//
+// The closest scenario in pyquarkchain's test_cluster.py is
+// test_create_shard_at_different_height. It checks header inclusion and
+// root rewards as shards start at different root heights. Here both shards
+// start at genesis, and the header limit lets us check confirmation order.
 func TestRootConfirmationAndRewards(t *testing.T) {
 	// Limit each shard to one header. If shard A still considers A1 unconfirmed
 	// after R1, it returns only A1, so R2 cannot include A2. With [A1, A2],

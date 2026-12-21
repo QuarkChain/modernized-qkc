@@ -33,8 +33,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// E2E Case 3 — Staking lowers shard mining difficulty. A delegated signer
-// can use the staker's root discount, but the staker keeps the reward.
+// TestMiningAndPoSW checks when a staker can mine at reduced difficulty
+// on shard A and on the root chain.
+//
+//  1. Stake for both chains on shard A and delegate root signing.
+//  2. Verify that only the shard discount applies before root confirmation.
+//  3. Mine one discounted shard block and exhaust the shard quota.
+//  4. Accept the discounted root proof only with the delegate's signature.
+//  5. Verify that shard A pays the root reward to the staker.
+//  6. Verify the staker's own signature requires full root difficulty.
+//  7. Check that this block consumed the last root slot.
+//  8. Regain and use the shard discount as the window advances.
+//
+// Closest scenarios in pyquarkchain's test_cluster.py
+//
+//   - test_get_work_from_slave toggles PoSW and compares work difficulty.
+//     Here PoSW stays enabled and the test mines at both difficulties.
+//   - test_posw_on_root_chain mocks a stake for one discounted root block.
+//     Here the staker funds two slots on chain. A block mined at full
+//     difficulty with an unauthorized signature consumes the second slot.
 func TestMiningAndPoSW(t *testing.T) {
 	// Below the adjustment factor (512), base difficulty stays constant.
 	full, discounted := big.NewInt(40), big.NewInt(4) // dev DiffDivider = 10

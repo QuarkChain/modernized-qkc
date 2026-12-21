@@ -34,8 +34,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// E2E Case 4 — B executes confirmed deposits in order and uses the remaining
-// gas for a same-shard transfer. Total supply accounts for rewards and burnt fees.
+// TestCrossShardTransfers checks deposit order, gas use and total supply
+// as shard A sends three transfers to shard B.
+//
+//  1. Mine all three transfers on A and prepay gas for B.
+//  2. Verify that B credits nothing before root confirmation.
+//  3. Confirm A's block and credit the root reward on A.
+//  4. Process two deposits on B, leaving too little gas for a local transfer.
+//  5. Execute the last deposit, then the local transfer.
+//  6. Confirm the remaining blocks and check root rewards and total supply.
+//
+// Closest scenarios in pyquarkchain's test_cluster.py
+//
+//   - test_total_balance_handle_xshard_deposit queries a shard's balance
+//     with and without a root hash. Here we sum balances across both shards
+//     and include pending deposits, prepaid gas and unpaid shard taxes.
 func TestCrossShardTransfers(t *testing.T) {
 	cfg, err := config.LoadMaster("../config/dev/master.toml")
 	require.NoError(t, err)
