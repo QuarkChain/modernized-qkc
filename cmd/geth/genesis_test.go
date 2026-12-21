@@ -149,8 +149,8 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 		{name: "slot", from: "Nonce = 0", to: "Nonce = 0\nSlotNumber = 0", want: "slot number requires Amsterdam"},
 		{name: "merge", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nTerminalTotalDifficulty = \"0\"", want: "Ethereum Merge transition"},
 		{name: "UBT", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nEnableUBTAtGenesis = true", want: "does not support UBT"},
-		{name: "UBT at genesis", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nShanghaiTime = 0\nUBTTime = 0", want: "does not support UBT"},
-		{name: "future UBT", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nShanghaiTime = 0\nUBTTime = 1", want: "does not support UBT"},
+		{name: "UBT at genesis", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nUBTTime = 0", want: "does not support UBT"},
+		{name: "future UBT", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nUBTTime = 1", want: "does not support UBT"},
 		{name: "staking code", from: "Code = [96", to: "Code = [0", want: "unexpected genesis code hash"},
 		{name: "database only", from: inline, to: strings.Split(inline, "[Eth.Genesis]")[0]},
 		{name: "ethereum", from: inline, to: "[Eth.Genesis]\nDifficulty = \"0\"\n[Eth.Genesis.Config]\nChainID = \"1337\"\nTerminalTotalDifficulty = \"0\"\n"},
@@ -246,10 +246,8 @@ func TestShardGenesisUBTOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Enable Shanghai so fork ordering does not mask the QKC UBT restriction.
-	inline := strings.Replace(string(contents), `ChainID = "110001"`, "ChainID = \"110001\"\nShanghaiTime = 0", 1)
 	// Parallel tests must not share the dev slave listener port.
-	inline = strings.Replace(inline, "PrivatePort = 38000", "PrivatePort = 0", 1)
+	inline := strings.Replace(string(contents), "PrivatePort = 38000", "PrivatePort = 0", 1)
 	withoutGenesis, _, ok := strings.Cut(inline, "[Eth.Genesis]")
 	if !ok {
 		t.Fatal("example is missing the Genesis table")
