@@ -20,7 +20,6 @@ package e2e
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -35,19 +34,19 @@ import (
 // consume deposits from shard A's first block (A1). The second root block
 // (R2) arrives before C has finished applying the deposits confirmed by R1.
 func TestCrossShardDepositCursor(t *testing.T) {
-	const shardA, shardB, shardC = 110001, 110002, 110003
-	cluster := newE2EClusters(t, 1, shardC)[0]
-
+	const shardC = 110003
 	// Shard blocks keep the genesis gas limit. Deposits can use up to half
 	// of that limit, so give C room for exactly one transfer per block.
-	path := filepath.Join(cluster.dir, e2eConfigFile(shardC))
-	config := readE2EConfig(t, path)
-	genesis := config["Eth"].(map[string]any)["Genesis"].(map[string]any)
-	extra := shardGenesisExtra(t, genesis)
-	extra.XShardGasLimit = params.XShardSendGas
-	genesis["GasLimit"] = extra.XShardGasLimit * params.XShardGasLimitDivisor
-	genesis["ExtraData"] = extra.Encode()
-	writeE2EConfig(t, path, config)
+	limitC := func(id uint64, genesis, _ map[string]any) {
+		if id != shardC {
+			return
+		}
+		extra := shardGenesisExtra(t, genesis)
+		extra.XShardGasLimit = params.XShardSendGas
+		genesis["GasLimit"] = extra.XShardGasLimit * params.XShardGasLimitDivisor
+		genesis["ExtraData"] = extra.Encode()
+	}
+	cluster := newE2EClustersWithExtraShards(t, 1, []uint64{shardC}, useSimulatedMining, limitC)[0]
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -64,7 +63,8 @@ func TestCrossShardDepositCursor(t *testing.T) {
 		{shardB, recipient, 22, 1},
 		{shardC, recipient, 33, 1},
 	})
-	r1 := cluster.mineAndCheckRootBlock(ctx, t, 1, []*e2eBlock{a1, b1})
+	r1 := cluster.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{a1, b1})
+	require.Equal(t, a1.Hash, r1.ShardBlockHeaders[0].Hash, "R1 must confirm A1 before B1")
 
 	// Check the deposit and the recipient's cumulative credit on this shard.
 	// The root reference can advance while the cursor still points into R1.
@@ -83,16 +83,17 @@ func TestCrossShardDepositCursor(t *testing.T) {
 
 	// C can only take the first transfer. B takes the middle transfer
 	// from A1 and skips its own B1, finishing R1 independently of C.
-	c1 := cluster.mineBlock(ctx, t, shardC, 1)
+	c1 := cluster.mineBlock(ctx, t, nil, shardC, 1)
 	checkDeposit(shardC, c1, r1, fromA[0], 11, types.XShardCursor{RootBlockHeight: 1, ShardBlockIndex: 1})
-	b2 := cluster.mineBlock(ctx, t, shardB, 2)
+	b2 := cluster.mineBlock(ctx, t, nil, shardB, 2)
 	checkDeposit(shardB, b2, r1, fromA[1], 22, types.XShardCursor{RootBlockHeight: 2})
 
 	// R2 confirms B2 and C1 while C still has two transfers pending from R1.
 	// A1's log 2 is the second deposit for C. The cursor uses its zero-based
 	// position in C's list (1), while the deposit keeps the original log index.
-	r2 := cluster.mineAndCheckRootBlock(ctx, t, 2, []*e2eBlock{b2, c1})
-	c2 := cluster.mineBlock(ctx, t, shardC, 2)
+	r2 := cluster.mineAndCheckRootBlock(ctx, t, nil, 2, []*e2eBlock{b2, c1})
+	require.Equal(t, b2.Hash, r2.ShardBlockHeaders[0].Hash, "R2 must confirm B2 before C1")
+	c2 := cluster.mineBlock(ctx, t, nil, shardC, 2)
 	require.Equal(t, uint64(2), fromA[2].logIndex)
 	checkDeposit(shardC, c2, r2, fromA[2], 44, types.XShardCursor{
 		RootBlockHeight: 1, ShardBlockIndex: 1, XShardDepositIndex: 1,
@@ -100,6 +101,6 @@ func TestCrossShardDepositCursor(t *testing.T) {
 
 	// B1 supplies the last deposit. R2 has none for C, so the next
 	// unprocessed root is R3 even though C3 spent its entire deposit budget.
-	c3 := cluster.mineBlock(ctx, t, shardC, 3)
+	c3 := cluster.mineBlock(ctx, t, nil, shardC, 3)
 	checkDeposit(shardC, c3, r2, fromB[0], 88, types.XShardCursor{RootBlockHeight: 3})
 }
