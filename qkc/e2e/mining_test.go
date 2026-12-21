@@ -222,4 +222,18 @@ func TestMiningAndPoSW(t *testing.T) {
 	require.Equal(t, r3.Number, tip.Number)
 	require.Equal(t, sender, tip.Miner)
 	require.Equal(t, hexutil.Bytes(wrong), tip.Signature)
+
+	// 8. R3 advanced the root tip but left the shard window unchanged.
+	// Fetch fresh work for A4 and submit a seal valid only at the discount.
+	a4AfterR3 := cluster.getWork(ctx, t, shardA, sender)
+	require.Equal(t, a4.Number, a4AfterR3.Number)
+	require.Equal(t, discounted, a4AfterR3.Difficulty.ToInt())
+	nonce, mix = solve(a4AfterR3, discounted)
+	require.NoError(t, a.Client().CallContext(ctx, &accepted, "shard_submitWork", a4AfterR3.SealHash, nonce, mix))
+	require.True(t, accepted)
+
+	// A4 now occupies the staker's only slot in A5's two-block window.
+	a5 := cluster.getWork(ctx, t, shardA, sender)
+	require.Equal(t, a4.Number+1, a5.Number)
+	require.Equal(t, full, a5.Difficulty.ToInt())
 }
