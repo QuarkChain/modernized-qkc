@@ -179,8 +179,7 @@ func TestMultiClusterCrossShardTransfer(t *testing.T) {
 //  3. B mines destination block 2. On both clusters, check that it executes
 //     only the third deposit and that the recipient now has a total credit of 66 wei.
 //
-// Extends TestCluster/CrossShardTransfers from qkc/e2e/xshard_test.go
-// on the qkc-single-cluster-e2e branch.
+// Extends TestCluster/CrossShardTransfers from qkc/e2e/xshard_test.go.
 func TestMultiClusterCrossShardTransferAcrossBlocks(t *testing.T) {
 	const source, destination = 110001, 110002
 	const budget = 2 * params.XShardSendGas
