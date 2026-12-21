@@ -84,7 +84,8 @@ repository.
 
 Account 1 is the default `CoinbaseAddress` of the master and every shard. It
 receives mining rewards unless a miner passes `--coinbase <address>`. It is
-also the staking account in the [PoSW examples](#test-posw-staking).
+also the staking account in the [PoSW examples](#test-posw-staking). The
+[transaction examples](#send-transactions) send from account 2.
 
 ## Build
 
@@ -198,6 +199,142 @@ The node syncs the root chain and all six shards through the master's P2P
 connection. Compare its heights with the bootnode's using the queries in
 [Mine blocks](#mine-blocks). To add hash power, start miners on this node in
 the same way.
+
+### Serve public RPC
+
+A joined node can serve as a public RPC node, so others can connect wallets,
+query the shards, send transactions and mine through it. Before starting the
+cluster, change `[Node]` in each of the six slave TOMLs:
+
+```toml
+HTTPHost = "0.0.0.0"
+HTTPVirtualHosts = ["*"]
+HTTPCors = ["*"]
+```
+
+- `HTTPHost = "0.0.0.0"` listens on all interfaces. Open TCP ports 18545 to
+  18550 in the firewall.
+- `HTTPVirtualHosts = ["*"]` accepts requests addressed to a domain name.
+  Requests addressed to an IP address are accepted without it.
+- `HTTPCors = ["*"]` lets web pages on any origin call the RPC. Wallets such as
+  MetaMask and tools such as `cast` do not need it.
+
+`HTTPModules` keeps its default, `["eth", "net", "web3", "shard"]`, so the
+mining RPCs `shard_getWork` and `shard_submitWork` are public too. Anyone can
+then mine a shard through this node, paying the rewards to their own address:
+
+```sh
+build/bin/cluster mine --loop --rpc http://<public-ip>:18545 --coinbase <address>
+```
+
+Keep the root RPC in `master.toml` on 127.0.0.1. Users connect to
+`http://<public-ip>:18545` to `http://<public-ip>:18550` with the chain IDs in
+[Network parameters](#network-parameters). Miners on this node keep using the
+127.0.0.1 endpoints in [Mine blocks](#mine-blocks). The RPC server has no TLS,
+authentication or rate limiting, and a `shard_getWork` call with a coinbase
+the node has not served recently makes it build a new candidate block. For a
+long-running public endpoint, put an HTTPS reverse proxy with rate limiting in
+front of it.
+
+## Send transactions
+
+These examples send from account 2, so they do not affect the mining rewards
+and stakes of account 1. Each test pays 1 QKC to a new address, which starts
+with no balance even if others have run the same test.
+
+### Transfer with MetaMask
+
+MetaMask treats each shard as a separate network with its own RPC endpoint and
+chain ID. By default, shard RPC servers listen on 127.0.0.1 only. If the
+browser runs on another computer, use a node that
+[serves public RPC](#serve-public-rpc) and its address as the RPC URL. Or
+forward the port over SSH and keep the session open.
+
+```sh
+ssh -N -L 18545:127.0.0.1:18545 <user>@<node-host>
+```
+
+In MetaMask, add a network manually with these values. For another shard, use
+its port and chain ID from [Network parameters](#network-parameters).
+
+| Field | Value |
+| --- | --- |
+| Network name | Any name, for example `QKC testnet 110001` |
+| RPC URL | `http://127.0.0.1:18545` |
+| Chain ID | `110001` |
+| Currency symbol | `QKC` |
+
+Import account 2 with its private key. Its balance on the new network should
+be 1,000,000,000 QKC. Create a recipient address on the node's host.
+
+```sh
+RECIPIENT=$(cast wallet address --private-key "0x$(openssl rand -hex 32)")
+echo "$RECIPIENT"
+```
+
+Send 1 QKC to that address with the fees MetaMask suggests. The transaction
+confirms when the shard 110001 miner includes it, usually within 20 seconds.
+Then check the balance, which should be `1.000000000000000000`.
+
+```sh
+cast balance "$RECIPIENT" --ether --rpc-url http://127.0.0.1:18545
+```
+
+After a [reset](#stop-restart-and-reset), MetaMask still holds the account's
+activity and nonce from the old chain. Clear the activity and nonce data in
+MetaMask's advanced settings before sending again.
+
+### Cross-shard transfer with cast
+
+Run these steps on the node's host, in one shell. They move 1 QKC from account
+2 on shard 110001 to a new address on shard 110002. The new address starts
+with a balance of 0.
+
+```sh
+XSHARD_KEY=<account-2-private-key>
+XSHARD_TO=$(cast wallet address --private-key "0x$(openssl rand -hex 32)")
+cast balance "$XSHARD_TO" --rpc-url http://127.0.0.1:18546
+```
+
+Call the cross-shard outbox precompile at
+`0x000000000000000000000000000000514b430100` on the source shard. Its
+arguments are the destination chain ID, the recipient, the amount in wei, the
+destination gas limit, `isMove` and a data payload. The outbox accepts only
+plain transfers: the gas limit must be 9000, `isMove` must be `true` and the
+payload must be empty.
+
+The call's `--value` must cover the amount plus 9,000 gas at the
+transaction's gas price, and the outbox refunds any excess. With the fee cap
+and priority fee both at 2 gwei, the gas price is 2 gwei, so `--value` is
+1 QKC plus 18,000 gwei.
+
+```sh
+XSHARD_TX=$(cast send 0x000000000000000000000000000000514b430100 \
+  'send(uint256,address,uint256,uint64,bool,bytes)' \
+  110002 "$XSHARD_TO" 1000000000000000000 9000 true 0x \
+  --rpc-url http://127.0.0.1:18545 --private-key "$XSHARD_KEY" \
+  --gas-limit 120000 --gas-price 2gwei --priority-gas-price 2gwei \
+  --value 1000018000000000000 --async)
+echo "$XSHARD_TX"
+```
+
+`cast send` takes the nonce from the latest block. If an earlier transaction
+from the same account is still pending, including one sent from MetaMask, the
+new transaction reuses its nonce. The node then either rejects it with
+`replacement transaction underpriced` or replaces the pending one. Wait for
+each transaction to confirm before sending the next.
+
+Shard 110001 includes the transaction within a few blocks. Shard 110002
+credits the recipient after a root block confirms the source block, usually
+within one to two minutes. Repeat these queries until the receipt status
+reports success (`true` in recent Foundry versions) and the balance is
+`1.000000000000000000`. Until shard 110001 mines the transaction, the receipt
+query reports an error such as `tx not found`.
+
+```sh
+cast receipt "$XSHARD_TX" status --async --rpc-url http://127.0.0.1:18545
+cast balance "$XSHARD_TO" --ether --rpc-url http://127.0.0.1:18546
+```
 
 ## Test PoSW staking
 
