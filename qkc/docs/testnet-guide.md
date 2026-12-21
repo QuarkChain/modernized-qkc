@@ -140,11 +140,12 @@ one root miner and one miner per shard.
 ```sh
 mkdir -p qkc-data/testnet/miners
 build/bin/cluster mine --root --loop --rpc http://127.0.0.1:18391 \
-  > qkc-data/testnet/miners/root.log 2>&1 &
+  < /dev/null > qkc-data/testnet/miners/root.log 2>&1 &
 for port in 18545 18546 18547 18548 18549 18550; do
   build/bin/cluster mine --loop --rpc "http://127.0.0.1:$port" \
-    > "qkc-data/testnet/miners/$port.log" 2>&1 &
+    < /dev/null > "qkc-data/testnet/miners/$port.log" 2>&1 &
 done
+tail -F qkc-data/testnet/miners/*.log
 ```
 
 Each miner logs `accepted: number=...` for every block it mines. To stop the
@@ -261,7 +262,7 @@ the shell that started it) and restart it with the staking key.
 
 ```sh
 build/bin/cluster mine --root --loop --rpc http://127.0.0.1:18391 \
-  --privateKey "$STAKER_KEY" > qkc-data/testnet/miners/root.log 2>&1 &
+  --privateKey "$STAKER_KEY" < /dev/null > qkc-data/testnet/miners/root.log 2>&1 &
 ```
 
 Stake 20,000,000 QKC, which covers 20 root blocks per 512-block window. The
