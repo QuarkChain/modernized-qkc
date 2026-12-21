@@ -114,31 +114,132 @@ func TestPeerConnQueuedFramesPreserveOrder(t *testing.T) {
 		peer, remote := rawPeer(t)
 		peer.Start()
 		peer.Start()
-		for index := range 8 {
-			frame := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: uint64(index + 1), Payload: []byte{byte(index)}}
-			if err := peer.EnqueueFrame(frame); err != nil {
+		// Hold the first shard write in MsgPipe until all sends have returned.
+		for i := range 4 {
+			frame := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: uint64(i + 1), Payload: []byte{byte(i)}}
+			if err := peer.WriteFrame(frame); err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.SendNewTip(&qkctypes.RootBlockHeader{Number: uint32(i + 1)}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		transport := &Transport{rw: remote}
-		for index := range 8 {
-			value, err := transport.ReadFrame()
+		for i := range 4 {
+			shard, err := transport.ReadFrame()
 			if err != nil {
 				t.Fatal(err)
 			}
-			frame := value.(*wire.P2PFrame)
-			if frame.ChainID.Cmp(big.NewInt(3)) != 0 || frame.Opcode != byte(wire.CommandOpGetShardHeadersResponse) || frame.RPCID != uint64(index+1) || !bytes.Equal(frame.Payload, []byte{byte(index)}) {
-				t.Fatalf("altered or reordered frame: %+v", frame)
+			if shard.(*wire.P2PFrame).ChainID.Cmp(big.NewInt(3)) != 0 || shard.GetOpcode() != byte(wire.CommandOpGetShardHeadersResponse) ||
+				shard.GetRPCID() != uint64(i+1) || !bytes.Equal(shard.GetPayload(), []byte{byte(i)}) {
+				t.Fatalf("altered or reordered shard frame: %+v", shard)
+			}
+			tip, err := transport.ReadFrame()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tip.(*wire.P2PFrame).ChainID.Sign() != 0 || tip.GetOpcode() != byte(wire.CommandOpNewTip) || tip.GetRPCID() != 0 {
+				t.Fatalf("unexpected root tip: %+v", tip)
+			}
+		}
+	})
+}
+
+type delayedWriteExit struct {
+	p2p.MsgReadWriter
+	release <-chan struct{}
+}
+
+func (rw delayedWriteExit) WriteMsg(msg p2p.Msg) error {
+	err := rw.MsgReadWriter.WriteMsg(msg)
+	if err != nil {
+		<-rw.release // Simulate cleanup after Close interrupted the write.
+	}
+	return err
+}
+
+func TestQueuedTransportShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local, remote := p2p.MsgPipe()
+		defer remote.Close()
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		transport := newQueuedTransport(&Transport{
+			remote: testPeerConfig(local, 1).Remote,
+			rw:     delayedWriteExit{local, release},
+		})
+		c := conn.NewBaseConn(conn.Config{Transport: transport})
+		c.Start()
+		defer c.Close()
+		frame := &wire.P2PFrame{ChainID: big.NewInt(1)}
+		if err := c.WriteFrame(frame); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&Transport{rw: remote}).ReadFrame(); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if transport.sendBytes != 0 || transport.sendCount != 0 || len(transport.sendQueue) != 0 {
+			t.Fatal("sent frames still consume queue capacity")
+		}
+
+		// Leave one frame in flight and another waiting behind it.
+		for range 2 {
+			if err := c.WriteFrame(frame); err != nil {
+				t.Fatal(err)
 			}
 		}
 		synctest.Wait()
-		peer.sendMu.Lock()
-		remaining := peer.sendBytes + peer.sendCount
-		peer.sendMu.Unlock()
-		if remaining != 0 {
-			t.Fatal("sent frames still consume queue capacity")
+		if transport.sendCount != 2 || transport.sendBytes != 2*wire.P2PFrameHeaderSize || len(transport.sendQueue) != 1 {
+			t.Fatal("queue limits must include the in-flight frame")
+		}
+		c.Close()
+		waited := make(chan struct{})
+		go func() { c.WaitHandlers(); close(waited) }()
+		synctest.Wait()
+		select {
+		case <-waited:
+			t.Fatal("WaitHandlers returned while the writer was still running")
+		default:
+		}
+		unblock()
+		await(t, waited)
+		if transport.sendBytes != 0 || transport.sendCount != 0 || len(transport.sendQueue) != 0 {
+			t.Fatal("closed transport retained queued frames")
 		}
 	})
+}
+
+type failingPeerRW struct {
+	p2p.MsgReadWriter
+	panicOnWrite bool
+}
+
+func (rw failingPeerRW) WriteMsg(p2p.Msg) error {
+	if rw.panicOnWrite {
+		panic("write failed")
+	}
+	return io.ErrClosedPipe
+}
+
+func TestPeerConnWriterFailureWakesRPC(t *testing.T) {
+	for _, panicOnWrite := range []bool{false, true} {
+		t.Run(fmt.Sprintf("panic=%t", panicOnWrite), func(t *testing.T) {
+			local, remote := p2p.MsgPipe()
+			defer remote.Close()
+			cfg := testPeerConfig(local, 1)
+			cfg.ReadWriter = failingPeerRW{local, panicOnWrite}
+			peer := newTestPeer(t, cfg)
+			peer.Start()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if _, err := peer.SendGetRootBlocks(ctx, nil); !errors.Is(err, conn.ErrConnectionClosed) {
+				t.Fatalf("pending RPC returned %v", err)
+			}
+			peer.WaitHandlers()
+		})
+	}
 }
 
 func TestPeerConnCloseBeforeStart(t *testing.T) {
@@ -186,7 +287,7 @@ func TestPeerConnQueueLimitsDisconnectPeer(t *testing.T) {
 					count = 8
 				}
 				for i := range count {
-					if err := peer.EnqueueFrame(frame); err != nil {
+					if err := peer.WriteFrame(frame); err != nil {
 						t.Fatalf("enqueue frame %d: %v", i+1, err)
 					}
 				}
@@ -198,21 +299,18 @@ func TestPeerConnQueueLimitsDisconnectPeer(t *testing.T) {
 						Opcode:  byte(wire.CommandOpNewTransactions),
 						Payload: frame.Payload[:8*1024*1024-wire.P2PFrameHeaderSize],
 					}
-					if err := peer.EnqueueFrame(broadcast); err != nil {
+					if err := peer.WriteFrame(broadcast); err != nil {
 						t.Fatalf("broadcast at byte limit: %v", err)
 					}
-					frame = &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpNewTip)}
 				}
-				if err := peer.EnqueueFrame(frame); !errors.Is(err, errPeerQueueFull) {
-					t.Fatalf("overflow returned %v", err)
+				// A root RPC shares the capacity already occupied by shard frames.
+				if _, err := peer.SendGetRootBlocks(t.Context(), nil); !errors.Is(err, errPeerQueueFull) {
+					t.Fatalf("root RPC on full queue returned %v", err)
 				}
 				if !peer.IsClosed() {
 					t.Fatal("overflow did not close peer")
 				}
 				peer.WaitHandlers()
-				if peer.sendBytes != 0 || peer.sendCount != 0 || len(peer.sendQueue) != 0 {
-					t.Fatal("closed peer retained queued frames")
-				}
 			})
 		})
 	}
@@ -222,24 +320,24 @@ func TestPeerConnQueueRejectsInvalidAndInactiveFrames(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		peer, _ := rawPeer(t)
 		frame := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpNewTransactions)}
-		if err := peer.EnqueueFrame(frame); err == nil {
+		if err := peer.WriteFrame(frame); err == nil {
 			t.Fatal("unstarted peer accepted frame")
 		}
 		peer.Start()
 		for _, invalid := range []*wire.P2PFrame{nil, {}, {ChainID: big.NewInt(-1)}, {ChainID: new(big.Int).Lsh(big.NewInt(1), 256)}, {ChainID: big.NewInt(3), Payload: make([]byte, wire.MaxP2PPayloadLen+1)}} {
-			if err := peer.EnqueueFrame(invalid); !errors.Is(err, wire.ErrInvalidFrame) {
+			if err := peer.WriteFrame(invalid); !errors.Is(err, wire.ErrInvalidFrame) {
 				t.Fatalf("invalid frame returned %v", err)
 			}
 		}
 		if !peer.IsActive() {
 			t.Fatal("invalid local input closed peer")
 		}
-		if err := peer.EnqueueFrame(&wire.P2PFrame{ChainID: big.NewInt(3), Payload: make([]byte, wire.MaxP2PPayloadLen)}); err != nil {
+		if err := peer.WriteFrame(&wire.P2PFrame{ChainID: big.NewInt(3), Payload: make([]byte, wire.MaxP2PPayloadLen)}); err != nil {
 			t.Fatalf("maximum-size protocol frame rejected: %v", err)
 		}
 		peer.Close()
 		peer.WaitHandlers()
-		if err := peer.EnqueueFrame(frame); err == nil {
+		if err := peer.WriteFrame(frame); err == nil {
 			t.Fatal("closed peer accepted frame")
 		}
 	})
@@ -359,16 +457,13 @@ func TestPeerIngressRootAndShards(t *testing.T) {
 		}
 		unblock()
 		synctest.Wait()
-		if len(written) != 0 {
-			t.Fatal("reader advanced before the root reply was written")
-		}
-		if reply, err := transport.ReadFrame(); err != nil || reply.GetOpcode() != byte(wire.CommandOpGetRootBlocksResponse) {
-			t.Fatalf("root reply: %v, %v", reply, err)
-		}
 		if err := await(t, written); err != nil {
 			t.Fatal(err)
 		}
 		await(t, forwarded).check(t, 1, next)
+		if reply, err := transport.ReadFrame(); err != nil || reply.GetOpcode() != byte(wire.CommandOpGetRootBlocksResponse) {
+			t.Fatalf("root reply: %v, %v", reply, err)
+		}
 
 		// Consecutive requests on each shard need no acknowledgement from the slave.
 		for i := int64(1); i <= 8; i++ {
@@ -863,13 +958,13 @@ func TestGetHTransportRoundTrip(t *testing.T) {
 	}
 	first, second := await(t, peers), await(t, peers)
 	frame := &wire.P2PFrame{ChainID: big.NewInt(10001), Opcode: byte(wire.CommandOpGetShardHeadersRequest), RPCID: 19, Payload: []byte{0xff, 0x00}}
-	if err := first.EnqueueFrame(frame); err != nil {
+	if err := first.WriteFrame(frame); err != nil {
 		t.Fatal(err)
 	}
 	received := await(t, frames)
 	received.check(t, second.ClusterPeerID(), frame)
 	response := &wire.P2PFrame{ChainID: frame.ChainID, Opcode: byte(wire.CommandOpGetShardHeadersResponse), RPCID: frame.RPCID, Payload: []byte{0xff}}
-	if err := second.EnqueueFrame(response); err != nil {
+	if err := second.WriteFrame(response); err != nil {
 		t.Fatal(err)
 	}
 	received = await(t, frames)
