@@ -49,7 +49,8 @@ func setTestPoSWRules(rules map[string]any, enabled bool) {
 	rules["WindowSize"] = 2
 }
 
-// TestMultiClusterShardPoSW covers test_get_work_from_slave in pyquarkchain's test_cluster.py.
+// TestMultiClusterShardPoSW checks that A and B agree on the staker's shard
+// mining difficulty as blocks enter and leave the two-block window.
 //
 //  1. A locks the same stake on shards 110001 (PoSW disabled) and 110002 (enabled).
 //  2. Once B syncs the stake, query both clusters. Only the enabled shard
@@ -57,6 +58,8 @@ func setTestPoSWRules(rules map[string]any, enabled bool) {
 //  3. B mines with the discount. After A syncs the block, both clusters must
 //     offer full difficulty again because the staker used its one slot.
 //  4. After another miner produces block 3, both clusters offer the discount again.
+//
+// Covers test_get_work_from_slave in pyquarkchain's test_cluster.py.
 func TestMultiClusterShardPoSW(t *testing.T) {
 	const disabled, enabled = 110001, 110002
 	const baseDifficulty = 100
@@ -104,15 +107,19 @@ func TestMultiClusterShardPoSW(t *testing.T) {
 	}
 }
 
-// TestMultiClusterRootPoSW covers test_posw_on_root_chain in pyquarkchain's test_cluster.py.
+// TestMultiClusterRootPoSW checks that root mining at discounted difficulty
+// requires the authorized signer and that both clusters enforce the staker's quota.
 //
 //  1. A locks one root mining slot on shard 110001 and sets a separate signer.
 //     The discount becomes available after root block 2 confirms the deposit.
 //  2. On B, submit the same discounted work unsigned, signed by the staker,
-//     and signed by the authorized signer. Only the last submission reaches A.
+//     and signed by the authorized signer. B rejects the first two submissions,
+//     accepts the third, and A syncs the resulting root block.
 //  3. Both clusters report the quota is exhausted. Even the authorized signer
 //     cannot use the discount again, but ordinary full-difficulty mining succeeds.
 //  4. After another miner produces block 5, both clusters offer the discount again.
+//
+// Covers test_posw_on_root_chain in pyquarkchain's test_cluster.py.
 func TestMultiClusterRootPoSW(t *testing.T) {
 	const stakingChain = 110001
 	clusters := newE2EClusters(t, 2)
