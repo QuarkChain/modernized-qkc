@@ -461,8 +461,7 @@ func TestMultiClusterShardRewindOnRootReorg(t *testing.T) {
 //     height-2 headers in shard order and root 3 confirms the height-3 pair.
 //     A then syncs root 3.
 //
-// Extends TestCluster/RootConfirmationAndRewards from qkc/e2e/root_test.go
-// on the qkc-single-cluster-e2e branch.
+// Extends TestCluster/RootConfirmationAndRewards from qkc/e2e/root_test.go.
 func TestMultiClusterRootConfirmationAndRewards(t *testing.T) {
 	clusters := newE2EClusters(t, 2, nil)
 	shards := []uint64{110001, 110002}
