@@ -14,18 +14,15 @@
 // You should have received a copy of the GNU Lesser General Public License
 // along with the quarkchain library. If not, see <http://www.gnu.org/licenses/>.
 
-//go:build e2e
+//go:build unix
 
 package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"math/big"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
@@ -39,25 +36,32 @@ import (
 
 // E2E Case 4 — B executes confirmed deposits in order and uses the remaining
 // gas for a same-shard transfer. Total supply accounts for rewards and burnt fees.
-func testCrossShardTransfers(t *testing.T, binDir string) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
+func TestCrossShardTransfers(t *testing.T) {
 	cfg, err := config.LoadMaster("../config/dev/master.toml")
 	require.NoError(t, err)
 	const budget uint64 = 18_000
-	root, a, b, _ := startCluster(t, ctx, binDir, func(file string, settings map[string]string) {
-		if file != "slave-110002.toml" {
+	ctx, cluster := startSingleCluster(t, func(id uint64, genesis, _ map[string]any) {
+		if id != shardB {
 			return
 		}
-		// The genesis header also commits to the cross-shard gas limit.
+		// Shard blocks inherit the genesis gas limit. The genesis header
+		// commits to the portion reserved for cross-shard deposits.
 		extra, err := types.DecodeQKCExtra(cfg.Slaves[1].Genesis.ExtraData)
 		require.NoError(t, err)
 		extra.XShardGasLimit = budget
-		data, err := json.Marshal([types.QKCExtraSize]byte(extra.Encode()))
-		require.NoError(t, err)
-		settings["ExtraData"] = string(data)
-		settings["GasLimit"] = strconv.FormatUint(budget*params.XShardGasLimitDivisor, 10)
+		genesis["ExtraData"] = extra.Encode()
+		genesis["GasLimit"] = budget * params.XShardGasLimitDivisor
 	})
+	a := cluster.shardClient(ctx, t, shardA)
+	b := cluster.shardClient(ctx, t, shardB)
+	clients := map[uint64]*ethclient.Client{shardA: a, shardB: b}
+	mineShard := func(id, height uint64) *types.Block {
+		t.Helper()
+		block := cluster.mineBlock(ctx, t, nil, id, height)
+		mined, err := clients[id].BlockByHash(ctx, block.Hash)
+		require.NoError(t, err)
+		return mined
+	}
 	recipient := common.Address{0xbe}
 	rootMiner := common.Address{0x11}
 	amounts := []int64{11, 22, 33}
@@ -70,7 +74,7 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 		sendToB(t, ctx, a, uint64(i), recipient, amount)
 		value += amount
 	}
-	a1 := mineShard(t, ctx, a, 1)
+	a1 := mineShard(shardA, 1)
 	require.Len(t, a1.Transactions(), len(amounts))
 	receipts, err := a.BlockReceipts(ctx, rpc.BlockNumberOrHashWithHash(a1.Hash(), false))
 	require.NoError(t, err)
@@ -99,7 +103,7 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 		require.NoError(t, err)
 		require.Zerof(t, balance.Cmp(big.NewInt(want)), "balance at B%d = %s wei, want %d", block.NumberU64(), balance, want)
 	}
-	b1 := mineShard(t, ctx, b, 1)
+	b1 := mineShard(shardB, 1)
 	require.Empty(t, b1.Transactions())
 	checkBalance(b1, 0)
 
@@ -145,15 +149,10 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 	checkSupply(0, 2*shardShare-a1Burn, a1Tax)
 
 	// 3. R1 confirms A1. A2 credits the root subsidy and A1's tax.
-	mine(t, ctx, root, "root", rootMiner)
-	var r1 struct {
-		Hash              common.Hash
-		ShardBlockHeaders []struct{ Hash common.Hash }
-	}
-	require.NoError(t, root.CallContext(ctx, &r1, "root_getBlockByNumber", "0x1"))
+	r1 := cluster.mineBlock(ctx, t, nil, 0, 1, rootMiner)
 	require.Contains(t, r1.ShardBlockHeaders, struct{ Hash common.Hash }{a1.Hash()})
-	a2 := mineShard(t, ctx, a, 2)
-	reward, err := a.BalanceAtHash(ctx, rootMiner, a2.Hash())
+	a2 := cluster.mineBlock(ctx, t, nil, shardA, 2)
+	reward, err := a.BalanceAtHash(ctx, rootMiner, a2.Hash)
 	require.NoError(t, err)
 	require.Equal(t, big.NewInt(rootSubsidy+a1Tax), reward)
 	netIssued := 4*shardShare + rootSubsidy - a1Burn // A1, A2 and R1
@@ -183,12 +182,12 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 	}
 
 	// 4. B2's two deposits leave only 18,000 gas for the 21,000-gas transfer.
-	local := signTx(t, 110002, &types.DynamicFeeTx{
+	local := signTx(t, shardB, &types.DynamicFeeTx{
 		To: &recipient, Value: big.NewInt(42), Gas: params.TxGas,
 		GasFeeCap: big.NewInt(3 * params.GWei), GasTipCap: big.NewInt(params.GWei),
 	})
 	sendTx(t, ctx, b, local)
-	b2 := mineShard(t, ctx, b, 2)
+	b2 := mineShard(shardB, 2)
 	checkDeposits(b2, 0, 2)
 	require.Equal(t, budget, b2.GasUsed())
 	require.Less(t, b2.GasLimit()-b2.GasUsed(), local.Gas())
@@ -196,7 +195,7 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 	checkSupply(2, netIssued, shardShare+(depositFees[0]+depositFees[1])/2)
 
 	// 5. B3 uses the remaining gas for the transfer after the last deposit.
-	b3 := mineShard(t, ctx, b, 3)
+	b3 := mineShard(shardB, 3)
 	checkDeposits(b3, 2, 1)
 	require.Equal(t, local.Hash(), b3.Transactions()[1].Hash())
 	require.Equal(t, params.XShardSendGas+params.TxGas, b3.GasUsed())
@@ -213,30 +212,29 @@ func testCrossShardTransfers(t *testing.T, binDir string) {
 
 	// 6. B3 can be newer than R2. By R3 both B blocks and A2 are confirmed.
 	// A3 must credit both root subsidies and all the pending tax.
-	mine(t, ctx, root, "root", rootMiner)
-	mine(t, ctx, root, "root", rootMiner)
-	a3 := mineShard(t, ctx, a, 3)
-	paid, err := a.BalanceAtHash(ctx, rootMiner, a3.Hash())
+	cluster.mineBlock(ctx, t, nil, 0, 2, rootMiner)
+	cluster.mineBlock(ctx, t, nil, 0, 3, rootMiner)
+	a3 := cluster.mineBlock(ctx, t, nil, shardA, 3)
+	paid, err := a.BalanceAtHash(ctx, rootMiner, a3.Hash)
 	require.NoError(t, err)
 	require.Equal(t, big.NewInt(2*rootSubsidy+pendingTax), new(big.Int).Sub(paid, reward))
 	checkSupply(len(amounts), netIssued+2*rootSubsidy+2*shardShare, shardShare) // Only A3's tax remains.
 }
 
 // sendToB submits an Outbox move from the dev preset's second funded account.
-func sendToB(t *testing.T, ctx context.Context, a *ethclient.Client, nonce uint64, to common.Address, amount int64) common.Hash {
+func sendToB(t *testing.T, ctx context.Context, a *ethclient.Client, nonce uint64, to common.Address, amount int64) {
 	t.Helper()
 	outbox, err := abi.JSON(strings.NewReader(`[{"type":"function","name":"send","inputs":[
 		{"type":"uint256"},{"type":"address"},{"type":"uint256"},{"type":"uint64"},{"type":"bool"},{"type":"bytes"}]}]`))
 	require.NoError(t, err)
-	data, err := outbox.Pack("send", big.NewInt(110002), to, big.NewInt(amount), params.XShardSendGas, true, []byte{})
+	data, err := outbox.Pack("send", big.NewInt(shardB), to, big.NewInt(amount), params.XShardSendGas, true, []byte{})
 	require.NoError(t, err)
 	// Prepay B's gas at the fee cap to cover any valid execution price.
 	const feeCap = 3 * params.GWei
-	tx := signTx(t, 110001, &types.DynamicFeeTx{
+	tx := signTx(t, shardA, &types.DynamicFeeTx{
 		Nonce: nonce, To: &params.XShardOutboxAddress, Data: data, Gas: 120_000,
 		GasFeeCap: big.NewInt(feeCap), GasTipCap: big.NewInt(params.GWei),
 		Value: big.NewInt(amount + int64(params.XShardSendGas)*feeCap),
 	})
 	sendTx(t, ctx, a, tx)
-	return tx.Hash()
 }
