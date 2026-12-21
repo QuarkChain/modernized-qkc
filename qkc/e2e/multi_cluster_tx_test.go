@@ -21,6 +21,7 @@ package e2e
 import (
 	"context"
 	"math/big"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/miner"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
@@ -40,7 +42,11 @@ import (
 // any extraChainIDs. It connects B to A and waits for B to sync A's first root block.
 func startTwoConnectedClusters(t *testing.T, extraChainIDs ...uint64) (context.Context, *e2eCluster, *e2eCluster, *poswshard.PoSW) {
 	t.Helper()
-	clusters := newE2EClusters(t, 2, extraChainIDs...)
+	return startConnectedPair(t, newE2EClusters(t, 2, extraChainIDs...))
+}
+
+func startConnectedPair(t *testing.T, clusters []*e2eCluster) (context.Context, *e2eCluster, *e2eCluster, *poswshard.PoSW) {
+	t.Helper()
 	a, b := clusters[0], clusters[1]
 	a.start(t)
 	b.start(t)
@@ -160,6 +166,51 @@ func TestMultiClusterCrossShardTransfer(t *testing.T) {
 	destAfter := b.mineBlock(ctx, t, pow, destination, 2)
 	for _, cluster := range []*e2eCluster{a, b} {
 		cluster.checkBlockDeposits(ctx, t, destination, destAfter, transfer.recipient, transfer.amount, fork.deposits...)
+	}
+}
+
+// TestMultiClusterCrossShardTransferAcrossBlocks checks that B resumes deposit
+// execution at the correct source log after importing A's destination block.
+//
+//  1. Limit shard 110002 to two deposits per block. On shard 110001, A mines
+//     transfers of 11, 22 and 33 wei to one recipient and confirms them in root 2.
+//  2. After B syncs root 2, A mines block 1 on shard 110002. On both clusters,
+//     check that it executes the first two deposits in order and credits 33 wei.
+//  3. B mines destination block 2. On both clusters, check that it executes
+//     only the third deposit and that the recipient now has a total credit of 66 wei.
+//
+// Extends TestCluster/CrossShardTransfers from qkc/e2e/xshard_test.go
+// on the qkc-single-cluster-e2e branch.
+func TestMultiClusterCrossShardTransferAcrossBlocks(t *testing.T) {
+	const source, destination = 110001, 110002
+	const budget = 2 * params.XShardSendGas
+	clusters := newE2EClusters(t, 2)
+	for _, cluster := range clusters {
+		path := filepath.Join(cluster.dir, e2eConfigFile(destination))
+		cfg := readE2EConfig(t, path)
+		eth := cfg["Eth"].(map[string]any)
+		genesis := eth["Genesis"].(map[string]any)
+		extra := decodeGenesisExtra(t, genesis["ExtraData"])
+		extra.XShardGasLimit = budget
+		genesis["ExtraData"] = extra.Encode()
+		gasLimit := budget * params.XShardGasLimitDivisor
+		genesis["GasLimit"] = gasLimit
+		eth["Miner"] = map[string]any{"GasCeil": gasLimit, "Recommit": int64(miner.DefaultConfig.Recommit)}
+		writeE2EConfig(t, path, cfg)
+	}
+	ctx, a, b, pow := startConnectedPair(t, clusters)
+	recipient := common.HexToAddress("0xcafe")
+	transfers := []crossShardTransfer{{destination, recipient, 11, 1}, {destination, recipient, 22, 1}, {destination, recipient, 33, 1}}
+	sourceBlock, deposits := a.mineBlockWithCrossShardTransfers(ctx, t, pow, source, 1, utils.DeveloperKey, transfers)
+	root := a.mineAndCheckRootBlock(ctx, t, pow, 2, []*e2eBlock{sourceBlock})
+	b.waitForRootDelivery(ctx, t, root)
+	first := a.mineBlock(ctx, t, pow, destination, 1)
+	for _, cluster := range clusters {
+		cluster.checkBlockDeposits(ctx, t, destination, first, recipient, 11+22, deposits[:2]...)
+	}
+	second := b.mineBlock(ctx, t, pow, destination, 2)
+	for _, cluster := range clusters {
+		cluster.checkBlockDeposits(ctx, t, destination, second, recipient, 11+22+33, deposits[2])
 	}
 }
 

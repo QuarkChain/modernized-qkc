@@ -238,6 +238,22 @@ func appendShardChainIDs(shard map[string]any, extraChainIDs []uint64) {
 	rules["ChainIDs"] = ids
 }
 
+func decodeGenesisExtra(t *testing.T, rawBytes any) *types.QKCExtra {
+	t.Helper()
+	// TOML stores ExtraData as an array of integers. Decode the genesis header
+	// fields before changing the test configuration.
+	raw := rawBytes.([]any)
+	data := make([]byte, len(raw))
+	for i, value := range raw {
+		n := value.(int64)
+		require.True(t, n >= 0 && n <= 255, "invalid genesis byte %d", n)
+		data[i] = byte(n)
+	}
+	extra, err := types.DecodeQKCExtra(data)
+	require.NoError(t, err)
+	return extra
+}
+
 // generateExtraShardConfigs clones the slave template once per extra chain ID
 // and returns the temporary directory containing the generated files.
 func generateExtraShardConfigs(t *testing.T, templateFile string, extraChainIDs []uint64) string {
@@ -247,17 +263,7 @@ func generateExtraShardConfigs(t *testing.T, templateFile string, extraChainIDs 
 	appendShardChainIDs(shard, extraChainIDs)
 	genesis := shard["Eth"].(map[string]any)["Genesis"].(map[string]any)
 	config := genesis["Config"].(map[string]any)
-	// TOML stores ExtraData as an array of integers. Decode the genesis header
-	// fields once so each clone can replace the embedded chain ID.
-	raw := genesis["ExtraData"].([]any)
-	data := make([]byte, len(raw))
-	for i, value := range raw {
-		n := value.(int64)
-		require.True(t, n >= 0 && n <= 255, "invalid genesis byte %d", n)
-		data[i] = byte(n)
-	}
-	extra, err := types.DecodeQKCExtra(data)
-	require.NoError(t, err)
+	extra := decodeGenesisExtra(t, genesis["ExtraData"])
 
 	// The local ChainID must match the one in the genesis header.
 	for _, id := range extraChainIDs {
