@@ -30,9 +30,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCrossShardDepositCursor checks that shards B and C independently
-// consume deposits from shard A's first block (A1). The second root block
-// (R2) arrives before C has finished applying the deposits confirmed by R1.
+// TestCrossShardDepositCursor checks that shards B and C advance their
+// deposit cursors independently as the root chain advances.
+//
+//  1. Mine B's block before A's and confirm both in the opposite order.
+//  2. Credit C with 11 wei and B with 22 wei. Only B finishes the first root.
+//  3. Mine the next root block and resume on C with 33 wei from A.
+//  4. Credit C with 44 wei from B and check its final balance of 88 wei.
+//
+// Closest scenarios in pyquarkchain's test_cluster.py
+//
+//   - test_broadcast_cross_shard_transactions_1x2 sends one transfer to each
+//     destination. Here A sends a transfer to B between two transfers to C.
+//   - test_broadcast_cross_shard_transactions_2x1 credits three deposits in
+//     one block. Here C's gas limit allows only one deposit per block, so C
+//     must resume processing the first root after the next root arrives.
 func TestCrossShardDepositCursor(t *testing.T) {
 	const shardC = 110003
 	// Shard blocks keep the genesis gas limit. Deposits can use up to half
@@ -52,8 +64,9 @@ func TestCrossShardDepositCursor(t *testing.T) {
 	defer cancel()
 	cluster.start(t)
 
-	// Mine B1 first. R1 orders the headers by chain ID, so C must apply
-	// both transfers from A1 before the earlier transfer from B1.
+	// 1. Mine shard B's first block (B1) before shard A's (A1). The first
+	// root block (R1) orders headers by chain ID, so C must apply both
+	// transfers from A1 before the earlier transfer from B1.
 	recipient := common.HexToAddress("0xcafe")
 	b1, fromB := cluster.mineBlockWithCrossShardTransfers(ctx, t, shardB, 1, utils.DeveloperKey, []crossShardTransfer{
 		{shardC, recipient, 44, 1},
@@ -81,16 +94,17 @@ func TestCrossShardDepositCursor(t *testing.T) {
 		require.Equal(t, cursor, extra.Cursor, "shard %d block %d", shard, block.Number)
 	}
 
-	// C can only take the first transfer. B takes the middle transfer
-	// from A1 and skips its own B1, finishing R1 independently of C.
+	// 2. C's first block (C1) has room for just the first deposit. B's next
+	// block (B2) takes the middle transfer from A1 and skips B1 because it
+	// came from B. B finishes R1 while C still has two deposits pending.
 	c1 := cluster.mineBlock(ctx, t, nil, shardC, 1)
 	checkDeposit(shardC, c1, r1, fromA[0], 11, types.XShardCursor{RootBlockHeight: 1, ShardBlockIndex: 1})
 	b2 := cluster.mineBlock(ctx, t, nil, shardB, 2)
 	checkDeposit(shardB, b2, r1, fromA[1], 22, types.XShardCursor{RootBlockHeight: 2})
 
-	// R2 confirms B2 and C1 while C still has two transfers pending from R1.
-	// A1's log 2 is the second deposit for C. The cursor uses its zero-based
-	// position in C's list (1), while the deposit keeps the original log index.
+	// 3. The second root block (R2) confirms B2 and C1. C's next block (C2)
+	// references R2 but resumes at A1's log 2 in R1. The deposit keeps log
+	// index 2, while the cursor records its index in C's deposit list (1).
 	r2 := cluster.mineAndCheckRootBlock(ctx, t, nil, 2, []*e2eBlock{b2, c1})
 	require.Equal(t, b2.Hash, r2.ShardBlockHeaders[0].Hash, "R2 must confirm B2 before C1")
 	c2 := cluster.mineBlock(ctx, t, nil, shardC, 2)
@@ -99,8 +113,8 @@ func TestCrossShardDepositCursor(t *testing.T) {
 		RootBlockHeight: 1, ShardBlockIndex: 1, XShardDepositIndex: 1,
 	})
 
-	// B1 supplies the last deposit. R2 has none for C, so the next
-	// unprocessed root is R3 even though C3 spent its entire deposit budget.
+	// 4. C's third block spends its entire deposit budget on B1's transfer.
+	// R2 has no deposits for C, so the cursor advances to root height 3.
 	c3 := cluster.mineBlock(ctx, t, nil, shardC, 3)
 	checkDeposit(shardC, c3, r2, fromB[0], 88, types.XShardCursor{RootBlockHeight: 3})
 }
