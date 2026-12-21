@@ -254,3 +254,60 @@ func TestMiningAndPoSW(t *testing.T) {
 	require.Equal(t, a4.Number+1, a5.Number)
 	require.Equal(t, full, a5.Difficulty.ToInt())
 }
+
+// TestShardWorkAfterRootAdvance checks when an outstanding shard candidate
+// becomes stale and which deposits its root reference allows it to include.
+//
+//  1. Request work on B before and after a root confirms a transfer from A.
+//  2. Submit the earlier work and verify that B has not paid the deposit.
+//  3. Reject the competing candidate after B advances.
+//  4. Pay the deposit once on the new shard head.
+//
+// Like test_submit_work in pyquarkchain's test_miner.py, this rejects work
+// on an old parent. Here a new root alone keeps the shard parent valid.
+func TestShardWorkAfterRootAdvance(t *testing.T) {
+	ctx, cluster := startSingleCluster(t)
+	recipient := common.Address{0xbe}
+
+	// 1. The first root (R1) confirms A's transfer. Both candidates for
+	// B's first block (B1) still extend B's genesis, but only the new
+	// candidate can see the deposit.
+	r0, err := cluster.blockByNumber(ctx, 0, "0x0")
+	require.NoError(t, err)
+	require.NotNil(t, r0)
+	before := cluster.getWork(ctx, t, shardB)
+	a1, deposits := cluster.mineBlockWithCrossShardTransfers(ctx, t, shardA, 1, senderKey,
+		[]crossShardTransfer{{shardB, recipient, 42, 1}})
+	r1 := cluster.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{a1})
+	after := cluster.getWork(ctx, t, shardB)
+	require.Equal(t, before.Number, after.Number)
+	require.NotEqual(t, before.SealHash, after.SealHash)
+
+	// 2. The original root (R0) remains canonical, so B accepts the
+	// earlier candidate with its original reference and no deposit.
+	var accepted bool
+	err = cluster.miningRPC(ctx, shardB, &accepted, "submitWork", before.SealHash, types.BlockNonce{}, common.Hash{})
+	require.NoError(t, err)
+	require.True(t, accepted)
+	b1 := cluster.waitForBlock(ctx, t, shardB, 1, common.Hash{})
+	unpaid := cluster.checkBlockDeposits(ctx, t, shardB, b1, recipient, 0)
+	extra, err := unpaid.Header().QKCExtra()
+	require.NoError(t, err)
+	require.Equal(t, r0.Hash, extra.PrevRootBlock)
+
+	// 3. Although the second candidate references R1, its parent is
+	// no longer B's head. Submitting it must leave B1 in place.
+	err = cluster.miningRPC(ctx, shardB, nil, "submitWork", after.SealHash, types.BlockNonce{}, common.Hash{})
+	require.ErrorContains(t, err, mining.ErrStaleWork.Error())
+	cluster.requireTip(ctx, t, shardB, 1, b1.Hash)
+
+	// 4. B's second block references R1 and credits the transfer. A
+	// further block must leave the recipient's balance unchanged.
+	b2 := cluster.mineBlock(ctx, t, nil, shardB, 2)
+	paid := cluster.checkBlockDeposits(ctx, t, shardB, b2, recipient, 42, deposits[0])
+	extra, err = paid.Header().QKCExtra()
+	require.NoError(t, err)
+	require.Equal(t, r1.Hash, extra.PrevRootBlock)
+	b3 := cluster.mineBlock(ctx, t, nil, shardB, 3)
+	cluster.checkBlockDeposits(ctx, t, shardB, b3, recipient, 42)
+}

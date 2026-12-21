@@ -144,3 +144,141 @@ func TestCrossShardDepositCursor(t *testing.T) {
 	c3 := cluster.mineBlock(ctx, t, nil, shardC, 3)
 	checkDeposit(shardC, c3, r2, fromB[0], 88, types.XShardCursor{RootBlockHeight: 3})
 }
+
+// TestRootRewardAndTransferOrder checks that root rewards and user transfers
+// share the same deposit budget on shard A, the root reward shard.
+//
+//  1. Confirm two transfers from B in separate roots while A stays idle.
+//  2. Pay each root's miner before the transfer confirmed by that root.
+//  3. Mine one more block and check that neither payment repeats.
+//
+// In pyquarkchain's test_shard_state.py, test_xshard_for_two_root_blocks
+// and test_xshard_gas_limit treat root rewards as free of gas. Here the
+// reward pays no fee but uses the same 9,000 gas as a regular deposit.
+func TestRootRewardAndTransferOrder(t *testing.T) {
+	ctx, cluster := startSingleCluster(t, limitDeposits(t, shardA, 1))
+	a := cluster.shardClient(ctx, t, shardA)
+	rootMiner, recipient := common.Address{0x11}, common.Address{0xbe}
+
+	// 1. Each root confirms one block from B. A has seen both roots by
+	// the time it mines its first block, so it has four deposits waiting.
+	send := func(height, amount uint64) (*e2eBlock, transferDeposit) {
+		t.Helper()
+		source, deposits := cluster.mineBlockWithCrossShardTransfers(ctx, t, shardB, height, utils.DeveloperKey,
+			[]crossShardTransfer{{shardA, recipient, amount, 1}})
+		root := cluster.mineAndCheckRootBlock(ctx, t, nil, height, []*e2eBlock{source}, rootMiner)
+		return root, deposits[0]
+	}
+	r1, first := send(1, 11)
+	r2, second := send(2, 22)
+
+	// 2. The cursor records the last paid deposit while work remains.
+	// A reward occupies index 1 at shard index 0. The transfer that
+	// follows it is deposit 0 of the first confirmed shard block.
+	reward := func(root *e2eBlock) transferDeposit {
+		return transferDeposit{
+			sourceBlock: root.Hash, sender: rootMiner, recipient: rootMiner,
+			value: root.CoinbaseAmount.ToInt(), gasPrice: new(big.Int),
+		}
+	}
+	check := func(height uint64, want transferDeposit, cursor types.XShardCursor, credit int64, rewards *big.Int) {
+		t.Helper()
+		block := cluster.mineBlock(ctx, t, nil, shardA, height)
+		mined, err := a.BlockByHash(ctx, block.Hash)
+		require.NoError(t, err)
+		extra, err := mined.Header().QKCExtra()
+		require.NoError(t, err)
+		require.Equal(t, r2.Hash, extra.PrevRootBlock)
+		require.Equal(t, params.XShardSendGas, extra.XShardGasUsed)
+		require.Equal(t, cursor, extra.Cursor, "shard A block %d", height)
+		require.Len(t, mined.Transactions(), 1)
+		deposit := mined.Transactions()[0].Deposit()
+		require.NotNil(t, deposit)
+		got := observedTransferDeposit(t, deposit)
+		require.Equal(t, want.sourceBlock, got.sourceBlock)
+		require.Equal(t, want.logIndex, got.logIndex)
+		require.Equal(t, want.sender, got.sender)
+		require.Equal(t, want.recipient, got.recipient)
+		require.Zero(t, want.value.Cmp(got.value))
+		require.Zero(t, want.gasPrice.Cmp(got.gasPrice))
+		require.Zero(t, big.NewInt(credit).Cmp(balanceChange(ctx, t, a, recipient, block.Hash)))
+		require.Equal(t, rewards, balanceChange(ctx, t, a, rootMiner, block.Hash))
+	}
+	one := r1.CoinbaseAmount.ToInt()
+	both := new(big.Int).Add(one, r2.CoinbaseAmount.ToInt())
+	check(1, reward(r1), types.XShardCursor{RootBlockHeight: 1, XShardDepositIndex: 1}, 0, one)
+	check(2, first, types.XShardCursor{RootBlockHeight: 1, ShardBlockIndex: 1}, 11, one)
+	check(3, reward(r2), types.XShardCursor{RootBlockHeight: 2, XShardDepositIndex: 1}, 11, both)
+	end := types.XShardCursor{RootBlockHeight: 3}
+	check(4, second, end, 33, both)
+
+	// 3. With no new root, A's cursor stays one height past R2.
+	a5 := cluster.mineBlock(ctx, t, nil, shardA, 5)
+	require.Empty(t, a5.Transactions)
+	header, err := a.HeaderByHash(ctx, a5.Hash)
+	require.NoError(t, err)
+	extra, err := header.QKCExtra()
+	require.NoError(t, err)
+	require.Equal(t, end, extra.Cursor)
+	require.Zero(t, extra.XShardGasUsed)
+	require.Equal(t, big.NewInt(33), balanceChange(ctx, t, a, recipient, a5.Hash))
+	require.Equal(t, both, balanceChange(ctx, t, a, rootMiner, a5.Hash))
+}
+
+// TestCrossShardDepositRestart checks that a confirmed deposit cursor
+// survives a restart in the middle of a source block's deposit list.
+//
+//  1. Confirm three transfers from A and pay the first two on B.
+//  2. Confirm B's partial progress and restart the same deployment.
+//  3. Check the restored heads, cursor and balance.
+//  4. Pay only the third transfer and check the following block is empty.
+//
+// This extends test_shard_state_recovery_from_root_block in pyquarkchain's
+// test_shard_state.py by restarting the cluster with a pending deposit.
+func TestCrossShardDepositRestart(t *testing.T) {
+	cluster := newE2EClusters(t, 1, useSimulatedMining, limitDeposits(t, shardB, 2))[0]
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	stop := cluster.start(t)
+	recipient := common.Address{0xbe}
+
+	// 1. The first root (R1) confirms all three transfers in A's first block
+	// (A1). B's first block (B1) can only afford the first two.
+	a1, deposits := cluster.mineBlockWithCrossShardTransfers(ctx, t, shardA, 1, utils.DeveloperKey, []crossShardTransfer{
+		{shardB, recipient, 11, 1}, {shardB, recipient, 22, 1}, {shardB, recipient, 33, 1},
+	})
+	r1 := cluster.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{a1})
+	b1 := cluster.mineBlock(ctx, t, nil, shardB, 1)
+	checkPartial := func() {
+		t.Helper()
+		block := cluster.checkBlockDeposits(ctx, t, shardB, b1, recipient, 33, deposits[:2]...)
+		extra, err := block.Header().QKCExtra()
+		require.NoError(t, err)
+		require.Equal(t, r1.Hash, extra.PrevRootBlock)
+		require.Equal(t, types.XShardCursor{RootBlockHeight: 1, ShardBlockIndex: 1, XShardDepositIndex: 1}, extra.Cursor)
+	}
+	checkPartial()
+
+	// 2. A restarting shard selects its last root-confirmed block. The
+	// second root (R2) must confirm B1 before we stop the cluster.
+	r2 := cluster.mineAndCheckRootBlock(ctx, t, nil, 2, []*e2eBlock{b1})
+	stop()
+	cluster.start(t)
+
+	// 3. R2 is the restored root tip, but B1's cursor still points into R1.
+	cluster.requireTip(ctx, t, 0, 2, r2.Hash)
+	cluster.requireTip(ctx, t, shardA, 1, a1.Hash)
+	cluster.requireTip(ctx, t, shardB, 1, b1.Hash)
+	checkPartial()
+
+	// 4. B resumes with A1's last transfer. R2 confirms no further payments.
+	b2 := cluster.mineBlock(ctx, t, nil, shardB, 2)
+	paid := cluster.checkBlockDeposits(ctx, t, shardB, b2, recipient, 66, deposits[2])
+	extra, err := paid.Header().QKCExtra()
+	require.NoError(t, err)
+	require.Equal(t, r2.Hash, extra.PrevRootBlock)
+	require.Equal(t, types.XShardCursor{RootBlockHeight: 3}, extra.Cursor)
+	b3 := cluster.mineBlock(ctx, t, nil, shardB, 3)
+	require.Empty(t, b3.Transactions)
+	cluster.checkBlockDeposits(ctx, t, shardB, b3, recipient, 66)
+}

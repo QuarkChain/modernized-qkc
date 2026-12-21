@@ -19,13 +19,10 @@
 package e2e
 
 import (
-	"context"
 	"math/big"
-	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -78,7 +75,9 @@ func TestCrossShardTransfers(t *testing.T) {
 	require.NoError(t, err)
 	var value int64
 	for i, amount := range amounts {
-		sendToB(t, ctx, a, uint64(i), recipient, amount)
+		move := crossShardTransfer{shardB, recipient, uint64(amount), 1}.outboxTx(t, uint64(i))
+		move.Gas = 120_000
+		sendTx(t, ctx, a, signTx(t, shardA, &move))
 		value += amount
 	}
 	a1, a1Header := mineShard(shardA, 1)
@@ -242,22 +241,4 @@ func TestCrossShardTransfers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, big.NewInt(rootSubsidy+pendingTax), new(big.Int).Sub(paid, reward))
 	checkSupply(len(amounts), netIssued+rootSubsidy+2*shardShare, shardShare) // Only A3's tax remains.
-}
-
-// sendToB submits an Outbox move from the dev preset's second funded account.
-func sendToB(t *testing.T, ctx context.Context, a *ethclient.Client, nonce uint64, to common.Address, amount int64) {
-	t.Helper()
-	outbox, err := abi.JSON(strings.NewReader(`[{"type":"function","name":"send","inputs":[
-		{"type":"uint256"},{"type":"address"},{"type":"uint256"},{"type":"uint64"},{"type":"bool"},{"type":"bytes"}]}]`))
-	require.NoError(t, err)
-	data, err := outbox.Pack("send", big.NewInt(shardB), to, big.NewInt(amount), params.XShardSendGas, true, []byte{})
-	require.NoError(t, err)
-	// Prepay B's gas at the fee cap to cover any valid execution price.
-	const feeCap = 3 * params.GWei
-	tx := signTx(t, shardA, &types.DynamicFeeTx{
-		Nonce: nonce, To: &params.XShardOutboxAddress, Data: data, Gas: 120_000,
-		GasFeeCap: big.NewInt(feeCap), GasTipCap: big.NewInt(params.GWei),
-		Value: big.NewInt(amount + int64(params.XShardSendGas)*feeCap),
-	})
-	sendTx(t, ctx, a, tx)
 }

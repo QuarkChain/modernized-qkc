@@ -464,6 +464,12 @@ type crossShardTransfer struct {
 // signedTx signs an outbox transaction with isMove=true for a value-only transfer.
 func (transfer crossShardTransfer) signedTx(t *testing.T, key *ecdsa.PrivateKey, source, nonce uint64) *types.Transaction {
 	t.Helper()
+	return signShardTx(t, key, source, transfer.outboxTx(t, nonce))
+}
+
+// outboxTx builds a value-only move. Tests can adjust the prepayment before signing.
+func (transfer crossShardTransfer) outboxTx(t *testing.T, nonce uint64) types.DynamicFeeTx {
+	t.Helper()
 	outbox, err := abi.JSON(strings.NewReader(`[{"type":"function","name":"send","inputs":[
 		{"name":"dstShard","type":"uint256"},{"name":"to","type":"address"},
 		{"name":"value","type":"uint256"},{"name":"gasLimit","type":"uint64"},
@@ -476,10 +482,10 @@ func (transfer crossShardTransfer) signedTx(t *testing.T, key *ecdsa.PrivateKey,
 	tip := big.NewInt(transfer.tipGWei * params.GWei)
 	feeCap := new(big.Int).Add(tip, big.NewInt(2*params.GWei))
 	value := new(big.Int).Mul(new(big.Int).SetUint64(params.XShardSendGas), feeCap)
-	return signShardTx(t, key, source, types.DynamicFeeTx{
+	return types.DynamicFeeTx{
 		Nonce: nonce, To: &params.XShardOutboxAddress, Data: data, Value: value.Add(value, amount),
 		Gas: 200_000, GasFeeCap: feeCap, GasTipCap: tip,
-	})
+	}
 }
 
 type transferDeposit struct {
