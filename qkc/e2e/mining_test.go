@@ -111,11 +111,19 @@ func TestMiningAndPoSW(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, common.Hash{}, extra.MixHash)
 
-	// 2. R1 still uses genesis stakes. It confirms A1 for the next root.
-	// A2 already qualifies for the shard discount before R1 confirms A1.
+	// 2. Shard A can use the stake in A1 immediately. Each root block uses
+	// the stakes confirmed by its parent, so R1 still uses the genesis state.
 	require.Equal(t, discounted, cluster.getWork(ctx, t, shardA, sender).Difficulty.ToInt())
 	require.Zero(t, cluster.getWork(ctx, t, 0, sender).DiffDivider)
 	mineFull(0)
+
+	// R1 confirms A1, so the delegate qualifies for the R2 discount before
+	// A2 is mined. Root work reports the base difficulty and divider separately.
+	r2 := cluster.getWork(ctx, t, 0, sender)
+	require.Equal(t, hexutil.Uint64(2), r2.Number)
+	require.Equal(t, full, r2.Difficulty.ToInt())
+	require.Equal(t, hexutil.Uint64(10), r2.DiffDivider)
+	require.Equal(t, discounted, posw.DiscountDifficulty(uint64(r2.DiffDivider), r2.Difficulty.ToInt()))
 
 	// 3. A2 uses the staker's discounted shard difficulty.
 	a2 := cluster.getWork(ctx, t, shardA, sender)
@@ -140,9 +148,6 @@ func TestMiningAndPoSW(t *testing.T) {
 
 	// 4. Submit the same discounted R2 proof unsigned, signed by the
 	// staker, then signed by the delegate. Only the last may succeed.
-	r2 := cluster.getWork(ctx, t, 0, sender)
-	require.Equal(t, full, r2.Difficulty.ToInt())
-	require.Equal(t, hexutil.Uint64(10), r2.DiffDivider)
 	nonce, mix = solve(r2, discounted)
 	err = clusterRPCCall(ctx, cluster.rootRPC, nil, "root_submitWork", r2.SealHash, nonce, mix)
 	require.ErrorContains(t, err, "invalid Ethash proof of work")
