@@ -34,8 +34,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// E2E Case 4 — B executes confirmed deposits in order and uses the remaining
-// gas for a same-shard transfer. Total supply accounts for rewards and burnt fees.
+// TestCrossShardTransfers checks deposit order, gas use and total supply
+// as shard A sends three transfers to shard B.
+//
+//  1. Mine all three transfers on A and prepay gas for B.
+//  2. Verify that B credits nothing before root confirmation.
+//  3. Confirm A's block and credit the root reward on A.
+//  4. Process two deposits on B, leaving too little gas for a local transfer.
+//  5. Execute the last deposit, then the local transfer.
+//  6. Confirm the remaining blocks and check root rewards and total supply.
+//
+// Closest scenarios in pyquarkchain's test_cluster.py
+//
+//   - test_total_balance_handle_xshard_deposit queries a shard's balance
+//     with and without a root hash. Here we sum balances across both shards
+//     and include pending deposits, prepaid gas and unpaid shard taxes.
 func TestCrossShardTransfers(t *testing.T) {
 	cfg, err := config.LoadMaster("../config/dev/master.toml")
 	require.NoError(t, err)
@@ -55,12 +68,12 @@ func TestCrossShardTransfers(t *testing.T) {
 	a := cluster.shardClient(ctx, t, shardA)
 	b := cluster.shardClient(ctx, t, shardB)
 	clients := map[uint64]*ethclient.Client{shardA: a, shardB: b}
-	mineShard := func(id, height uint64) *types.Block {
+	mineShard := func(id, height uint64) (*types.Block, *e2eBlock) {
 		t.Helper()
 		block := cluster.mineBlock(ctx, t, nil, id, height)
 		mined, err := clients[id].BlockByHash(ctx, block.Hash)
 		require.NoError(t, err)
-		return mined
+		return mined, block
 	}
 	recipient := common.Address{0xbe}
 	rootMiner := common.Address{0x11}
@@ -74,7 +87,7 @@ func TestCrossShardTransfers(t *testing.T) {
 		sendToB(t, ctx, a, uint64(i), recipient, amount)
 		value += amount
 	}
-	a1 := mineShard(shardA, 1)
+	a1, a1Header := mineShard(shardA, 1)
 	require.Len(t, a1.Transactions(), len(amounts))
 	receipts, err := a.BlockReceipts(ctx, rpc.BlockNumberOrHashWithHash(a1.Hash(), false))
 	require.NoError(t, err)
@@ -103,7 +116,7 @@ func TestCrossShardTransfers(t *testing.T) {
 		require.NoError(t, err)
 		require.Zerof(t, balance.Cmp(big.NewInt(want)), "balance at B%d = %s wei, want %d", block.NumberU64(), balance, want)
 	}
-	b1 := mineShard(shardB, 1)
+	b1, b1Header := mineShard(shardB, 1)
 	require.Empty(t, b1.Transactions())
 	checkBalance(b1, 0)
 
@@ -148,9 +161,8 @@ func TestCrossShardTransfers(t *testing.T) {
 	}
 	checkSupply(0, 2*shardShare-a1Burn, a1Tax)
 
-	// 3. R1 confirms A1. A2 credits the root subsidy and A1's tax.
-	r1 := cluster.mineBlock(ctx, t, nil, 0, 1, rootMiner)
-	require.Contains(t, r1.ShardBlockHeaders, struct{ Hash common.Hash }{a1.Hash()})
+	// 3. R1 confirms A1 and B1. A2 credits the root subsidy and A1's tax.
+	r1 := cluster.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{a1Header, b1Header}, rootMiner)
 	a2 := cluster.mineBlock(ctx, t, nil, shardA, 2)
 	reward, err := a.BalanceAtHash(ctx, rootMiner, a2.Hash)
 	require.NoError(t, err)
@@ -187,7 +199,7 @@ func TestCrossShardTransfers(t *testing.T) {
 		GasFeeCap: big.NewInt(3 * params.GWei), GasTipCap: big.NewInt(params.GWei),
 	})
 	sendTx(t, ctx, b, local)
-	b2 := mineShard(shardB, 2)
+	b2, b2Header := mineShard(shardB, 2)
 	checkDeposits(b2, 0, 2)
 	require.Equal(t, budget, b2.GasUsed())
 	require.Less(t, b2.GasLimit()-b2.GasUsed(), local.Gas())
@@ -195,7 +207,7 @@ func TestCrossShardTransfers(t *testing.T) {
 	checkSupply(2, netIssued, shardShare+(depositFees[0]+depositFees[1])/2)
 
 	// 5. B3 uses the remaining gas for the transfer after the last deposit.
-	b3 := mineShard(shardB, 3)
+	b3, b3Header := mineShard(shardB, 3)
 	checkDeposits(b3, 2, 1)
 	require.Equal(t, local.Hash(), b3.Transactions()[1].Hash())
 	require.Equal(t, params.XShardSendGas+params.TxGas, b3.GasUsed())
@@ -210,15 +222,14 @@ func TestCrossShardTransfers(t *testing.T) {
 	pendingTax := shardShare + prepaidFees/2 + b3Tax
 	checkSupply(len(amounts), netIssued, pendingTax)
 
-	// 6. B3 can be newer than R2. By R3 both B blocks and A2 are confirmed.
-	// A3 must credit both root subsidies and all the pending tax.
-	cluster.mineBlock(ctx, t, nil, 0, 2, rootMiner)
-	cluster.mineBlock(ctx, t, nil, 0, 3, rootMiner)
+	// 6. R2 can only confirm shard blocks at or before its timestamp.
+	// Wait for all three so A3 credits R2's subsidy and all the pending tax.
+	cluster.mineAndCheckRootBlock(ctx, t, nil, 2, []*e2eBlock{a2, b2Header, b3Header}, rootMiner)
 	a3 := cluster.mineBlock(ctx, t, nil, shardA, 3)
 	paid, err := a.BalanceAtHash(ctx, rootMiner, a3.Hash)
 	require.NoError(t, err)
-	require.Equal(t, big.NewInt(2*rootSubsidy+pendingTax), new(big.Int).Sub(paid, reward))
-	checkSupply(len(amounts), netIssued+2*rootSubsidy+2*shardShare, shardShare) // Only A3's tax remains.
+	require.Equal(t, big.NewInt(rootSubsidy+pendingTax), new(big.Int).Sub(paid, reward))
+	checkSupply(len(amounts), netIssued+rootSubsidy+2*shardShare, shardShare) // Only A3's tax remains.
 }
 
 // sendToB submits an Outbox move from the dev preset's second funded account.

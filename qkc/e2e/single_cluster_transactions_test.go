@@ -39,8 +39,20 @@ var (
 	sender    = crypto.PubkeyToAddress(senderKey.PublicKey)
 )
 
-// E2E Case 5 — Public RPC rejects invalid transactions and settles a
-// same-shard transfer, charging the sender for the value and gas.
+// TestSameShardTransactions checks transaction admission and settlement
+// on shard A through the public RPC.
+//
+//  1. Reject three transfers without consuming nonce zero.
+//  2. Mine a valid transfer at nonce zero and check its receipt.
+//  3. Check both balances and the gas fee paid by the sender.
+//
+// Closest scenarios in pyquarkchain's test_cluster.py
+//
+//   - test_add_transaction checks a minimum gas price and propagation to a
+//     second cluster. Here one cluster checks the tip cap and mines the
+//     accepted transaction.
+//   - test_get_primary_account_data checks the nonce after a self-transfer.
+//     Here a distinct recipient lets us check that only the sender pays gas.
 func TestSameShardTransactions(t *testing.T) {
 	ctx, cluster := startSingleCluster(t)
 	a := cluster.shardClient(ctx, t, shardA)
