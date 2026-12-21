@@ -20,20 +20,37 @@ package e2e
 
 import (
 	"context"
+	"math/big"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/stretchr/testify/require"
 )
 
+// limitDeposits sets the gas budget for value transfers on one destination.
+// Shard blocks inherit the genesis gas limit and reserve half for deposits.
+func limitDeposits(t *testing.T, shard, count uint64) nodeOverride {
+	return func(id uint64, genesis, _ map[string]any) {
+		if id != shard {
+			return
+		}
+		extra := shardGenesisExtra(t, genesis)
+		extra.XShardGasLimit = count * params.XShardSendGas
+		genesis["GasLimit"] = extra.XShardGasLimit * params.XShardGasLimitDivisor
+		genesis["ExtraData"] = extra.Encode()
+	}
+}
+
 // TestCrossShardDepositCursor checks that shards B and C advance their
 // deposit cursors independently as the root chain advances.
 //
-//  1. Mine B's block before A's and confirm both in the opposite order.
+//  1. Mine B before A, filter A's logs by destination and confirm A first.
 //  2. Credit C with 11 wei and B with 22 wei. Only B finishes the first root.
 //  3. Mine the next root block and resume on C with 33 wei from A.
 //  4. Credit C with 44 wei from B and check its final balance of 88 wei.
@@ -45,28 +62,18 @@ import (
 //   - test_broadcast_cross_shard_transactions_2x1 credits three deposits in
 //     one block. Here C's gas limit allows only one deposit per block, so C
 //     must resume processing the first root after the next root arrives.
+//
+// Like test_getLogs in test_jsonrpc.py, filter logs by address and topics.
+// Here the Outbox logs identify which transfers each shard must execute.
 func TestCrossShardDepositCursor(t *testing.T) {
 	const shardC = 110003
-	// Shard blocks keep the genesis gas limit. Deposits can use up to half
-	// of that limit, so give C room for exactly one transfer per block.
-	limitC := func(id uint64, genesis, _ map[string]any) {
-		if id != shardC {
-			return
-		}
-		extra := shardGenesisExtra(t, genesis)
-		extra.XShardGasLimit = params.XShardSendGas
-		genesis["GasLimit"] = extra.XShardGasLimit * params.XShardGasLimitDivisor
-		genesis["ExtraData"] = extra.Encode()
-	}
-	cluster := newE2EClustersWithExtraShards(t, 1, []uint64{shardC}, useSimulatedMining, limitC)[0]
+	cluster := newE2EClustersWithExtraShards(t, 1, []uint64{shardC}, useSimulatedMining, limitDeposits(t, shardC, 1))[0]
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cluster.start(t)
 
-	// 1. Mine shard B's first block (B1) before shard A's (A1). The first
-	// root block (R1) orders headers by chain ID, so C must apply both
-	// transfers from A1 before the earlier transfer from B1.
+	// 1. Mine shard B's first block (B1) before shard A's (A1).
 	recipient := common.HexToAddress("0xcafe")
 	b1, fromB := cluster.mineBlockWithCrossShardTransfers(ctx, t, shardB, 1, utils.DeveloperKey, []crossShardTransfer{
 		{shardC, recipient, 44, 1},
@@ -76,6 +83,25 @@ func TestCrossShardDepositCursor(t *testing.T) {
 		{shardB, recipient, 22, 1},
 		{shardC, recipient, 33, 1},
 	})
+	// The Outbox indexes the destination, sender and recipient in that order.
+	// Filtering for C must preserve the gap left by B's transfer at log 1.
+	a := cluster.shardClient(ctx, t, shardA)
+	logs, err := a.FilterLogs(ctx, ethereum.FilterQuery{
+		BlockHash: &a1.Hash,
+		Addresses: []common.Address{params.XShardOutboxAddress},
+		Topics: [][]common.Hash{
+			{vm.XShardSentMessageTopic}, {common.BigToHash(big.NewInt(shardC))}, nil, {common.BytesToHash(recipient[:])},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, logs, 2)
+	for i, index := range []int{0, 2} {
+		require.Equal(t, a1.Hash, logs[i].BlockHash)
+		require.Equal(t, a1.Transactions[index], logs[i].TxHash)
+		require.Equal(t, fromA[index].logIndex, uint64(logs[i].Index))
+	}
+	// The first root block (R1) orders headers by chain ID, so C must
+	// apply both transfers from A1 before the earlier transfer from B1.
 	r1 := cluster.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{a1, b1})
 	require.Equal(t, a1.Hash, r1.ShardBlockHeaders[0].Hash, "R1 must confirm A1 before B1")
 

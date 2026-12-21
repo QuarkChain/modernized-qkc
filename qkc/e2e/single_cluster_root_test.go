@@ -34,11 +34,14 @@ import (
 //  1. Confirm one block per shard and check the subsidy and taxes.
 //  2. Verify that only shard A credits the root miner.
 //  3. Confirm two pending pairs in order, one per root block.
+//  4. Look up the first root by hash and height after the tip advances.
 //
 // The closest scenario in pyquarkchain's test_cluster.py is
 // test_create_shard_at_different_height. It checks header inclusion and
 // root rewards as shards start at different root heights. Here both shards
 // start at genesis, and the header limit lets us check confirmation order.
+// The final lookup extends test_getRootBlockById and test_getRootBlockByHeight
+// in test_jsonrpc.py to a historical root with two confirmed shard headers.
 func TestRootConfirmationAndRewards(t *testing.T) {
 	// Limit each shard to one header. If shard A still considers A1 unconfirmed
 	// after R1, it returns only A1, so R2 cannot include A2. With [A1, A2],
@@ -106,4 +109,16 @@ func TestRootConfirmationAndRewards(t *testing.T) {
 	b3 := cluster.mineBlock(ctx, t, nil, shardB, 3)
 	confirm(2, a2, b2)
 	confirm(3, a3, b3)
+
+	// 4. Both queries must still return R1 with the original pair of headers.
+	byHeight, err := cluster.blockByNumber(ctx, 0, "0x1")
+	require.NoError(t, err)
+	require.NotNil(t, byHeight)
+	require.Equal(t, r1, byHeight.Hash)
+	var byHash e2eBlock
+	require.NoError(t, clusterRPCCall(ctx, cluster.rootRPC, &byHash, "root_getBlockByHash", r1))
+	require.Equal(t, *byHeight, byHash)
+	require.Len(t, byHash.ShardBlockHeaders, 2)
+	require.Equal(t, a1.Hash, byHash.ShardBlockHeaders[0].Hash)
+	require.Equal(t, b1.Hash, byHash.ShardBlockHeaders[1].Hash)
 }

@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -40,7 +41,7 @@ import (
 //  1. Mine all three transfers on A and prepay gas for B.
 //  2. Verify that B credits nothing before root confirmation.
 //  3. Confirm A's block and credit the root reward on A.
-//  4. Process two deposits on B, leaving too little gas for a local transfer.
+//  4. Check both deposit receipts on B and the deferred local transfer.
 //  5. Execute the last deposit, then the local transfer.
 //  6. Confirm the remaining blocks and check root rewards and total supply.
 //
@@ -49,22 +50,15 @@ import (
 //   - test_total_balance_handle_xshard_deposit queries a shard's balance
 //     with and without a root hash. Here we sum balances across both shards
 //     and include pending deposits, prepaid gas and unpaid shard taxes.
+//
+// The target receipt check follows test_jsonrpc.py's
+// test_getTransactionReceipt_on_xshard_transfer_after_enabling_EVM.
+// Here each deposit has its own transaction hash on the destination shard.
 func TestCrossShardTransfers(t *testing.T) {
 	cfg, err := config.LoadMaster("../config/dev/master.toml")
 	require.NoError(t, err)
-	const budget uint64 = 18_000
-	ctx, cluster := startSingleCluster(t, func(id uint64, genesis, _ map[string]any) {
-		if id != shardB {
-			return
-		}
-		// Shard blocks inherit the genesis gas limit. The genesis header
-		// commits to the portion reserved for cross-shard deposits.
-		extra, err := types.DecodeQKCExtra(cfg.Slaves[1].Genesis.ExtraData)
-		require.NoError(t, err)
-		extra.XShardGasLimit = budget
-		genesis["ExtraData"] = extra.Encode()
-		genesis["GasLimit"] = budget * params.XShardGasLimitDivisor
-	})
+	const budget = 2 * params.XShardSendGas
+	ctx, cluster := startSingleCluster(t, limitDeposits(t, shardB, 2))
 	a := cluster.shardClient(ctx, t, shardA)
 	b := cluster.shardClient(ctx, t, shardB)
 	clients := map[uint64]*ethclient.Client{shardA: a, shardB: b}
@@ -190,6 +184,21 @@ func TestCrossShardTransfers(t *testing.T) {
 			require.Equal(t, big.NewInt(amounts[first+i]), dep.Value.ToBig())
 			require.Equal(t, params.XShardSendGas, dep.Gas)
 			require.Equal(t, receipts[first+i].EffectiveGasPrice, dep.GasPrice.ToBig())
+
+			// B indexes the deposit by its own hash. A's transaction hash
+			// identifies only the source receipt, even after B pays the deposit.
+			_, err := b.TransactionReceipt(ctx, receipts[first+i].TxHash)
+			require.ErrorIs(t, err, ethereum.NotFound)
+			indexed, pending, err := b.TransactionByHash(ctx, tx.Hash())
+			require.NoError(t, err)
+			require.False(t, pending)
+			require.Equal(t, dep, indexed.Deposit())
+			receipt := waitForReceipt(ctx, t, b, tx.Hash(), block.Hash())
+			require.Equal(t, uint8(types.DepositTxType), receipt.Type)
+			require.Equal(t, uint(i), receipt.TransactionIndex)
+			require.Equal(t, params.XShardSendGas, receipt.GasUsed)
+			require.Equal(t, uint64(i+1)*params.XShardSendGas, receipt.CumulativeGasUsed)
+			require.Equal(t, dep.GasPrice.ToBig(), receipt.EffectiveGasPrice)
 		}
 	}
 
@@ -211,6 +220,9 @@ func TestCrossShardTransfers(t *testing.T) {
 	checkDeposits(b3, 2, 1)
 	require.Equal(t, local.Hash(), b3.Transactions()[1].Hash())
 	require.Equal(t, params.XShardSendGas+params.TxGas, b3.GasUsed())
+	localReceipt := waitForReceipt(ctx, t, b, local.Hash(), b3.Hash())
+	require.Equal(t, uint(1), localReceipt.TransactionIndex)
+	require.Equal(t, b3.GasUsed(), localReceipt.CumulativeGasUsed)
 	checkBalance(b3, value+local.Value().Int64())
 
 	// Only the local transfer burns the base fee. Half its tip awaits the next root.
