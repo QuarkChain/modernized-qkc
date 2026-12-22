@@ -97,7 +97,7 @@ func VerifyEIP4844Header(config *params.ChainConfig, parent, header *types.Heade
 	}
 
 	bcfg, err := latestBlobConfig(config, header.Time)
-	if err != nil {
+	if err != nil && config.QuarkChain == nil {
 		panic("called before EIP-4844 is active")
 	}
 
