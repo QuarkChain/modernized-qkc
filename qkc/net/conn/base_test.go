@@ -421,7 +421,6 @@ func TestOpSerializerFor_WireRegistry(t *testing.T) {
 
 func TestP2POpSerializerFor_WireRegistry(t *testing.T) {
 	covered := make(map[wire.CommandOp]bool)
-	nonRPCOps := P2PNonRPCOps()
 	check := func(opcode byte, message wire.SSZMessage) {
 		registered, err := wire.NewCommandMessage(wire.CommandOp(opcode))
 		if err != nil {
@@ -432,10 +431,18 @@ func TestP2POpSerializerFor_WireRegistry(t *testing.T) {
 		}
 		covered[wire.CommandOp(opcode)] = true
 	}
-	for requestOp, serializer := range P2PSerializers() {
-		check(requestOp, serializer.NewRequest())
-		if _, nonRPC := nonRPCOps[requestOp]; !nonRPC {
-			check(serializer.ResponseOpCode, serializer.NewResponse())
+	for _, registry := range []struct {
+		serializers map[byte]*OpSerializer
+		nonRPCOps   map[byte]struct{}
+	}{
+		{RootP2PSerializers(), RootP2PNonRPCOps()},
+		{ShardP2PSerializers(), ShardP2PNonRPCOps()},
+	} {
+		for requestOp, serializer := range registry.serializers {
+			check(requestOp, serializer.NewRequest())
+			if _, nonRPC := registry.nonRPCOps[requestOp]; !nonRPC {
+				check(serializer.ResponseOpCode, serializer.NewResponse())
+			}
 		}
 	}
 	for opcode := 0; opcode < int(wire.ClusterOpBase); opcode++ {

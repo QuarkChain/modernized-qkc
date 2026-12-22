@@ -746,9 +746,8 @@ func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard
 	return c.waitForBlock(ctx, t, chainID, height, common.Hash{})
 }
 
-// mineAndCheckRootBlock waits until the root timestamp can include all expected
-// shard headers, mines the root block, and checks that it confirms exactly those blocks.
-func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, height uint64, shardBlocks []*e2eBlock, coinbase ...common.Address) *e2eBlock {
+// waitForShardTimestamps waits until the clock reaches the latest shard timestamp.
+func waitForShardTimestamps(ctx context.Context, t *testing.T, shardBlocks ...*e2eBlock) {
 	t.Helper()
 	var latest hexutil.Uint64
 	for _, block := range shardBlocks {
@@ -761,6 +760,13 @@ func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, po
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+}
+
+// mineAndCheckRootBlock waits until the root timestamp can include all expected
+// shard headers, mines the root block, and checks that it confirms exactly those blocks.
+func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, height uint64, shardBlocks []*e2eBlock, coinbase ...common.Address) *e2eBlock {
+	t.Helper()
+	waitForShardTimestamps(ctx, t, shardBlocks...)
 	root := c.mineBlock(ctx, t, pow, 0, height, coinbase...)
 	if len(root.ShardBlockHeaders) != len(shardBlocks) {
 		t.Fatalf("root %d confirmed %d shard blocks, want %d", height, len(root.ShardBlockHeaders), len(shardBlocks))

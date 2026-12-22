@@ -33,17 +33,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestMiningAndPoSW checks when a staker can mine at reduced difficulty
-// on shard A and on the root chain.
+// TestMiningAndPoSW checks when staking reduces mining difficulty on shard A
+// and the root chain, who can use the root discount and who earns the reward.
 //
-//  1. Stake for both chains on shard A and delegate root signing.
-//  2. Verify that only the shard discount applies before root confirmation.
-//  3. Mine one discounted shard block and exhaust the shard quota.
-//  4. Accept the discounted root proof only with the delegate's signature.
-//  5. Verify that shard A pays the root reward to the staker.
-//  6. Verify the staker's own signature requires full root difficulty.
-//  7. Check that this block consumed the last root slot.
-//  8. Regain and use the shard discount as the window advances.
+// A1 and R1 denote the first blocks on shard A and the root chain. The staker
+// (sender) delegates root signing to a separate account (signer). A third
+// account (miner) mines A1, R1 and A3. All user transactions are sent in step 1.
+//
+//  1. On shard A, the staker deposits 1 QKC for one shard slot and 2 QKC
+//     for two root slots, then calls setSigner(address) on the root staking
+//     contract. Mine A1 with the CLI and check the transaction count (3),
+//     miner, full difficulty (40) and nonzero Ethash mix hash.
+//  2. Check that A2 offers the staker difficulty 4 while R1 has no discount.
+//     Mine R1 at difficulty 40 to confirm A1. Each root block uses the stake
+//     confirmed by its parent, so root_getWork for R2 now reports base
+//     difficulty 40 and a divider of 10 even before A2 is mined.
+//  3. The staker mines A2 at difficulty 4, using the only shard slot.
+//     Check that A3 requires 40. Submit a discounted proof for A3 and
+//     verify that the node rejects it and keeps A2 as the shard tip.
+//  4. Submit the same discounted R2 proof unsigned, then signed by the
+//     staker and finally by the delegate. Only the delegate's signature
+//     succeeds. Check that R2 names the staker as its miner.
+//  5. Mine A3 at full difficulty. Check that the staker receives R2's reward,
+//     the delegate receives nothing and A3's miner earns 61 wei. A2 has
+//     left A4's two-block window, so shard_getWork reports 4 for A4.
+//  6. With one root slot left, submit R3 with the staker's own signature.
+//     Check that difficulty 4 fails and difficulty 40 succeeds.
+//  7. R3 consumes the last root slot even at full difficulty. Check that
+//     R4 offers no discount. The node rejects the delegate's discounted
+//     proof for R4 and keeps R3 as the root tip with the staker's signature.
+//  8. Fetch fresh A4 work after R3. The shard window has not moved, so
+//     the staker mines A4 at difficulty 4. Check that shard_getWork reports
+//     40 for A5 because A4 now occupies the only shard slot.
 //
 // Closest scenarios in pyquarkchain's test_cluster.py
 //

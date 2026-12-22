@@ -33,21 +33,11 @@ import (
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
-const (
-	// Both limits include the frame being written. Allow bursts of tip and
-	// transaction broadcasts while a large shard response is in flight.
-	maxQueuedPeerFrames = 512
-
-	// Budget one maximum-size response per shard for an eight-shard sync,
-	// plus 8 MiB for other traffic. Sizes include headers before compression.
-	maxQueuedPeerBytes = 8*wire.MaxP2PFrameSize + 8*1024*1024
-)
-
-var errPeerQueueFull = errors.New("peer send queue full")
-
-// PeerHandler handles root-chain traffic and forwards shard frames from peers. Calls may
-// run concurrently. A returned error closes the peer connection. peerID is the
-// locally assigned cluster peer ID.
+// PeerHandler handles root-chain traffic and forwards shard frames from peers.
+// Root handlers and shard forwarding run in wire order on the peer reader.
+// The initial HELLO tip may be handled concurrently. Handlers must not wait
+// for another frame from this peer. A returned error closes the connection.
+// peerID is the locally assigned cluster peer ID.
 // Retrieval handlers may return fewer items than requested. Business services
 // must bound lookup work and response bytes while gathering items, accounting
 // for the complete wire message, including SSZ offsets and the root tip.
@@ -77,6 +67,8 @@ type PeerConnConfig struct {
 }
 
 // PeerConn sends and receives frames over one established geth peer.
+// WriteFrame queues a frame without waiting for network I/O. The frame and
+// its referenced data must remain immutable after the call.
 type PeerConn struct {
 	*conn.BaseConn
 
@@ -86,12 +78,6 @@ type PeerConn struct {
 
 	tipMu   sync.RWMutex
 	lastTip *qkctypes.RootBlockHeader
-
-	sendMu    sync.Mutex
-	sendQueue chan *wire.P2PFrame
-	sendBytes int
-	sendCount int
-	sendDone  chan struct{}
 }
 
 // NewPeerConn wraps a geth peer without starting its reader. The caller supplies
@@ -113,10 +99,9 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 		remoteID:      cfg.Remote.ID(),
 		clusterPeerID: cfg.ClusterPeerID,
 		handler:       cfg.Handler,
-		sendQueue:     make(chan *wire.P2PFrame, maxQueuedPeerFrames),
 	}
-	serializers := conn.P2PSerializers()
-	nonRPCOps := conn.P2PNonRPCOps()
+	serializers := conn.ShardP2PSerializers()
+	nonRPCOps := conn.ShardP2PNonRPCOps()
 	forwardOpcodes := make(map[byte]struct{}, 2*len(serializers))
 	for opcode, serializer := range serializers {
 		forwardOpcodes[opcode] = struct{}{}
@@ -124,12 +109,13 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 			forwardOpcodes[serializer.ResponseOpCode] = struct{}{}
 		}
 	}
-	// TODO: Bound inbound root-chain work from external peers without blocking
-	// RPC response matching or shard forwarding.
+	// TODO: Revisit serial root handling if slow requests
+	// delay shard forwarding or RPC responses enough to cause timeouts.
 	peer.BaseConn = conn.NewBaseConn(conn.Config{
-		Transport:   transport,
-		Serializers: serializers,
-		NonRPCOps:   nonRPCOps,
+		Transport:      newQueuedTransport(transport),
+		Serializers:    conn.RootP2PSerializers(),
+		SerialHandlers: true,
+		NonRPCOps:      conn.RootP2PNonRPCOps(),
 		Handlers: map[byte]conn.TypedHandler{
 			byte(wire.CommandOpNewTip):                peer.handleNewTip,
 			byte(wire.CommandOpGetRootHeadersRequest): peer.handleGetRootHeaders,
@@ -141,17 +127,18 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 				return false
 			}
 			if _, ok := forwardOpcodes[frame.Opcode]; !ok {
-				peer.Logger().Warn("unsupported P2P opcode", "peer", peer.remoteID, "opcode", frame.Opcode)
+				peer.Logger().Warn("unexpected shard frame", "peer", peer.remoteID, "chain", frame.ChainID, "opcode", frame.Opcode, "rpcid", frame.RPCID)
 				peer.Close()
 				return true
 			}
-			forwarded := &wire.ClusterFrame{
+
+			err := peer.handler.ForwardToSlave(frame.ChainID, &wire.ClusterFrame{
 				ClusterPeerID: peer.clusterPeerID,
 				Opcode:        frame.Opcode,
 				RPCID:         frame.RPCID,
 				Payload:       frame.Payload,
-			}
-			if err := peer.handler.ForwardToSlave(frame.ChainID, forwarded); err != nil {
+			})
+			if err != nil {
 				peer.Logger().Warn("peer frame forwarding failed", "peer", peer.remoteID, "err", err)
 				peer.Close()
 			}
@@ -160,29 +147,6 @@ func NewPeerConn(cfg PeerConnConfig) (*PeerConn, error) {
 		Logger: cfg.Logger,
 	})
 	return peer, nil
-}
-
-// Start starts the reader and the forwarded-frame writer once.
-func (peer *PeerConn) Start() {
-	peer.sendMu.Lock()
-	defer peer.sendMu.Unlock()
-	peer.BaseConn.Start()
-	if peer.sendDone == nil && peer.IsActive() {
-		peer.sendDone = make(chan struct{})
-		go peer.sendLoop()
-	}
-}
-
-// WaitHandlers also waits for the forwarded-frame writer after closure.
-func (peer *PeerConn) WaitHandlers() {
-	peer.BaseConn.WaitHandlers()
-
-	peer.sendMu.Lock()
-	sendDone := peer.sendDone
-	peer.sendMu.Unlock()
-	if sendDone != nil {
-		<-sendDone
-	}
 }
 
 func (peer *PeerConn) ID() enode.ID { return peer.remoteID }
@@ -198,69 +162,7 @@ func (peer *PeerConn) updateRootTip(rootTip *qkctypes.RootBlockHeader) {
 	}
 }
 
-// -- Send to external peer (P2P) ----------------------------------------------
-
-// EnqueueFrame accepts a forwarded frame without waiting for network I/O.
-// The frame and its referenced data must remain immutable after the call.
-// Limits include the in-flight frame; overflow disconnects only this peer.
-func (peer *PeerConn) EnqueueFrame(frame *wire.P2PFrame) error {
-	if frame == nil {
-		return fmt.Errorf("%w: missing forwarded P2P frame", wire.ErrInvalidFrame)
-	}
-	if frame.ChainID == nil || frame.ChainID.Sign() < 0 || frame.ChainID.BitLen() > 256 {
-		return fmt.Errorf("%w: invalid forwarded chain ID", wire.ErrInvalidFrame)
-	}
-	if len(frame.Payload) > wire.MaxP2PPayloadLen {
-		return fmt.Errorf("%w: forwarded payload too large", wire.ErrInvalidFrame)
-	}
-	size := wire.P2PFrameHeaderSize + len(frame.Payload)
-
-	peer.sendMu.Lock()
-	defer peer.sendMu.Unlock()
-
-	if !peer.IsActive() {
-		return conn.ErrNotActive
-	}
-	if peer.sendCount >= maxQueuedPeerFrames || peer.sendBytes+size > maxQueuedPeerBytes {
-		peer.Close()
-		return errPeerQueueFull
-	}
-	peer.sendCount++
-	peer.sendBytes += size
-	peer.sendQueue <- frame
-	return nil
-}
-
-func (peer *PeerConn) sendLoop() {
-	defer func() {
-		peer.sendMu.Lock()
-		for len(peer.sendQueue) > 0 {
-			<-peer.sendQueue
-		}
-		peer.sendBytes, peer.sendCount = 0, 0
-		peer.sendMu.Unlock()
-		close(peer.sendDone)
-	}()
-
-	for {
-		if peer.IsClosed() {
-			return
-		}
-		select {
-		case <-peer.WaitUntilClosed():
-			return
-		case frame := <-peer.sendQueue:
-			if err := peer.WriteFrame(frame); err != nil {
-				peer.Close()
-				return
-			}
-			peer.sendMu.Lock()
-			peer.sendBytes -= wire.P2PFrameHeaderSize + len(frame.Payload)
-			peer.sendCount--
-			peer.sendMu.Unlock()
-		}
-	}
-}
+// -- Send root-chain messages to the peer -------------------------------------
 
 // SendNewTip announces the master's root tip with ChainID zero and no shard tip.
 // Slaves announce both their root and shard tips through internal communication;

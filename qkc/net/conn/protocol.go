@@ -49,23 +49,36 @@ func ClusterNonRPCOps() map[byte]struct{} {
 	return map[byte]struct{}{byte(wire.ClusterOpClosePeerCommand): {}}
 }
 
-// P2PSerializers returns an independent registry for peer commands and RPCs
+// RootP2PSerializers returns an independent registry for root-chain P2P commands and RPCs
 // after handshake. HELLO is excluded because the service exchanges and validates
 // it directly before constructing PeerConn.
-func P2PSerializers() map[byte]*OpSerializer {
+func RootP2PSerializers() map[byte]*OpSerializer {
+	return map[byte]*OpSerializer{
+		byte(wire.CommandOpNewTip):                OpSerializerFor[wire.NewTipCommand, wire.NewTipCommand](byte(wire.CommandOpNewTip)),
+		byte(wire.CommandOpGetRootHeadersRequest): OpSerializerFor[wire.GetRootHeadersRequest, wire.GetRootHeadersResponse](byte(wire.CommandOpGetRootHeadersResponse)),
+		byte(wire.CommandOpGetRootBlocksRequest):  OpSerializerFor[wire.GetRootBlocksRequest, wire.GetRootBlocksResponse](byte(wire.CommandOpGetRootBlocksResponse)),
+	}
+}
+
+// ShardP2PSerializers returns an independent registry for shard P2P commands and RPCs.
+func ShardP2PSerializers() map[byte]*OpSerializer {
 	return map[byte]*OpSerializer{
 		byte(wire.CommandOpNewTip):                 OpSerializerFor[wire.NewTipCommand, wire.NewTipCommand](byte(wire.CommandOpNewTip)),
 		byte(wire.CommandOpNewTransactions):        OpSerializerFor[wire.NewTransactionsCommand, wire.NewTransactionsCommand](byte(wire.CommandOpNewTransactions)),
-		byte(wire.CommandOpGetRootHeadersRequest):  OpSerializerFor[wire.GetRootHeadersRequest, wire.GetRootHeadersResponse](byte(wire.CommandOpGetRootHeadersResponse)),
-		byte(wire.CommandOpGetRootBlocksRequest):   OpSerializerFor[wire.GetRootBlocksRequest, wire.GetRootBlocksResponse](byte(wire.CommandOpGetRootBlocksResponse)),
 		byte(wire.CommandOpGetShardHeadersRequest): OpSerializerFor[wire.GetShardHeadersRequest, wire.GetShardHeadersResponse](byte(wire.CommandOpGetShardHeadersResponse)),
 		byte(wire.CommandOpGetShardBlocksRequest):  OpSerializerFor[wire.GetShardBlocksRequest, wire.GetShardBlocksResponse](byte(wire.CommandOpGetShardBlocksResponse)),
 	}
 }
 
-// P2PNonRPCOps returns the peer opcodes that do not expect a response after
-// handshake. HELLO is excluded for the same reason as in P2PSerializers.
-func P2PNonRPCOps() map[byte]struct{} {
+// RootP2PNonRPCOps returns root-chain P2P commands that do not expect a response.
+func RootP2PNonRPCOps() map[byte]struct{} {
+	return map[byte]struct{}{
+		byte(wire.CommandOpNewTip): {},
+	}
+}
+
+// ShardP2PNonRPCOps returns shard P2P commands that do not expect a response.
+func ShardP2PNonRPCOps() map[byte]struct{} {
 	return map[byte]struct{}{
 		byte(wire.CommandOpNewTip):          {},
 		byte(wire.CommandOpNewTransactions): {},
