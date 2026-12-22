@@ -1261,6 +1261,7 @@ func TestServiceDiscoveryOverGeth(t *testing.T) {
 		require.NoError(t, admin.CallContext(ctx, &peers, "admin_peers"))
 		require.Len(t, peers, 1)
 		info, _ := peers[0].Protocols["qkc"].(map[string]any)
+		require.Contains(t, info, "status")
 		require.Equal(t, announced.Hash().Hex(), info["tipHash"])
 	})
 }

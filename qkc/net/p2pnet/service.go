@@ -124,10 +124,14 @@ func (service *Service) peerInfo(id enode.ID) any {
 	service.mu.Lock()
 	peer := service.peers[clusterPeerID]
 	service.mu.Unlock()
-	if peer == nil || peer.ID() != id || peer.IsClosed() {
+	if peer == nil || peer.ID() != id {
 		return nil
 	}
-	return peer.info()
+	info := peer.info()
+	if peer.IsClosed() {
+		return nil
+	}
+	return info
 }
 
 // Close stops admitting peers, cancels HELLO exchanges, disconnects
