@@ -891,8 +891,8 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		}
 	}
 
-	// QKC keeps the Cancun header fields at zero and does not require a blob schedule.
-	if c.QuarkChain != nil && c.BlobScheduleConfig == nil {
+	// CheckQuarkChain already rejects blob schedules on QKC shards.
+	if c.QuarkChain != nil {
 		return nil
 	}
 	// Check that all forks with blobs explicitly define the blob schedule configuration.

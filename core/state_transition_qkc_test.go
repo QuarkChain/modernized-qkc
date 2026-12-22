@@ -78,6 +78,7 @@ func testDepositExecution(t *testing.T, amsterdam bool) {
 	config.QuarkChain = params.NewTestQuarkChainConfig(10002, 10001, 10002).QuarkChain
 	config.TerminalTotalDifficulty = nil
 	config.MergeNetsplitBlock = nil
+	config.BlobScheduleConfig = nil
 	gspec := quarkChainGenesis(&config, params.GenesisGasLimit)
 	gspec.Alloc = withSystemContracts(types.GenesisAlloc{
 		sender:   {Balance: big.NewInt(params.Ether)},
