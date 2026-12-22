@@ -26,4 +26,4 @@ jobs:
           freebsd-version
           uname -a
           go version
-          go run ./build/ci.go test -p 8 -skipfile .github/ci-tests.json
+          go run ./build/ci.go test -p 4 -skipfile .github/ci-tests.json

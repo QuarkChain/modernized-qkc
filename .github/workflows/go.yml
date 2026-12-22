@@ -120,7 +120,7 @@ jobs:
       - name: Run tests
         # Run the remaining long tests on the first Go version only.
         run: >-
-          go run build/ci.go test -p 8 -skipfile .github/ci-tests.json
+          go run build/ci.go test -p 4 -skipfile .github/ci-tests.json
           -short=${{ strategy.job-index != 0 }}
 
   execution-spec-tests:
@@ -143,7 +143,7 @@ jobs:
             cmd/keeper/go.sum
 
       - name: Run tests
-        run: go run build/ci.go test -p 8 ./tests
+        run: go run build/ci.go test -p 4 ./tests
 
   windows:
     name: Windows ${{ matrix.arch }}
@@ -199,7 +199,7 @@ jobs:
         shell: cmd
         run: |
           set PATH=%GETH_MINGW%\bin;%PATH%
-          go run build/ci.go test -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 8 -skipfile .github/ci-tests.json
+          go run build/ci.go test -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 4 -skipfile .github/ci-tests.json
           if errorlevel 1 exit /b 1
           rem Only rawdb's TestRandom is slow. Keep the other two on Windows.
-          go run build/ci.go test -cc %GETH_CC% -short -p 8 ./core/vm ./trie -run "^TestRandom$"
+          go run build/ci.go test -cc %GETH_CC% -short -p 4 ./core/vm ./trie -run "^TestRandom$"
