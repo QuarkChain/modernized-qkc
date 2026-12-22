@@ -364,5 +364,5 @@ func (service *Service) ForwardToPeer(peerID uint64, frame *wire.P2PFrame) error
 	if err != nil {
 		return err
 	}
-	return peer.EnqueueFrame(frame)
+	return peer.WriteFrame(frame)
 }
