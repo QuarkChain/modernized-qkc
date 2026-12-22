@@ -356,6 +356,8 @@ func waitForRPC(t *testing.T, ctx context.Context, check func(context.Context) e
 	}
 }
 
+// routeTestCluster holds an in-process cluster's devp2p server and slave
+// fixtures, indexed by shard chain ID.
 type routeTestCluster struct {
 	server *p2p.Server
 	peerID uint64
@@ -375,6 +377,8 @@ func startRouteTestCluster(ctx context.Context, t *testing.T, name string) *rout
 	for i := range cfg.Slaves {
 		deployment := &cfg.Slaves[i]
 		slave := &routeTestSlave{genesis: deployment.Genesis.ToBlock()}
+		// The shutdown callback fires from the master-conn failure path and
+		// must not block it, hence the goroutine.
 		service, err := slavenet.NewService(slavenet.ServiceConfig{
 			LocalChainID: deployment.Info.ChainID, ConfiguredChainIDs: cfg.Genesis.Config.ChainIDs,
 			ListenAddr: "127.0.0.1:0", Shutdown: func() { go slave.service.Stop() },
@@ -401,6 +405,8 @@ func startRouteTestCluster(ctx context.Context, t *testing.T, name string) *rout
 		t.Fatal(err)
 	}
 	cluster.server = stack.Server()
+	// Derive the cluster peer ID from the low 64 bits of the devp2p node ID,
+	// using the same mapping as p2pnet.
 	id := cluster.server.Self().ID()
 	cluster.peerID = binary.BigEndian.Uint64(id[len(id)-8:])
 	return cluster
@@ -426,6 +432,8 @@ func (s *routeTestSlave) Init(*qkctypes.RootBlock) error { return nil }
 
 func (s *routeTestSlave) HandlePeerClosed(peerID uint64) { s.closedPeers.Store(peerID, true) }
 
+// GetShardBlocks serves the local genesis. All clusters share the dev preset,
+// so the hash a remote route asks for equals this slave's genesis hash.
 func (s *routeTestSlave) GetShardBlocks(hashes []common.Hash) ([]*types.Block, error) {
 	if slices.Contains(hashes, s.genesis.Hash()) {
 		return []*types.Block{s.genesis}, nil

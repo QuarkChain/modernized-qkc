@@ -141,15 +141,19 @@ func TestRemoteMasterFailure(t *testing.T) {
 	require.Equal(t, originalCConnection, peers[c.info.ID].Network)
 }
 
-// A single slave route failure must tear down all of B's routes while C stays connected.
+// TestVirtualConnFailureDisconnectsPeer closes one virtual connection to B
+// and checks that A disconnects B and removes B's routes from both slaves
+// while C stays connected. All three clusters communicate over TCP in this
+// process, with shard business handlers stubbed.
 func TestVirtualConnFailureDisconnectsPeer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
+	// A is the hub; B and C each dial it once.
 	a := startRouteTestCluster(ctx, t, "A")
 	b := startRouteTestCluster(ctx, t, "B")
 	c := startRouteTestCluster(ctx, t, "C")
 
-	// 1. B and C dial A once. Exercise all four routes before closing any of them.
+	// 1. Verify that both of A's slaves can request a shard block from B and C.
 	b.dialOnce(ctx, t, a)
 	c.dialOnce(ctx, t, a)
 	for _, slave := range a.slaves {
@@ -157,35 +161,39 @@ func TestVirtualConnFailureDisconnectsPeer(t *testing.T) {
 		slave.waitForShardReply(ctx, t, c.peerID)
 	}
 	require.Len(t, a.server.Peers(), 2)
-	cPeers := c.server.Peers()
+	cPeers := c.server.Peers() // compared by identity after B's teardown
 	require.Len(t, cPeers, 1)
 	require.Equal(t, a.server.Self().ID(), cPeers[0].ID())
 
-	// 2. Close only the B route on shard 1. The slave reports the closure,
-	// and the master disconnects B and requests destruction on both slaves.
+	// 2. Close shard 1's virtual connection to B. The virtual connection manager
+	// reports the closure to A's master, which disconnects B.
 	a.slaves[shard1ID].service.ClosePeer(b.peerID)
 	require.Eventually(t, func() bool {
-		peers := a.server.Peers()
-		return len(peers) == 1 && peers[0].ID() == c.server.Self().ID() && b.server.PeerCount() == 0
+		aPeers := a.server.Peers()
+		aKeptOnlyC := len(aPeers) == 1 && aPeers[0].ID() == c.server.Self().ID()
+		return aKeptOnlyC && b.server.PeerCount() == 0
 	}, 5*time.Second, 10*time.Millisecond, "A should drop B and retain C")
 
 	// 3. Each slave must report a local lookup miss for B. A timeout or a
 	// closed transport would leave open the possibility of a stale route.
 	for chainID, slave := range a.slaves {
+		// B: the route is gone from the manager and the destroy callback fired.
 		_, err := slave.service.SendGetShardBlocks(ctx, b.peerID, []common.Hash{slave.genesis.Hash()})
 		require.EqualError(t, err, fmt.Sprintf("no virtual connection for peer %d", b.peerID), "shard %d", chainID)
-		_, closed := slave.closedPeers.Load(b.peerID)
-		require.True(t, closed, "shard %d must receive B's destroy command", chainID)
+		_, bDestroyed := slave.closedPeers.Load(b.peerID)
+		require.True(t, bDestroyed, "shard %d must receive B's destroy command", chainID)
 
+		// C: the route still works and no close callback has been recorded.
 		slave.waitForShardReply(ctx, t, c.peerID)
-		_, closed = slave.closedPeers.Load(c.peerID)
-		require.False(t, closed, "shard %d must retain C's route", chainID)
+		_, cDestroyed := slave.closedPeers.Load(c.peerID)
+		require.False(t, cDestroyed, "shard %d must retain C's route", chainID)
 	}
 	remaining := c.server.Peers()
 	require.Len(t, remaining, 1)
 	require.Same(t, cPeers[0], remaining[0], "C must retain its connection to A")
 
-	// The two slaves can still exchange and acknowledge an internal request.
-	first := a.slaves[shard1ID]
-	require.NoError(t, first.service.BroadcastXShardTxList(ctx, big.NewInt(shard2ID), first.genesis.Hash(), nil))
+	// 4. B's teardown must not disturb cluster-internal traffic: shard 1 still
+	// reaches shard 2 and gets its ACK (empty deposit lists are ACKed too).
+	sender := a.slaves[shard1ID]
+	require.NoError(t, sender.service.BroadcastXShardTxList(ctx, big.NewInt(shard2ID), sender.genesis.Hash(), nil))
 }
