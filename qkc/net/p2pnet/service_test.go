@@ -37,6 +37,7 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
+	"github.com/stretchr/testify/require"
 )
 
 var _ root.P2PClient = (*Service)(nil)
@@ -361,6 +362,41 @@ func TestServiceAdvertisesCurrentRootTip(t *testing.T) {
 			t.Fatal("client accepted a disconnected peer")
 		}
 	}
+}
+
+func TestServicePeerInfo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, backend := newTestService(t)
+		hello, accept := context.WithCancel(t.Context())
+		defer accept()
+		backend.newTip = func(uint64, *qkctypes.RootBlockHeader) error {
+			<-hello.Done()
+			return nil
+		}
+		id := enode.ID{31: 2}
+		remote, _ := startServicePeer(t, service, id)
+		getInfo := service.Protocols()[0].PeerInfo
+		tip := &qkctypes.RootBlockHeader{Number: 7}
+		hash := tip.Hash()
+		require.Nil(t, getInfo(id))
+		replyServiceHello(t, remote, readServiceHello(t, remote), tip)
+		synctest.Wait()
+		require.Equal(t, peerInfo{Status: "connected", TipHash: &hash}, getInfo(id))
+
+		// NEW_TIP updates the advertised hash even while HELLO is pending.
+		next := &qkctypes.RootBlockHeader{Number: 8}
+		next.TotalDifficulty.SetUint64(1)
+		encoded, err := next.MarshalSSZ()
+		require.NoError(t, err)
+		sendRaw(t, remote, byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{RootTip: encoded})
+		synctest.Wait()
+		hash = next.Hash()
+		require.Equal(t, peerInfo{Status: "connected", TipHash: &hash}, getInfo(id))
+		accept()
+		synctest.Wait()
+		require.Equal(t, peerInfo{Status: "ready", TipHash: &hash}, getInfo(id))
+		require.Nil(t, getInfo(enode.ID{0: 1, 31: 2}))
+	})
 }
 
 func TestServiceRejectsUnavailableClusterPeerID(t *testing.T) {
@@ -977,6 +1013,9 @@ func TestServiceVirtualConnACKWait(t *testing.T) {
 					if countServicePeers(service) != 1 {
 						t.Fatal("peer ID released while waiting for ACK")
 					}
+					if operation == "destroy" {
+						require.Nil(t, service.peerInfo(id), "closed peer is still awaiting its destroy ACK")
+					}
 					if finish == "close" {
 						backend.cancel()
 						if err := service.Close(); err != nil {
@@ -1216,6 +1255,13 @@ func TestServiceDiscoveryOverGeth(t *testing.T) {
 		if got := receiveTip(1); got.source != peerIDs[1] || got.tip.Hash() != announced.Hash() {
 			t.Fatalf("unexpected broadcast from discovered peer: %+v", got)
 		}
+		admin := stacks[1].Attach()
+		defer admin.Close()
+		var peers []p2p.PeerInfo
+		require.NoError(t, admin.CallContext(ctx, &peers, "admin_peers"))
+		require.Len(t, peers, 1)
+		info, _ := peers[0].Protocols["qkc"].(map[string]any)
+		require.Equal(t, announced.Hash().Hex(), info["tipHash"])
 	})
 }
 

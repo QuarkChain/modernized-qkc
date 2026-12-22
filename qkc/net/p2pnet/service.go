@@ -29,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p"
+	"github.com/ethereum/go-ethereum/p2p/enode"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -110,7 +111,23 @@ func (service *Service) Protocols() []p2p.Protocol {
 	// The QKC opcode is carried inside each frame.
 	return []p2p.Protocol{{
 		Name: "qkc", Version: protocolVersion, Length: 1, Run: service.runPeer,
+		PeerInfo: service.peerInfo,
 	}}
+}
+
+// peerInfo supplies protocols.qkc in admin_peers. Before QKC registers a
+// connection, geth displays "handshake". tipHash identifies the peer's advertised
+// root tip and can be present before the backend accepts HELLO. The status
+// becomes ready once the shard routes exist and the backend accepts HELLO.
+func (service *Service) peerInfo(id enode.ID) any {
+	clusterPeerID := binary.BigEndian.Uint64(id[len(id)-8:])
+	service.mu.Lock()
+	peer := service.peers[clusterPeerID]
+	service.mu.Unlock()
+	if peer == nil || peer.ID() != id || peer.IsClosed() {
+		return nil
+	}
+	return peer.info()
 }
 
 // Close stops admitting peers, cancels HELLO exchanges, disconnects
@@ -183,6 +200,7 @@ func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 	if err := service.backend.HandleNewTip(peer.ClusterPeerID(), remoteTip); err != nil {
 		return fmt.Errorf("handle HELLO root tip: %w", err)
 	}
+	peer.markReady()
 
 	<-peer.WaitUntilClosed()
 	return io.EOF
