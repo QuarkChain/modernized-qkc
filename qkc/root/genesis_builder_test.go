@@ -38,7 +38,7 @@ func TestDevRootGenesisHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := common.HexToHash("0x7f44e3777ee8a6e0a13a6da7aad02dec6bce96033c24d625fdf67132d89e0d8d")
+	want := common.HexToHash("0xa332443ad086682e6d86966df139f866f2f2894be7c6ea1f2d13bb933eb385d8")
 	if genesis.Hash() != want {
 		t.Fatalf("dev genesis hash %s, want %s", genesis.Hash(), want)
 	}

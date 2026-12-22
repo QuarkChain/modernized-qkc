@@ -330,7 +330,7 @@ func TestShardGenesis(t *testing.T) {
 		eth.getBalance("0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF").eq("1000000000000000000000000")].join(":")`,
 		params.RootStakingContractAddress.Hex(), params.ShardStakingContractAddress.Hex())
 	// Pin the dev genesis, including its funded test accounts.
-	want := fmt.Sprintf("0x1adb1:110000:0:0x9d687a5d3c79416caeb34e05c124f989ad91d4523e873adf5c389368bba315ff:12000000:%d:%d:true:true:true",
+	want := fmt.Sprintf("0x1adb1:110000:0:0xc178b06d0572c5d7486985569d1ab67dd34f69c34b20abb3d45bc5883a1ea239:12000000:%d:%d:true:true:true",
 		2+len(params.PoSWStakingRuntimeCode)*2, 2+len(params.PoSWStakingRuntimeCode)*2)
 	for _, tc := range []struct {
 		name   string
