@@ -46,6 +46,7 @@ import (
 type e2eCluster struct {
 	executable string
 	dir        string
+	logPath    string // Log of the most recent start.
 	rootRPC    string
 	shardRPC   map[uint64]string
 }
@@ -61,6 +62,11 @@ func newE2EClusters(t *testing.T, count int) []*e2eCluster {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newE2EClustersWithBinary(t, count, executable)
+}
+
+func newE2EClustersWithBinary(t *testing.T, count int, executable string) []*e2eCluster {
+	t.Helper()
 	dir := t.TempDir()
 	devDir := filepath.Join("..", "..", "qkc", "config", "dev")
 	type devNode struct {
@@ -166,6 +172,7 @@ func (c *e2eCluster) start(t *testing.T) func() {
 		t.Fatal(err)
 	}
 	defer logFile.Close()
+	c.logPath = logFile.Name()
 	// Cleanup runs in reverse registration order. Stop the processes before
 	// collecting their final logs, then remove the deployment directory.
 	t.Cleanup(func() {
@@ -343,7 +350,7 @@ func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, he
 
 // mineBlock requests work at the expected next height, seals it, and waits
 // for the submitted block to appear on the selected canonical chain.
-func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, height uint64) *e2eBlock {
+func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, height uint64, coinbase ...common.Address) *e2eBlock {
 	t.Helper()
 	endpoint, namespace := c.rootRPC, "root"
 	if chainID != 0 {
@@ -354,7 +361,11 @@ func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard
 		Number     hexutil.Uint64
 		Difficulty *hexutil.Big
 	}
-	if err := clusterRPCCall(ctx, endpoint, &work, namespace+"_getWork"); err != nil {
+	var miner *common.Address
+	if len(coinbase) != 0 {
+		miner = &coinbase[0]
+	}
+	if err := clusterRPCCall(ctx, endpoint, &work, namespace+"_getWork", miner); err != nil {
 		t.Fatal(err)
 	}
 	if uint64(work.Number) != height || work.Difficulty == nil || work.Difficulty.ToInt().Sign() <= 0 {
