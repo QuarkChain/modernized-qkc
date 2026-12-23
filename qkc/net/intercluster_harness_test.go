@@ -88,13 +88,13 @@ func startDisconnectedClusters(t *testing.T) (context.Context, *processCluster, 
 	require.NoError(t, err)
 	const portsPerCluster = 7 // Private TCP and HTTP per node, plus master P2P.
 	ports := clustertest.ReservePorts(t, 3*portsPerCluster)
-	a := startProcessCluster(t, bin, ports[:portsPerCluster])
-	b := startProcessCluster(t, bin, ports[portsPerCluster:2*portsPerCluster])
-	c := startProcessCluster(t, bin, ports[2*portsPerCluster:])
+	hub := startProcessCluster(t, bin, ports[:portsPerCluster])
+	a := startProcessCluster(t, bin, ports[portsPerCluster:2*portsPerCluster])
+	b := startProcessCluster(t, bin, ports[2*portsPerCluster:])
 
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	t.Cleanup(cancel)
-	return ctx, a, b, c
+	return ctx, hub, a, b
 }
 
 // startProcessCluster starts one master and two slaves using separate datadirs
@@ -201,7 +201,10 @@ func startProcessCluster(t *testing.T, bin string, ports []int) *processCluster 
 	return c
 }
 
-// setPeer adds or removes a static dial from c to remote.
+// setPeer adds or removes a static dial from c to remote. admin_addPeer starts
+// background dialing: geth establishes the connection and invokes QKC runPeer,
+// which exchanges HELLO automatically. The RPC returns without waiting for these
+// steps or for synchronization of the root tip advertised in HELLO.
 func (c *processCluster) setPeer(ctx context.Context, t *testing.T, remote *processCluster, method string) {
 	t.Helper()
 	var ok bool
@@ -211,6 +214,10 @@ func (c *processCluster) setPeer(ctx context.Context, t *testing.T, remote *proc
 
 // waitForPeerSet waits until admin_peers lists exactly the requested IDs
 // and reports the QKC protocol for each. Pending dials are outside this snapshot.
+// This only observes connections; it does not trigger dialing or handshakes.
+// Only the presence of the QKC protocol entry is checked, not its value:
+// "handshake", status "connected", and status "ready" all pass this check.
+// It therefore does not wait for QKC readiness or root synchronization.
 func (c *processCluster) waitForPeerSet(ctx context.Context, t *testing.T, ids ...string) map[string]p2p.PeerInfo {
 	t.Helper()
 	var byID map[string]p2p.PeerInfo
@@ -288,9 +295,17 @@ func (c *processCluster) waitForTip(ctx context.Context, t *testing.T, chainID u
 	})
 }
 
-// The master publishes its root tip before its slaves acknowledge delivery.
-// Building work on that root waits for delivery to finish. A slave ignores a
-// shard tip referencing an unknown root and does not retry it.
+// waitForRootDelivery waits for receiving cluster c to import root and finish
+// forwarding it from its master to its slaves. It does not mine or send a root.
+// In these tests hub mines root before A/B connect or reconnect. hub's QKC HELLO
+// advertises its root tip, triggering the receiving master's synchronization
+// from hub; an already connected receiver can learn the tip through a broadcast.
+//
+// Observing the master's root tip alone is insufficient: it becomes visible
+// before the slaves acknowledge delivery. root_getWork waits for that delivery
+// when building work on root; height root.Number+1 confirms the work uses root.
+// This must finish before the next shard tip broadcast, because a slave ignores
+// a shard tip referencing an unknown root and does not retry it.
 func (c *processCluster) waitForRootDelivery(ctx context.Context, t *testing.T, root blockTip) {
 	t.Helper()
 	c.waitForTip(ctx, t, rootChainID, root)
@@ -443,7 +458,9 @@ func (s *routeTestSlave) GetShardBlocks(hashes []common.Hash) ([]*types.Block, e
 
 func (s *routeTestSlave) AddXshardTxList(common.Hash, []*types.DepositTx) error { return nil }
 
-// TCP peering can finish before both masters have installed the shard routes.
+// waitForShardReply sends an RPC request for peerID's shard genesis block.
+// It retries until the expected block comes back, confirming this slave can
+// send requests to that peer's slave and receive its replies.
 func (s *routeTestSlave) waitForShardReply(ctx context.Context, t *testing.T, peerID uint64) {
 	t.Helper()
 	hash := s.genesis.Hash()
