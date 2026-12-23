@@ -1,20 +1,19 @@
 # QuarkChain testnet guide
 
-The [testnet preset](../config/testnet/) runs a root chain and six shards.
-All seven chains use Ethash proof of work mined by external CPU miners. The
-root chain and shards 110002 to 110006 also use PoSW with pyquarkchain's
-mainnet staking parameters. Every node runs the cluster launcher, which hosts
-the master and starts one geth child process per shard. One node also serves
-as the bootnode for peer discovery.
+The [testnet preset](../config/testnet/) uses Ethash with external CPU miners
+on the root chain and all eight shards. The root chain and shards 110002–110008
+also use pyquarkchain's mainnet PoSW settings.
 
-Run the commands from the repository root on Unix. The checks use Foundry's
-`cast` and `jq`. See the [configuration reference](../config/README.md) for
+On each node, `cluster` hosts the master and launches one `geth` process per
+shard. One node also serves as the bootnode for peer discovery.
+
+Run the commands from the repository root on Unix. See the [configuration reference](../config/README.md) for
 the TOML fields and the [single-node cluster test guide](single-node-cluster-test-guide.md)
 for more on the mining and staking RPCs.
 
 ## Network parameters
 
-Every node must use the same genesis sections in all seven TOML files. A
+Every node must use the same genesis sections in all nine TOML files. A
 change to any of them changes the root genesis hash (R0), and nodes with
 different R0 hashes do not peer.
 
@@ -27,9 +26,11 @@ different R0 hashes do not peer.
 | Shard 3 | 110004 | `http://127.0.0.1:18548` | 38003 | 80,000 QKC |
 | Shard 4 | 110005 | `http://127.0.0.1:18549` | 38004 | 160,000 QKC |
 | Shard 5 | 110006 | `http://127.0.0.1:18550` | 38005 | 320,000 QKC |
+| Shard 6 | 110007 | `http://127.0.0.1:18551` | 38006 | 40,000 QKC |
+| Shard 7 | 110008 | `http://127.0.0.1:18552` | 38007 | 160,000 QKC |
 
-The other consensus parameters follow the root and chains 0 to 5 of
-pyquarkchain's mainnet `cluster_config_template.json`.
+The staking amounts and the parameters below follow the root and chains 0 to 7
+in pyquarkchain's `mainnet/singularity/cluster_config_template.json`.
 
 | Parameter | Root | Shards |
 | --- | --- | --- |
@@ -56,8 +57,8 @@ The CPU test client `cluster mine` computes light Ethash on one thread. Its
 hash rate is limited by memory access rather than by the number of cores. On
 a 12-core arm64 machine, one miner alone reached about 1,000 H/s, but seven
 miners together reached only about 1,300 H/s, or about 180 H/s each. The
-genesis difficulties assume that one machine runs the root miner and all six
-shard miners.
+table uses that rate as a reference. Running all nine miners on one machine
+may give each miner a lower hash rate.
 
 | Chain | Genesis difficulty | `MinimumDifficulty` | Block time at 180 H/s |
 | --- | --- | --- | --- |
@@ -142,7 +143,7 @@ one root miner and one miner per shard.
 mkdir -p qkc-data/testnet/miners
 build/bin/cluster mine --root --loop --rpc http://127.0.0.1:18391 \
   < /dev/null > qkc-data/testnet/miners/root.log 2>&1 &
-for port in 18545 18546 18547 18548 18549 18550; do
+for port in 18545 18546 18547 18548 18549 18550 18551 18552; do
   build/bin/cluster mine --loop --rpc "http://127.0.0.1:$port" \
     < /dev/null > "qkc-data/testnet/miners/$port.log" 2>&1 &
 done
@@ -159,7 +160,7 @@ root block.
 ```sh
 cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
   | jq -er '.number' | cast to-dec
-for port in 18545 18546 18547 18548 18549 18550; do
+for port in 18545 18546 18547 18548 18549 18550 18551 18552; do
   cast block-number --rpc-url "http://127.0.0.1:$port"
 done
 ```
@@ -181,7 +182,7 @@ done
    ```
 
 3. To mine to your own address, change `CoinbaseAddress` under `[Node]` in
-   all seven TOML files, or pass `--coinbase <address>` to each miner.
+   all nine TOML files, or pass `--coinbase <address>` to each miner.
 4. Start the cluster and wait for `Cluster ready`.
 
    ```sh
@@ -195,7 +196,7 @@ done
      ./qkc-data/testnet/root/qkc-master.ipc
    ```
 
-The node syncs the root chain and all six shards through the master's P2P
+The node syncs the root chain and all eight shards through the master's P2P
 connection. Compare its heights with the bootnode's using the queries in
 [Mine blocks](#mine-blocks). To add hash power, start miners on this node in
 the same way.
@@ -204,7 +205,7 @@ the same way.
 
 A joined node can serve as a public RPC node, so others can connect wallets,
 query the shards, send transactions and mine through it. Before starting the
-cluster, change `[Node]` in each of the six slave TOMLs:
+cluster, change `[Node]` in each of the eight slave TOMLs:
 
 ```toml
 HTTPHost = "0.0.0.0"
@@ -213,7 +214,7 @@ HTTPCors = ["*"]
 ```
 
 - `HTTPHost = "0.0.0.0"` listens on all interfaces. Open TCP ports 18545 to
-  18550 in the firewall.
+  18552 in the firewall.
 - `HTTPVirtualHosts = ["*"]` accepts requests addressed to a domain name.
   Requests addressed to an IP address are accepted without it.
 - `HTTPCors = ["*"]` lets web pages on any origin call the RPC. Wallets such as
@@ -228,7 +229,7 @@ build/bin/cluster mine --loop --rpc http://<public-ip>:18545 --coinbase <address
 ```
 
 Keep the root RPC in `master.toml` on 127.0.0.1. Users connect to
-`http://<public-ip>:18545` to `http://<public-ip>:18550` with the chain IDs in
+`http://<public-ip>:18545` to `http://<public-ip>:18552` with the chain IDs in
 [Network parameters](#network-parameters). Miners on this node keep using the
 127.0.0.1 endpoints in [Mine blocks](#mine-blocks). The RPC server has no TLS,
 authentication or rate limiting, and a `shard_getWork` call with a coinbase
@@ -382,7 +383,8 @@ The first difficulty should be the second divided by 20, for example 84 and
 1688. The running shard miner picks up the discounted work automatically.
 Blocks on that shard then arrive up to 20 times faster until the difficulty
 rises to match. Covering the full window on shards 110003 to 110006 takes
-10,240,000, 20,480,000, 40,960,000 and 81,920,000 QKC.
+10,240,000, 20,480,000, 40,960,000 and 81,920,000 QKC. Shard 110007 requires
+10,240,000 QKC and shard 110008 requires 40,960,000 QKC before staking decay.
 
 ### Root PoSW
 
