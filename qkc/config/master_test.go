@@ -149,8 +149,11 @@ func TestTestnetPreset(t *testing.T) {
 	if _, err := root.BuildRootGenesis(cfg.Genesis, cfg.ShardGeneses()); err != nil {
 		t.Fatalf("build root genesis: %v", err)
 	}
-	if cfg.NetworkID != 110000 || len(cfg.Slaves) != 6 {
-		t.Fatalf("want network 110000 with 6 shards, have %d with %d", cfg.NetworkID, len(cfg.Slaves))
+	// pyquarkchain mainnet disables staking on chain 0. Chains 6 and 7 reuse
+	// the stakes of chains 2 and 4, so the amounts stop doubling after chain 5.
+	stakePerBlockQKC := [...]int64{0, 20_000, 40_000, 80_000, 160_000, 320_000, 40_000, 160_000}
+	if cfg.NetworkID != 110000 || len(cfg.Slaves) != len(stakePerBlockQKC) {
+		t.Fatalf("want network 110000 with %d shards, have %d with %d", len(stakePerBlockQKC), cfg.NetworkID, len(cfg.Slaves))
 	}
 	n, rootPoSW := cfg.Node, cfg.Genesis.Config.PoSW
 	if n.DataDir == "" || n.P2P.NoDiscovery || n.P2P.NoDial || n.StartLocalMining || !n.EnableMiningRPC {
@@ -168,16 +171,18 @@ func TestTestnetPreset(t *testing.T) {
 		if shard.ConsensusType != params.ConsensusEthash {
 			t.Errorf("chain %v must use POW_ETHASH", slave.Info.ChainID)
 		}
-		// Mainnet chain 0 is PoW only; chains 1-5 stake 20,000 QKC per block, doubling each chain.
-		if i == 0 {
+		if stakePerBlockQKC[i] == 0 {
 			if shard.PoSW.StakingEnabled {
 				t.Errorf("chain %v must not enable staking", slave.Info.ChainID)
 			}
 			continue
 		}
-		stake := new(big.Int).Mul(big.NewInt(20000<<(i-1)), qkc)
+		stake := new(big.Int).Mul(big.NewInt(stakePerBlockQKC[i]), qkc)
 		if !shard.PoSW.StakingEnabled || shard.PoSW.StakePerBlock.Cmp(stake) != 0 {
 			t.Errorf("chain %v must stake %v per block", slave.Info.ChainID, stake)
+		}
+		if shard.PoSW.WindowSize != 256 || shard.PoSW.DiffDivider != 20 || !shard.PoSW.PoSWStakingDecayEnabled {
+			t.Errorf("chain %v must use a 256-block PoSW window, difficulty divider 20 and staking decay", slave.Info.ChainID)
 		}
 	}
 }

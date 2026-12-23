@@ -1,4 +1,4 @@
-# Testnet shard 110004 (chain 3 of 6). Launch with:
+# Testnet shard 110004 (chain 3 of 8). Launch with:
 #   build/bin/cluster --config qkc/config/testnet/master.toml
 # Runtime paths are relative to the working directory (the repository root).
 
@@ -28,8 +28,7 @@ DiscoveryV4 = false
 DiscoveryV5 = false
 
 # Native TOML uses Go field names and big integer/rational strings; byte fields use single-line arrays.
-# Mixhash holds the genesis PoW difficulty (2000). With the root and all six shard
-# CPU miners on one machine, each miner gets about 180 H/s, or about 10 s per block.
+# Mixhash holds the genesis PoW difficulty (2000), about 11 s per block at 180 H/s.
 [Eth.Genesis]
 Nonce = 0
 Timestamp = 1797811200
@@ -54,7 +53,7 @@ LondonBlock = "0"
 
 [Eth.Genesis.Config.QuarkChain]
 ConsensusType = "POW_ETHASH"
-ChainIDs = ["110001", "110002", "110003", "110004", "110005", "110006"]
+ChainIDs = ["110001", "110002", "110003", "110004", "110005", "110006", "110007", "110008"]
 RewardTaxRate = "0.5"
 MaxBlocksPerRootBlock = 18
 

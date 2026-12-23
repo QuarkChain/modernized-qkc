@@ -24,8 +24,8 @@ under `qkc-data/` is ignored by Git.
 
 ## Testnet preset
 
-[testnet/master.toml](testnet/master.toml) and its six shard TOMLs
-(chain IDs 110001 to 110006) define a multi-node testnet with Ethash mining,
+[testnet/master.toml](testnet/master.toml) and its eight shard TOMLs
+(chain IDs 110001 to 110008) define a multi-node testnet with Ethash mining,
 mainnet-style PoSW and persistent data under `./qkc-data/testnet`. See the
 [testnet guide](../docs/testnet-guide.md) to start the bootnode, join other
 nodes, mine and stake.
