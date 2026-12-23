@@ -22,6 +22,14 @@ the working directory. An empty value keeps chain state in memory. Set a
 distinct path per node to retain its state across restarts. Runtime data
 under `qkc-data/` is ignored by Git.
 
+## Testnet preset
+
+[testnet/master.toml](testnet/master.toml) and its eight shard TOMLs
+(chain IDs 110001 to 110008) define a multi-node testnet with Ethash mining,
+mainnet-style PoSW and persistent data under `./qkc-data/testnet`. See the
+[testnet guide](../docs/testnet-guide.md) to start the bootnode, join other
+nodes, mine and stake.
+
 ## Simulated mining
 
 Each node reads `StartLocalMining` and `SimulatedBlockTime` from `[Node]` in
@@ -148,9 +156,16 @@ first startup, the slave writes its genesis block, state and chain configuration
 Keep the original TOMLs for initializing other nodes because `geth dumpconfig`
 omits genesis.
 
-`Eth.Genesis.Alloc` sets the initial account balances. Changing a genesis
-balance changes both the shard genesis hash and the R0 hash. Use fresh data directories for a cluster
-with the new allocation.
+`Eth.Genesis.Alloc` sets the initial account balances and contract code.
+Both dev shards predeploy the [EIP-2935 history contract](https://eips.ethereum.org/EIPS/eip-2935).
+Starting with block 1, each shard stores its parent block hash in the history
+contract before executing transactions.
+
+To do the same on a custom shard, copy the contract's allocation from a dev
+TOML and set `PragueTime = 0`.
+The fork setting enables the system call but does not deploy the contract.
+
+Changing the allocation changes both the shard genesis hash and the R0 hash.
 
 #### Test accounts
 

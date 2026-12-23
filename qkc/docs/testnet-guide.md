@@ -1,0 +1,398 @@
+# QuarkChain testnet guide
+
+The [testnet preset](../config/testnet/) uses Ethash with external CPU miners
+on the root chain and all eight shards. The root chain and shards 110002–110008
+also use pyquarkchain's mainnet PoSW settings.
+
+On each node, `cluster` hosts the master and launches one `geth` process per
+shard. One node also serves as the bootnode for peer discovery.
+
+Each chain’s genesis settings must match across all nodes.
+Peers must share the network ID and the root genesis hash (R0).
+
+## Join an existing testnet
+
+Check out the same revision as the bootnode operator.
+
+### Build
+
+From the repository root on Unix, build `cluster` and `geth`.
+
+```sh
+make cluster
+```
+
+### Configure peer discovery
+
+The preset includes a bootnode. If the operator gives you a different
+Ethereum Node Record (ENR), replace the entry under `[Node.P2P]` in
+`qkc/config/testnet/master.toml` with the full record.
+
+```toml
+BootstrapNodesV5 = ["enr:<bootnode-record>"]
+```
+
+### Launch the cluster
+
+To accept inbound peers, set `NAT = "extip:<public-ip>"` under `[Node.P2P]`
+and open port 30303 for both TCP and UDP.
+If this host will [serve public shard RPC](#serve-public-rpc), configure the
+shard TOMLs before launch.
+
+```sh
+build/bin/cluster --config qkc/config/testnet/master.toml
+```
+
+When the launcher logs `Cluster ready`, leave it running and open a second
+terminal in the repository root.
+
+### Verify the node
+
+Check the master's peer count.
+
+```sh
+build/bin/geth attach --exec 'admin.peers.length' \
+  ./qkc-data/testnet/root/qkc-master.ipc
+```
+
+The master needs at least one peer to sync the root chain and all eight shards.
+Use Foundry's `cast` and `jq` to check the root height followed by the shard
+heights in chain ID order (110001–110008).
+
+```sh
+cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
+  | jq -er '.number' | cast to-dec
+for port in 18545 18546 18547 18548 18549 18550 18551 18552; do
+  cast block-number --rpc-url "http://127.0.0.1:$port"
+done
+```
+
+Repeat the queries to see the heights advance as the network produces blocks.
+Compare them with the bootnode's heights to see whether your node has caught up.
+To contribute hash power, you can also [start miners](#mine-blocks).
+
+## Start a new testnet
+
+On the bootnode host, [build the binaries](#build). Set `BootstrapNodesV5 = []`
+under `[Node.P2P]` in `qkc/config/testnet/master.toml`, then
+[launch the cluster](#launch-the-cluster) with inbound peering enabled.
+
+### Share the bootnode ENR
+
+In the second terminal, retrieve the bootnode's Ethereum Node Record (ENR).
+A new bootnode can have zero peers until another node connects.
+
+```sh
+build/bin/geth attach --exec 'admin.nodeInfo.enr' \
+  ./qkc-data/testnet/root/qkc-master.ipc
+```
+
+Give the returned `enr:...` record to operators [joining the testnet](#join-an-existing-testnet),
+then start miners to produce blocks.
+
+## Mine blocks
+
+In a separate shell on the node's host, start one [CPU miner](../config/README.md#cpu-test-client)
+per chain. Each uses one thread. Pass `--coinbase <address>` to override the
+[default reward address](#accounts).
+
+```sh
+mkdir -p qkc-data/testnet/miners
+build/bin/cluster mine --root --loop --rpc http://127.0.0.1:18391 \
+  < /dev/null > qkc-data/testnet/miners/root.log 2>&1 &
+for port in 18545 18546 18547 18548 18549 18550 18551 18552; do
+  build/bin/cluster mine --loop --rpc "http://127.0.0.1:$port" \
+    < /dev/null > "qkc-data/testnet/miners/$port.log" 2>&1 &
+done
+tail -F qkc-data/testnet/miners/*.log
+```
+
+Each miner logs `accepted: number=...` for every block it mines.
+[Check the block heights](#verify-the-node) in another terminal.
+
+## Serve public RPC
+
+To let remote wallets and miners use the shard RPCs, set the following
+fields under `[Node]` in each of the eight slave TOMLs before launch.
+
+```toml
+HTTPHost = "0.0.0.0"
+HTTPVirtualHosts = ["*"]
+HTTPCors = ["*"]
+```
+
+- `HTTPHost = "0.0.0.0"` listens on all interfaces. Open TCP ports 18545 to
+  18552 in the firewall.
+- `HTTPVirtualHosts = ["*"]` accepts requests addressed to a domain name.
+  Requests sent directly to an IP address pass the virtual host check automatically.
+- `HTTPCors = ["*"]` lets web pages on any origin call the RPC. Wallets such as
+  MetaMask and tools such as `cast` do not need it.
+
+Remote clients use the public host with the shard's [port and chain ID](#chain-ids-and-ports).
+The endpoint also exposes the [shard mining RPCs](../config/README.md#shard-mining-rpc).
+
+```sh
+build/bin/cluster mine --loop --rpc http://<public-ip>:18545 --coinbase <address>
+```
+
+Keep the root RPC on 127.0.0.1. Use an HTTPS reverse proxy with rate limiting
+for a long-running public endpoint. The RPC server has no built-in TLS,
+authentication or rate limiting, and a `shard_getWork` call for a new
+coinbase can trigger block construction.
+
+## Send transactions
+
+Both examples send 1 QKC from [account 2](#accounts) on shard 110001 to a
+fresh address.
+
+### Transfer with MetaMask
+
+Each shard is a separate MetaMask network. For this transfer, add shard
+110001 using its [chain ID and RPC URL](#chain-ids-and-ports). Use `QKC`
+as the currency symbol and a name such as `QKC testnet 110001`.
+From another computer, use the node's [public RPC](#serve-public-rpc) or
+keep this SSH tunnel open to use the listed localhost URL.
+
+```sh
+ssh -N -L 18545:127.0.0.1:18545 <user>@<node-host>
+```
+
+Import account 2 with its private key. Create a recipient address on the node's host.
+
+```sh
+RECIPIENT=$(cast wallet address --private-key "0x$(openssl rand -hex 32)")
+echo "$RECIPIENT"
+```
+
+Send 1 QKC to that address with the fees MetaMask suggests. The transaction
+confirms when the shard 110001 miner includes it, usually within 20 seconds.
+Then check the balance, which should be `1.000000000000000000`.
+
+```sh
+cast balance "$RECIPIENT" --ether --rpc-url http://127.0.0.1:18545
+```
+
+After a [reset](#stop-restart-and-reset), MetaMask still holds the account's
+activity and nonce from the old chain. Clear the activity and nonce data in
+MetaMask's advanced settings before sending again.
+
+### Cross-shard transfer with cast
+
+In one shell on the node's host, create a recipient on shard 110002 and check
+its starting balance.
+
+```sh
+XSHARD_KEY=<account-2-private-key>
+XSHARD_TO=$(cast wallet address --private-key "0x$(openssl rand -hex 32)")
+cast balance "$XSHARD_TO" --rpc-url http://127.0.0.1:18546
+```
+
+Call the outbox on shard 110001. It refunds any `--value` above the transfer
+amount and destination gas cost. See the [outbox arguments and fee calculation](single-node-cluster-test-guide.md#test-a-cross-shard-transfer).
+
+```sh
+XSHARD_TX=$(cast send 0x000000000000000000000000000000514b430100 \
+  'send(uint256,address,uint256,uint64,bool,bytes)' \
+  110002 "$XSHARD_TO" 1000000000000000000 9000 true 0x \
+  --rpc-url http://127.0.0.1:18545 --private-key "$XSHARD_KEY" \
+  --gas-limit 120000 --gas-price 2gwei --priority-gas-price 2gwei \
+  --value 1000018000000000000 --async)
+echo "$XSHARD_TX"
+```
+
+Check the receipt on shard 110001 and the recipient's balance on shard 110002.
+
+```sh
+cast receipt "$XSHARD_TX" status --async --rpc-url http://127.0.0.1:18545
+cast balance "$XSHARD_TO" --ether --rpc-url http://127.0.0.1:18546
+```
+
+Shard 110002 credits the recipient after a root block confirms the source
+block, usually within one to two minutes. Repeat the queries until the
+receipt shows success and the balance is `1.000000000000000000`.
+
+- If `cast send` reports `replacement transaction underpriced`, account 2
+  already has a pending transaction with that nonce on shard 110001. To avoid
+  replacing it, wait for that transaction (such as the MetaMask transfer) to
+  confirm before retrying.
+- If `cast receipt` reports `tx not found`, the transaction may still be
+  pending on shard 110001. Check the receipt again after the next block on
+  that shard.
+
+## Test PoSW staking
+
+Stakes are locked in the staking contracts deployed at genesis. The miner's
+coinbase must send the stake itself. A coinbase's quota is
+`stake / StakePerBlock` blocks, capped at `WindowSize`. A block gets the
+discounted difficulty (`difficulty / DiffDivider`) while the coinbase has
+mined fewer blocks than its quota among the previous `WindowSize - 1` blocks.
+Blocks mined before the stake count too.
+
+Use the key for [account 1](#accounts) in the same shell for both examples.
+
+```sh
+STAKER_KEY=<account-1-private-key>
+STAKER=$(cast wallet address --private-key "$STAKER_KEY")
+```
+
+### Shard PoSW
+
+To cover the full shard window at genesis, multiply the shard's
+[stake per block](#chain-ids-and-ports) by 256. On shard 110002, deposit
+5,120,000 QKC into the shard staking contract.
+
+```sh
+SHARD_RPC=http://127.0.0.1:18546
+cast send 0x514b430000000000000000000000000000000002 --value 5120000ether \
+  --rpc-url "$SHARD_RPC" --private-key "$STAKER_KEY" \
+  --gas-limit 100000 --gas-price 2gwei --priority-gas-price 2gwei
+```
+
+The stake applies from the next block. Check the locked amount, then compare
+the work for the staking account with the work for an account without stake.
+
+```sh
+cast call 0x514b430000000000000000000000000000000002 \
+  'getLockedStakes(address)(uint256,address)' "$STAKER" --rpc-url "$SHARD_RPC"
+cast rpc shard_getWork "$STAKER" --rpc-url "$SHARD_RPC" \
+  | jq -r '.difficulty' | cast to-dec
+cast rpc shard_getWork 0x6BA347c11A7E3499C06f6fDF612e247c2Dab9d61 \
+  --rpc-url "$SHARD_RPC" | jq -r '.difficulty' | cast to-dec
+```
+
+While the staking account has quota, its miner automatically uses the base
+difficulty divided by 20, rounded down. For example, at a base difficulty
+of 1,688, `shard_getWork` returns 84 for the staking account and 1,688 for
+the unstaked account.
+
+At the same hash rate, finding a valid seal takes about one twentieth as
+long on average with the discount. Shard blocks may arrive sooner, and
+shorter block intervals can raise the base difficulty.
+
+### Root PoSW
+
+Each root block reads the stakes from the shard 110001 block its parent confirmed.
+Discounted [root work](../config/README.md#root-mining-rpc) requires the
+staking account's signature or its authorized signer's signature.
+
+Before staking, stop the [root miner](#mine-blocks) in its original shell
+(`kill %1` if it is job 1). Restart it with the staking key. Its default dev
+key would cause `invalid Ethash proof of work` once the discount applies.
+
+```sh
+build/bin/cluster mine --root --loop --rpc http://127.0.0.1:18391 \
+  --privateKey "$STAKER_KEY" < /dev/null > qkc-data/testnet/miners/root.log 2>&1 &
+```
+
+Stake 20,000,000 QKC to cover 20 root blocks per window.
+
+```sh
+cast send 0x514b430000000000000000000000000000000001 --value 20000000ether \
+  --rpc-url http://127.0.0.1:18545 --private-key "$STAKER_KEY" \
+  --gas-limit 100000 --gas-price 2gwei --priority-gas-price 2gwei
+```
+
+After a root block confirms the deposit, `root_getWork` should return
+`"diffDivider": "0x2710"` (10,000) for the staking account.
+
+```sh
+cast rpc root_getWork "$STAKER" --rpc-url http://127.0.0.1:18391 \
+  | jq '{number, difficulty, diffDivider}'
+```
+
+While quota remains, the miner logs the discounted difficulty (for example
+`difficulty=1`) and signs its blocks. Check the latest header for the
+staking address and a nonzero signature.
+
+```sh
+cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
+  | jq '{miner, signature}'
+```
+
+Stakes remain locked until the staking account calls `unlock()`. It can call
+`withdrawAll()` three days later.
+
+## Stop, restart and reset
+
+If you started miners, return to their shell. Press Ctrl-C if `tail -F`
+is still showing logs. Run `jobs` and stop the `cluster mine` jobs by number.
+For example, use `kill %1 %2` if the miners are jobs 1 and 2.
+
+Press Ctrl-C in the cluster terminal. To restart, [launch the cluster](#launch-the-cluster)
+with the same data directory. Each shard resumes at its last root-confirmed block.
+
+To reset a node, stop it and delete `./qkc-data/testnet/`. Use fresh data
+directories on all nodes when switching to a new genesis. Resetting the
+bootnode also removes its node key from `./qkc-data/testnet/root/`.
+After restarting the bootnode, [share the new ENR](#share-the-bootnode-enr).
+
+## Network reference
+
+### Chain IDs and ports
+
+| Chain | Chain ID | HTTP RPC | Private port | PoSW stake per block |
+| --- | --- | --- | --- | --- |
+| Root | - | `http://127.0.0.1:18391` | 18491 | 1,000,000 QKC, staked on shard 110001 |
+| Shard 0 | 110001 | `http://127.0.0.1:18545` | 38000 | PoSW disabled |
+| Shard 1 | 110002 | `http://127.0.0.1:18546` | 38001 | 20,000 QKC |
+| Shard 2 | 110003 | `http://127.0.0.1:18547` | 38002 | 40,000 QKC |
+| Shard 3 | 110004 | `http://127.0.0.1:18548` | 38003 | 80,000 QKC |
+| Shard 4 | 110005 | `http://127.0.0.1:18549` | 38004 | 160,000 QKC |
+| Shard 5 | 110006 | `http://127.0.0.1:18550` | 38005 | 320,000 QKC |
+| Shard 6 | 110007 | `http://127.0.0.1:18551` | 38006 | 40,000 QKC |
+| Shard 7 | 110008 | `http://127.0.0.1:18552` | 38007 | 160,000 QKC |
+
+The dev preset uses the same network ID and shares chain IDs 110001 and
+110002 with the testnet. Their root genesis hashes distinguish them during
+peering. When adding either chain ID to a wallet, check the RPC endpoint.
+
+### Consensus parameters
+
+The staking and reward settings follow the root and chains 0 to 7 in
+pyquarkchain's [mainnet configuration](https://github.com/QuarkChain/pyquarkchain/blob/master/mainnet/singularity/cluster_config_template.json).
+
+| Parameter | Root | Shards |
+| --- | --- | --- |
+| `AdjustmentCutoff` / `AdjustmentFactor` | 40 / 1024 | 7 / 512 |
+| Estimated average block time after difficulty adjustment | About 58 s | About 10 s |
+| Block subsidy (`CoinbaseAmount`) | 156 QKC | 6.5 QKC |
+| `EpochInterval` in blocks / `DecayFactor` | 525,600 / 0.88 | 3,153,600 / 0.88 |
+| PoSW `WindowSize` / `DiffDivider` | 512 / 10,000 | 256 / 20 |
+
+For ordinary PoW, the estimated mean block time is `AdjustmentCutoff / ln(2)`.
+This assumes steady hash power, exponentially distributed block intervals
+and difficulty above the minimum. The root and shards use the same
+[difficulty adjustment rule](../../consensus/poswshard/difficulty.go).
+
+All chains share `NetworkID = 110000`, `RewardTaxRate = 0.5` and
+`MaxBlocksPerRootBlock = 18`. Each shard has a genesis gas limit of
+12,000,000. Shard stake requirements decay with the block subsidy
+(`PoSWStakingDecayEnabled = true`). Root rewards are credited on shard 110001.
+For the TOML fields, see the [configuration reference](../config/README.md).
+
+### Initial difficulty
+
+| Chain | Genesis difficulty | `MinimumDifficulty` |
+| --- | --- | --- |
+| Root | 10,000 | 2,500 |
+| Each shard | 2,000 | 500 |
+
+pyquarkchain uses the genesis difficulty as its minimum. The testnet sets
+the minimum to a quarter of the genesis value so difficulty can fall on
+slower machines. For block 1, the node adjusts the genesis difficulty using
+the time since genesis. After a long pause, the new block's difficulty can
+fall by up to 99/1024 of its parent's difficulty on the root chain or
+99/512 on a shard.
+
+### Accounts
+
+The genesis funds two accounts with 1,000,000,000 QKC each on every shard.
+The testnet operator holds their private keys.
+
+| Account | Address | Use in this guide |
+| --- | --- | --- |
+| Account 1 | `0xea0A5a608751937FfA5371756c6526bbA1d3a203` | Default mining recipient and [PoSW staker](#test-posw-staking) |
+| Account 2 | `0x6BA347c11A7E3499C06f6fDF612e247c2Dab9d61` | Sender in the [transfer examples](#send-transactions) |
+
+To change the default reward address, set `CoinbaseAddress` under `[Node]`
+in the master and each shard TOML before launch.

@@ -25,6 +25,28 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 )
 
+func TestVerifyQuarkChainBlobGas(t *testing.T) {
+	config := params.NewTestQuarkChainConfig(10001)
+	parent := &types.Header{Number: big.NewInt(0)}
+	zero, blob := uint64(0), uint64(params.BlobTxBlobGasPerBlob)
+	for _, test := range []struct {
+		name         string
+		used, excess *uint64
+		valid        bool
+	}{
+		{"zero", &zero, &zero, true},
+		{"missing used", nil, &zero, false},
+		{"missing excess", &zero, nil, false},
+		{"nonzero used", &blob, &zero, false},
+		{"nonzero excess", &zero, &blob, false},
+	} {
+		header := &types.Header{Number: big.NewInt(1), BlobGasUsed: test.used, ExcessBlobGas: test.excess}
+		if err := VerifyEIP4844Header(config, parent, header); (err == nil) != test.valid {
+			t.Errorf("%s: got error %v, want valid %t", test.name, err, test.valid)
+		}
+	}
+}
+
 func TestCalcExcessBlobGas(t *testing.T) {
 	var (
 		config        = params.MainnetChainConfig

@@ -1,0 +1,51 @@
+# Testnet master (root chain). From the repository root, launch with:
+#   build/bin/cluster --config qkc/config/testnet/master.toml
+# Runtime paths are relative to the working directory.
+
+[Node]
+DataDir = "./qkc-data/testnet/root"
+PrivateHost = "127.0.0.1"
+PrivatePort = 18491
+IPCPath = "qkc-master.ipc"
+CoinbaseAddress = "0xea0A5a608751937FfA5371756c6526bbA1d3a203"
+StartLocalMining = false
+EnableMiningRPC = true
+HTTPHost = "127.0.0.1"
+HTTPPort = 18391
+HTTPModules = ["web3", "root"]
+
+# External P2P. The bootnode keeps BootstrapNodesV5 empty; other nodes list
+# the bootnode ENR here. Set NAT to "extip:<public-ip>" on a public host.
+[Node.P2P]
+ListenAddr = ":30303"
+MaxPeers = 25
+NoDial = false
+NoDiscovery = false
+BootstrapNodesV5 = ["enr:-Lu4QCDJq61UmKJfzx5L-bxGEVuh1cOoVZh3fN1ItjNQE9j3HvdLnrR28lKx5958WPqsZ_D1pcm7PHbaD0PggHNUtMuGAaKXva9SgmlkgnY0gmlwhEFtcySDcWtj5YMBrbCgBvyNaMfnZDVZaTVPnAW3uVzxErRJ2DjwsWczFdU7JteJc2VjcDI1NmsxoQIrVVweZHfl0rCNvDSr8TGEyR1F45VEp7p4-DuwrG6OaIN0Y3CCdl-DdWRwgnZf"]
+
+[Root]
+NetworkID = 110000
+# List one slave TOML per configured chain ID, even when Root.Genesis is omitted.
+# Paths resolve relative to this file. R0 orders shard headers by increasing chain ID.
+ShardConfigs = ["slave-110001.toml", "slave-110002.toml", "slave-110003.toml", "slave-110004.toml", "slave-110005.toml", "slave-110006.toml", "slave-110007.toml", "slave-110008.toml"]
+
+# At 180 H/s, the genesis difficulty of 10000 gives about 56 s per root block.
+[Root.Genesis]
+Timestamp = 1797811200
+Difficulty = "10000"
+
+[Root.Genesis.Config]
+ConsensusType = "POW_ETHASH"
+
+# Mainnet root PoSW: 1,000,000 QKC per block staked on the first chain, 512-block window, difficulty / 10000.
+[Root.Genesis.Config.PoSW]
+AdjustmentCutoff = 40
+AdjustmentFactor = 1024
+MinimumDifficulty = "2500"
+CoinbaseAmount = "156000000000000000000"
+EpochInterval = 525600
+DecayFactor = "0.88"
+StakingEnabled = true
+WindowSize = 512
+StakePerBlock = "1000000000000000000000000"
+DiffDivider = 10000

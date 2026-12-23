@@ -17,6 +17,7 @@
 package config
 
 import (
+	"bytes"
 	"math/big"
 	"net"
 	"os"
@@ -34,6 +35,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p/enr"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/mining"
+	"github.com/ethereum/go-ethereum/qkc/root"
 )
 
 func writeMasterDeployment(t *testing.T, filename string, edit func(string) string) string {
@@ -137,6 +139,56 @@ func TestDevPreset(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(slave.Path, spec.Node, spec.Eth.Genesis.Config.QuarkChain.ConsensusType, 3)
+		history := spec.Eth.Genesis.Alloc[params.HistoryStorageAddress]
+		if history.Nonce != 1 || !bytes.Equal(history.Code, params.HistoryStorageCode) {
+			t.Errorf("%s: missing or invalid EIP-2935 history contract in genesis", slave.Path)
+		}
+	}
+}
+
+func TestTestnetPreset(t *testing.T) {
+	cfg, err := LoadMaster(filepath.Join("testnet", "master.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.BuildRootGenesis(cfg.Genesis, cfg.ShardGeneses()); err != nil {
+		t.Fatalf("build root genesis: %v", err)
+	}
+	// pyquarkchain mainnet disables staking on chain 0. Chains 6 and 7 reuse
+	// the stakes of chains 2 and 4, so the amounts stop doubling after chain 5.
+	stakePerBlockQKC := [...]int64{0, 20_000, 40_000, 80_000, 160_000, 320_000, 40_000, 160_000}
+	if cfg.NetworkID != 110000 || len(cfg.Slaves) != len(stakePerBlockQKC) {
+		t.Fatalf("want network 110000 with %d shards, have %d with %d", len(stakePerBlockQKC), cfg.NetworkID, len(cfg.Slaves))
+	}
+	n, rootPoSW := cfg.Node, cfg.Genesis.Config.PoSW
+	if n.DataDir == "" || n.P2P.NoDiscovery || n.P2P.NoDial || n.StartLocalMining || !n.EnableMiningRPC {
+		t.Error("master must persist data, enable discovery and leave mining to the mining RPCs")
+	}
+	if cfg.Genesis.Config.ConsensusType != params.ConsensusEthash || !rootPoSW.StakingEnabled || rootPoSW.DiffDivider != 10000 {
+		t.Error("root must use POW_ETHASH with mainnet PoSW")
+	}
+	qkc := new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)
+	for i, slave := range cfg.Slaves {
+		if want := big.NewInt(110001 + int64(i)); slave.Info.ChainID.Cmp(want) != 0 {
+			t.Fatalf("slave %d: want chain %v, have %v", i, want, slave.Info.ChainID)
+		}
+		shard := slave.Genesis.Config.QuarkChain
+		if shard.ConsensusType != params.ConsensusEthash {
+			t.Errorf("chain %v must use POW_ETHASH", slave.Info.ChainID)
+		}
+		if stakePerBlockQKC[i] == 0 {
+			if shard.PoSW.StakingEnabled {
+				t.Errorf("chain %v must not enable staking", slave.Info.ChainID)
+			}
+			continue
+		}
+		stake := new(big.Int).Mul(big.NewInt(stakePerBlockQKC[i]), qkc)
+		if !shard.PoSW.StakingEnabled || shard.PoSW.StakePerBlock.Cmp(stake) != 0 {
+			t.Errorf("chain %v must stake %v per block", slave.Info.ChainID, stake)
+		}
+		if shard.PoSW.WindowSize != 256 || shard.PoSW.DiffDivider != 20 || !shard.PoSW.PoSWStakingDecayEnabled {
+			t.Errorf("chain %v must use a 256-block PoSW window, difficulty divider 20 and staking decay", slave.Info.ChainID)
+		}
 	}
 }
 
