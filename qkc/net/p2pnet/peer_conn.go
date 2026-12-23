@@ -76,15 +76,9 @@ type PeerConn struct {
 	clusterPeerID uint64
 	handler       PeerHandler
 
-	// tipMu protects the advertised tip and whether the backend accepted HELLO.
+	// tipMu protects the advertised tip.
 	tipMu   sync.RWMutex
 	lastTip *qkctypes.RootBlockHeader
-	ready   bool
-}
-
-type peerInfo struct {
-	Status  string       `json:"status"`
-	TipHash *common.Hash `json:"tipHash,omitempty"`
 }
 
 // NewPeerConn wraps a geth peer without starting its reader. The caller supplies
@@ -160,28 +154,6 @@ func (peer *PeerConn) ID() enode.ID { return peer.remoteID }
 
 // ClusterPeerID returns the caller-assigned ID used for routing within the cluster.
 func (peer *PeerConn) ClusterPeerID() uint64 { return peer.clusterPeerID }
-
-// info reports the advertised tip even before the backend accepts HELLO.
-func (peer *PeerConn) info() peerInfo {
-	peer.tipMu.RLock()
-	defer peer.tipMu.RUnlock()
-
-	info := peerInfo{Status: "connected"}
-	if peer.ready {
-		info.Status = "ready"
-	}
-	if peer.lastTip != nil {
-		hash := peer.lastTip.Hash()
-		info.TipHash = &hash
-	}
-	return info
-}
-
-func (peer *PeerConn) markReady() {
-	peer.tipMu.Lock()
-	defer peer.tipMu.Unlock()
-	peer.ready = true
-}
 
 func (peer *PeerConn) updateRootTip(rootTip *qkctypes.RootBlockHeader) {
 	peer.tipMu.Lock()

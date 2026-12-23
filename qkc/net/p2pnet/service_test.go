@@ -377,24 +377,14 @@ func TestServicePeerInfo(t *testing.T) {
 		remote, _ := startServicePeer(t, service, id)
 		getInfo := service.Protocols()[0].PeerInfo
 		tip := &qkctypes.RootBlockHeader{Number: 7}
-		hash := tip.Hash()
 		require.Nil(t, getInfo(id))
 		replyServiceHello(t, remote, readServiceHello(t, remote), tip)
 		synctest.Wait()
-		require.Equal(t, peerInfo{Status: "connected", TipHash: &hash}, getInfo(id))
+		require.Equal(t, peerInfo{Status: "connected"}, getInfo(id))
 
-		// NEW_TIP updates the advertised hash even while HELLO is pending.
-		next := &qkctypes.RootBlockHeader{Number: 8}
-		next.TotalDifficulty.SetUint64(1)
-		encoded, err := next.MarshalSSZ()
-		require.NoError(t, err)
-		sendRaw(t, remote, byte(wire.CommandOpNewTip), 0, &wire.NewTipCommand{RootTip: encoded})
-		synctest.Wait()
-		hash = next.Hash()
-		require.Equal(t, peerInfo{Status: "connected", TipHash: &hash}, getInfo(id))
 		accept()
 		synctest.Wait()
-		require.Equal(t, peerInfo{Status: "ready", TipHash: &hash}, getInfo(id))
+		require.Equal(t, peerInfo{Status: "ready"}, getInfo(id))
 		require.Nil(t, getInfo(enode.ID{0: 1, 31: 2}))
 	})
 }
@@ -1261,8 +1251,7 @@ func TestServiceDiscoveryOverGeth(t *testing.T) {
 		require.NoError(t, admin.CallContext(ctx, &peers, "admin_peers"))
 		require.Len(t, peers, 1)
 		info, _ := peers[0].Protocols["qkc"].(map[string]any)
-		require.Contains(t, info, "status")
-		require.Equal(t, announced.Hash().Hex(), info["tipHash"])
+		require.Equal(t, map[string]any{"status": "ready"}, info)
 	})
 }
 
