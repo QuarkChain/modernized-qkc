@@ -28,6 +28,7 @@ python3 build/coverage/qkc-coverage.py --profile qkc.cover --output-dir ./build/
 
 | 你想做什么 | 怎么操作 |
 | --- | --- |
+| 查看当前 PR 的覆盖率 | 目标分支为 `qkc` 的 PR 在创建、重新打开或推送新提交时会自动运行。打开 PR 的 **Checks → coverage** 查看结果。 |
 | 查看已有结果 | **Actions → QKC coverage → 选择一次运行 → Summary**，展开包和文件即可查看方法覆盖率。 |
 | 查看逐行源码 | 点击 Summary 中的 **Download the full report (ZIP)**，解压整个 ZIP，用浏览器打开 `index.html`。 |
 | 测试指定分支 | **Actions → QKC coverage → Run workflow**，选择包含该 workflow 的分支并运行。 |
@@ -61,7 +62,8 @@ python3 build/coverage/qkc-coverage.py --profile qkc.cover --output-dir ./build/
 
 | 配置项 | 决定什么 |
 | --- | --- |
-| `watch` | 报告统计哪些 Go 包。 |
+| `watch` | 选择要统计的 Go 包。排除指定包后，只显示有可插桩语句的包，即使覆盖率为 0%。 |
+| `exclude_from_watch` | 从报告和覆盖率合计中排除的包。默认排除 `./qkc/test` 和 `./qkc/net/testutil`，这些包的测试仍按 `unit_tests` 运行。 |
 | `unit_tests` | 运行哪些 Go 包的测试。填 `[]` 可跳过包测试。 |
 | `e2e_tests` | 默认运行 `./qkc/e2e` 包的全部测试。需要筛选时，可用 `run` 指定测试名正则，例如 `^TestMultiCluster`。 |
 

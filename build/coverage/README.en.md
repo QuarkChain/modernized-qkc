@@ -28,6 +28,7 @@ Open **Actions → QKC coverage** to find a report for a commit your team has te
 
 | What you want to do | How to do it |
 | --- | --- |
+| View coverage for a PR | Coverage runs when a PR targeting `qkc` is opened, reopened, or updated with new commits. Open **Checks → coverage** on the PR to see the result. |
 | View existing results | Select a run and open **Summary**. Expand a package and file to see coverage for individual functions and methods. |
 | Inspect line-by-line coverage | In **Summary**, click **Download the full report (ZIP)**. Extract the entire ZIP and open `index.html` in your browser. |
 | Test a branch | Click **Run workflow**, select a branch that contains the workflow, and start the run. |
@@ -61,7 +62,8 @@ Local runs and GitHub Actions measure `./qkc/...`, `./consensus/poswroot`, `./co
 
 | Setting | What it controls |
 | --- | --- |
-| `watch` | Go packages to measure in the report. |
+| `watch` | Go packages to measure. After applying exclusions, the report lists packages with instrumented statements, including those with 0% coverage. |
+| `exclude_from_watch` | Packages to omit from the report and its totals. The defaults are `./qkc/test` and `./qkc/net/testutil`. Their tests still run when selected by `unit_tests`. |
 | `unit_tests` | Go packages whose tests will run. Set to `[]` to skip package tests. |
 | `e2e_tests` | E2E suites to run. The default runs every test in `./qkc/e2e`. To select tests by name, set `run` to a regular expression such as `^TestMultiCluster`. |
 

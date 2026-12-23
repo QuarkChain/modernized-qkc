@@ -93,9 +93,12 @@ def main():
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
     module = subprocess.check_output(["go", "list", "-m"], text=True).strip()
-    watched = list_packages(config["watch"], module)
+    watch_groups = {pattern: list_packages([pattern], module) for pattern in config["watch"]}
+    watched = list(dict.fromkeys(pkg for group in watch_groups.values() for pkg in group))
+    excluded = set(list_packages(config.get("exclude_from_watch", []), module))
+    watched = [pkg for pkg in watched if pkg not in excluded]
     if not watched:
-        parser.error("watch must select at least one package")
+        parser.error("watch must select at least one package after exclusions")
     if args.profile and args.run:
         parser.error("--run applies only when collecting new coverage")
     if args.profile:
@@ -107,7 +110,7 @@ def main():
         inputs = collect(config, module, watched, work, args.run)
         output = args.output_dir or work
     output = output.resolve()
-    write_report(output, module, watched, inputs)
+    write_report(output, module, watched, inputs, watch_groups=watch_groups)
     print((output / "summary.tsv").read_text(), end="")
     print(f"Report: {output / REPORT_PAGE}")
 

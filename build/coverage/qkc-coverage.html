@@ -105,7 +105,6 @@ const groups = data.packages.map(pkg => {
   const group = el('details','pkg');
   group.append(row('summary',pkg));
   tree.append(group);
-  if (!pkg.files.length) group.append(el('p','source','This profile contains no coverage data for this package.'));
   const files = pkg.files.map(file => {
     const detail = el('details','file');
     detail.append(row('summary',file));

@@ -151,7 +151,7 @@ def github_summary(report):
     return notice + (overview if len(overview.encode()) < 980_000 else table([{"name": "TOTAL", "counts": report["counts"]}])) + "\n"
 
 
-def write_report(output, module, watched, inputs):
+def write_report(output, module, watched, inputs, *, watch_groups=None):
     output.mkdir(parents=True, exist_ok=True)
     weights, hits = load_blocks(inputs, set(watched))
     names = {name for name, _ in inputs}
@@ -221,17 +221,25 @@ def write_report(output, module, watched, inputs):
         add_counts(pkg["counts"], file["counts"])
         pkg["files"].append(file)
 
-    total, qkc = empty_counts(), empty_counts()
+    # A package with instrumented statements and no hits still belongs in the report at 0%.
+    packages = {name: pkg for name, pkg in packages.items() if pkg["counts"][0]}
+    total = empty_counts()
     measured = {}
     for name, pkg in packages.items():
         add_counts(total, pkg["counts"])
-        if pkg["files"]:
-            measured[name] = pkg["counts"]
-        if name == "qkc" or name.startswith("qkc/"):
-            add_counts(qkc, pkg["counts"])
+        measured[name] = pkg["counts"]
     measured["TOTAL"] = total
-    if qkc[0]:
-        measured["qkc/..."] = qkc
+    # Subtotals use the packages returned by go list for each recursive watch pattern.
+    for pattern, members in (watch_groups or {}).items():
+        label = pattern.removeprefix(module + "/").removeprefix("./")
+        if label.endswith("/..."):
+            subtotal = empty_counts()
+            for member in members:
+                pkg = packages.get(member.removeprefix(module + "/"))
+                if pkg is not None:
+                    add_counts(subtotal, pkg["counts"])
+            if subtotal[0]:
+                measured[label] = subtotal
     with (output / "summary.tsv").open("w") as summary:
         writer = csv.writer(summary, delimiter="\t", lineterminator="\n")
         writer.writerow(["package", "statements", *columns])

@@ -1,5 +1,7 @@
+import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +11,39 @@ from qkc_coverage_report import github_files, write_report
 
 
 class CoverageReportTest(unittest.TestCase):
+    def test_reports_instrumented_packages_after_exclusions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "go.mod").write_text("module example.test/report\n\ngo 1.22\n")
+            (root / "constants.go").write_text("package report\nconst Size = 1\n")
+            (root / "empty").mkdir()
+            (root / "empty" / "empty.go").write_text("package empty\nfunc Empty() {}\n")
+            for pkg in ("qkc", "tools/test", "tools/net/testutil", "tools/ignored"):
+                (root / pkg).mkdir(parents=True)
+                (root / pkg / "value.go").write_text(f"package {Path(pkg).name}\nfunc Value() int {{ return 1 }}\n")
+            (root / "input.cover").write_text("mode: set\n"
+                                              "example.test/report/empty/empty.go:2.14,2.16 0 1\n"
+                                              "example.test/report/qkc/value.go:2.18,2.30 1 0\n"
+                                              "example.test/report/tools/test/value.go:2.18,2.30 1 0\n"
+                                              "example.test/report/tools/net/testutil/value.go:2.18,2.30 1 1\n"
+                                              "example.test/report/tools/ignored/value.go:2.18,2.30 1 1\n")
+            (root / "config.json").write_text(json.dumps({
+                "watch": ["./...", "./tools/..."], "exclude_from_watch": ["./tools/ignored"],
+            }))
+            script = Path(__file__).resolve().with_name("qkc-coverage.py")
+            subprocess.run([sys.executable, script, "--config", "config.json", "--profile", "input.cover",
+                            "--output-dir", "report"], cwd=root, check=True, stdout=subprocess.DEVNULL)
+
+            summary = (root / "report" / "summary.md").read_text()
+            self.assertNotIn("<code>.</code>", summary)
+            self.assertNotIn("<code>empty</code>", summary)
+            self.assertNotIn("tools/ignored", summary)
+            self.assertIn("<code>qkc</code>", summary)
+            self.assertEqual((root / "report" / "summary.tsv").read_text().splitlines(), [
+                "package\tstatements\tprofile", "TOTAL\t3\t1 (33.33%)", "qkc\t1\t0 (0.00%)",
+                "tools/...\t2\t1 (50.00%)", "tools/net/testutil\t1\t1 (100.00%)", "tools/test\t1\t0 (0.00%)",
+            ])
+
     def test_source_links_follow_published_blobs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

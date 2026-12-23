@@ -23,16 +23,18 @@ jobs:
       - name: Check coverage aggregation
         run: python3 build/coverage/test_qkc_coverage_report.py
       - name: Run package and E2E tests
+        id: collect
         run: |
           report="$RUNNER_TEMP/qkc-report"
           python3 build/coverage/qkc-coverage.py --output-dir "$report"
           cat "$report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          printf 'short_sha=%.8s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       # Keep the HTML report, its linked source view and the TSV in one ZIP.
       - name: Upload offline coverage report
         id: report
         uses: actions/upload-artifact@v4
         with:
-          name: qkc-coverage-${{ github.sha }}
+          name: qkc-coverage-${{ steps.collect.outputs.short_sha }}
           path: ${{ runner.temp }}/qkc-report/
           if-no-files-found: error
       - name: Link the offline report from the run summary
