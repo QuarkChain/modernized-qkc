@@ -190,7 +190,7 @@ func TestMultiClusterPeerRootSync(t *testing.T) {
 	}{
 		// At local height 8, syncing from ancestor 3 is allowed. An ancestor at
 		// height 2 must trigger a disconnect before any blocks are requested.
-		{name: "window-boundary", shared: 3, local: 8, firstQueries: []rootHeaderQuery{{3, 3, 1}}},
+		{name: "window-boundary", shared: 3, local: 8, firstQueries: []rootHeaderQuery{{3, 3, 1}, {4, 1, 0}}},
 		{name: "stale-ancestor", shared: 2, local: 8, reject: true, firstQueries: []rootHeaderQuery{{3, 3, 1}}},
 		// Heights 3 and 5 are shared. The sample at 7 differs, leaving 6 to check.
 		{name: "sparse-best-ancestor", shared: 6, local: 8, firstQueries: []rootHeaderQuery{{3, 3, 1}, {6, 1, 0}}},

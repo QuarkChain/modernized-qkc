@@ -16,20 +16,15 @@
 
 //go:build qkc_e2e_small_limits
 
-// Package qkc defines constants shared by QKC components.
 package qkc
 
-import "time"
-
-// Small limits let short E2E chains exercise the fork window, header pagination
-// and block batching on both the root chain and the shards.
+// TestMultiClusterPeerRootSync builds its nodes with these limits.
 const (
+	// MaxStaleRootBlockHeightDiff bounds root admission and ancestor search.
+	// With a local tip at 8, window-boundary accepts ancestor 3 and stale-ancestor rejects 2.
 	MaxStaleRootBlockHeightDiff uint32 = 5
-	RootBlockHeaderListLimit           = 3
-	RootBlockBatchSize                 = 2
-	ShardBlockHeaderListLimit          = 3
-	ShardBlockBatchSize                = 2
-	// TestMultiClusterShardSync forks at genesis with the syncing shard at height 12.
-	DefaultShardMaxStaleness uint64 = 12
-	SyncTimeout                     = 30 * time.Second
+	// RootBlockHeaderListLimit determines the query sizes and skips expected in firstQueries.
+	RootBlockHeaderListLimit = 3
+	// RootBlockBatchSize is the upper bound that assertDownloadedFork checks for each request.
+	RootBlockBatchSize = 2
 )
