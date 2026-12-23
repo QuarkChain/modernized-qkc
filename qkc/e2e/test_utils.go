@@ -328,47 +328,50 @@ func (c *e2eCluster) shardClient(ctx context.Context, t *testing.T, chainID uint
 	return client
 }
 
-// setPeer uses the master's HTTP RPC to add or remove a static TCP peer, then waits for
-// the dialing master to report the expected devp2p peer state. Callers use
-// block RPCs separately to check sync progress.
+// setPeer waits until both masters report the other peer as QKC-ready after
+// adding a static peer, or absent after removing it.
 func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
 	t.Helper()
 	// Allow for devp2p dial history when reconnecting the same peer.
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	var node p2p.NodeInfo
-	if err := clusterRPCCall(ctx, remote.rootRPC, &node, "admin_nodeInfo"); err != nil {
-		t.Fatal(err)
-	}
-	// addPeer schedules a dial. Poll admin_peers for the connection result.
-	method := "admin_removePeer"
+	var localNode, remoteNode p2p.NodeInfo
+	require.NoError(t, clusterRPCCall(ctx, c.rootRPC, &localNode, "admin_nodeInfo"))
+	require.NoError(t, clusterRPCCall(ctx, remote.rootRPC, &remoteNode, "admin_nodeInfo"))
+	method, want := "admin_removePeer", "absent"
 	if connected {
-		method = "admin_addPeer"
+		method, want = "admin_addPeer", "ready"
 	}
 	var ok bool
-	if err := clusterRPCCall(ctx, c.rootRPC, &ok, method, node.Enode); err != nil || !ok {
-		t.Fatalf("%s for %s: result %t, error %v", method, node.Enode, ok, err)
+	if err := clusterRPCCall(ctx, c.rootRPC, &ok, method, remoteNode.Enode); err != nil || !ok {
+		t.Fatalf("%s for %s: result %t, error %v", method, remoteNode.Enode, ok, err)
+	}
+
+	peerStatus := func(endpoint, id string) string {
+		var peers []p2p.PeerInfo
+		require.NoError(t, clusterRPCCall(ctx, endpoint, &peers, "admin_peers"))
+		for _, peer := range peers {
+			if peer.ID == id {
+				info, _ := peer.Protocols["qkc"].(map[string]any)
+				if status, ok := info["status"].(string); ok {
+					return status
+				}
+				return "handshake"
+			}
+		}
+		return "absent"
 	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		var peers []p2p.PeerInfo
-		if err := clusterRPCCall(ctx, c.rootRPC, &peers, "admin_peers"); err != nil {
-			t.Fatal(err)
-		}
-		var present bool
-		for _, peer := range peers {
-			if _, qkc := peer.Protocols["qkc"]; qkc && peer.ID == node.ID {
-				present = true
-				break
-			}
-		}
-		if present == connected {
+		local := peerStatus(c.rootRPC, remoteNode.ID)
+		other := peerStatus(remote.rootRPC, localNode.ID)
+		if local == want && other == want {
 			return
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("peer %s connected = %t, want %t: %v", node.ID, present, connected, ctx.Err())
+			t.Fatalf("peer status on %s: %s, on %s: %s, want %s: %v", localNode.ID, local, remoteNode.ID, other, want, ctx.Err())
 		case <-ticker.C:
 		}
 	}
