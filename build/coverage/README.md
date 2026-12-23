@@ -1,0 +1,73 @@
+# QKC 测试覆盖率
+
+[English](README.en.md)
+
+## 在本地生成报告
+
+在 Linux 上准备好 [go.mod](../../go.mod) 指定的 Go 版本和 Python 3.9+。在仓库根目录运行以下命令，执行包测试和当前分支上的单集群、多集群 E2E。
+
+```bash
+CGO_ENABLED=0 python3 build/coverage/qkc-coverage.py --output-dir ./build/coverage/qkc-report
+```
+
+完成后，用浏览器打开 `build/coverage/qkc-report/index.html`。同目录的 `combined.html` 提供逐行源码，`summary.tsv` 可用表格软件打开。
+
+### 用已有测试结果生成网页（可选）
+
+如果你之前运行 `go test` 时用 `-coverprofile=qkc.cover` 保存了覆盖率，就可以直接用这份文件生成网页，省去重跑测试的时间。在当时运行测试的源码版本上执行下面的命令。
+
+```bash
+python3 build/coverage/qkc-coverage.py --profile qkc.cover --output-dir ./build/coverage/qkc-report/imported
+```
+
+打开 `build/coverage/qkc-report/imported/index.html`，其中的 `profile` 列就是那次 `go test` 的覆盖率。
+
+## 在 GitHub Actions 查看或运行
+
+在 **Actions → QKC coverage** 中，可以查看团队已测过的提交，也可以选择分支生成一份新报告。
+
+| 你想做什么 | 怎么操作 |
+| --- | --- |
+| 查看已有结果 | **Actions → QKC coverage → 选择一次运行 → Summary**，展开包和文件即可查看方法覆盖率。 |
+| 查看逐行源码 | 点击 Summary 中的 **Download the full report (ZIP)**，解压整个 ZIP，用浏览器打开 `index.html`。 |
+| 测试指定分支 | **Actions → QKC coverage → Run workflow**，选择包含该 workflow 的分支并运行。 |
+
+工作流合入默认分支后，每天北京时间 **09:30**（01:30 UTC）定时测试默认分支。[工作流配置](../../.github/workflows/qkc-coverage.yml)
+
+## 如何读报告
+
+用浏览器打开报告目录中的 `index.html`。页面顶部显示整体覆盖率，展开下方的包和文件，可以查看每个方法的覆盖率。
+
+![覆盖率报告示例，顶部是四组覆盖率，下方按包列出已覆盖语句数和总语句数](coverage-overview.png)
+
+以图中的 `cmd/cluster` 为例：共 232 条可统计语句，E2E 节点执行了 74 条（31.90%），合并包测试后共覆盖 188 条（81.03%）。点击包名可展开查看文件和方法。
+
+| 列名 | 统计来源 |
+| --- | --- |
+| `e2e (cluster)` | E2E 启动的 master 和分片节点执行的代码。 |
+| `e2e (all)` | 上述节点和 E2E 测试进程执行的代码。 |
+| `unittest` | 单独运行各 Go 包测试时执行的代码。 |
+| `combined` | E2E 和包测试覆盖的语句并集，同一条语句只计一次。 |
+
+**例：找出 E2E 中节点没有执行的根链方法。**
+
+1. 在报告网页的搜索框输入 `qkc/root`。
+2. **Test group** 选 `e2e (cluster)`，**Method coverage** 选 **Uncovered (0%)**。
+3. 展开包和文件，查看匹配的方法。点击 **View combined line coverage** 可查看所有测试组合并后的源码标色。
+
+## 如何调整统计范围
+
+本地和 Actions 共用[默认配置](qkc-coverage.json)。默认统计 `./qkc/...`、`./consensus/poswroot`、`./consensus/poswshard` 和 `./cmd/cluster`。
+
+| 配置项 | 决定什么 |
+| --- | --- |
+| `watch` | 报告统计哪些 Go 包。 |
+| `unit_tests` | 运行哪些 Go 包的测试。填 `[]` 可跳过包测试。 |
+| `e2e_tests` | 默认运行 `./qkc/e2e` 包的全部测试。需要筛选时，可用 `run` 指定测试名正则，例如 `^TestMultiCluster`。 |
+
+**例：把 `./core/state` 加进报告。**
+
+- 想看现有测试覆盖了它的哪些代码，在 `watch` 中加上 `"./core/state"`。
+- 还想运行它自己的测试，再把 `"./core/state"` 加到 `unit_tests`。
+
+本地试验可以使用配置副本，在运行命令后加 `--config <副本路径>`。

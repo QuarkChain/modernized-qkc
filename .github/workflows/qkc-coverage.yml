@@ -1,0 +1,40 @@
+name: QKC coverage
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 1 * * *' # 09:30 Beijing time (UTC+8)
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check coverage aggregation
+        run: python3 build/coverage/test_qkc_coverage_report.py
+      - name: Run package and E2E tests
+        run: |
+          report="$RUNNER_TEMP/qkc-report"
+          python3 build/coverage/qkc-coverage.py --output-dir "$report"
+          cat "$report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      # Keep the HTML report, its linked source view and the TSV in one ZIP.
+      - name: Upload offline coverage report
+        id: report
+        uses: actions/upload-artifact@v4
+        with:
+          name: qkc-coverage-${{ github.sha }}
+          path: ${{ runner.temp }}/qkc-report/
+          if-no-files-found: error
+      - name: Link the offline report from the run summary
+        env:
+          REPORT_URL: ${{ steps.report.outputs.artifact-url }}
+        run: |
+          printf '[Download the full report (ZIP)](%s). Extract the ZIP and open `index.html` to filter methods by test group and view line coverage.\n' "$REPORT_URL" >> "$GITHUB_STEP_SUMMARY"

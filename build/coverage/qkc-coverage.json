@@ -1,0 +1,7 @@
+{
+  "watch": ["./qkc/...", "./consensus/poswroot", "./consensus/poswshard", "./cmd/cluster"],
+  "unit_tests": ["./qkc/...", "./consensus/poswroot", "./consensus/poswshard", "./cmd/cluster"],
+  "e2e_tests": [
+    {"package": "./qkc/e2e"}
+  ]
+}
