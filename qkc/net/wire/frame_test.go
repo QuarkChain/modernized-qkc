@@ -181,6 +181,87 @@ func TestFrameWireLayouts(t *testing.T) {
 	}
 }
 
+// TestFrameWithBody checks that replacing the RPC body preserves the route
+// and leaves the original frame usable.
+func TestFrameWithBody(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		frame Frame
+	}{
+		{"cluster", &ClusterFrame{ClusterPeerID: 17, Opcode: 1, RPCID: 2, Payload: []byte("request")}},
+		{"P2P shard", &P2PFrame{ChainID: big.NewInt(10001), Opcode: 1, RPCID: 2, Payload: []byte("request")}},
+		{"P2P root", &P2PFrame{ChainID: RootChainID(), Opcode: 1, RPCID: 2, Payload: []byte("request")}},
+		{"P2P without chain ID", &P2PFrame{Opcode: 1, RPCID: 2, Payload: []byte("request")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var chainID *big.Int
+			if frame, ok := tc.frame.(*P2PFrame); ok && frame.ChainID != nil {
+				chainID = new(big.Int).Set(frame.ChainID)
+			}
+			reply := tc.frame.WithBody(3, 4, []byte("reply"))
+			if reply.GetOpcode() != 3 || reply.GetRPCID() != 4 || !bytes.Equal(reply.GetPayload(), []byte("reply")) {
+				t.Fatalf("response body = %+v", reply)
+			}
+			if tc.frame.GetOpcode() != 1 || tc.frame.GetRPCID() != 2 || !bytes.Equal(tc.frame.GetPayload(), []byte("request")) {
+				t.Fatalf("original body changed: %+v", tc.frame)
+			}
+			switch frame := tc.frame.(type) {
+			case *ClusterFrame:
+				got, ok := reply.(*ClusterFrame)
+				if !ok || got.ClusterPeerID != 17 || frame.ClusterPeerID != 17 {
+					t.Fatalf("cluster routing metadata changed: original %+v, response %+v", frame, reply)
+				}
+			case *P2PFrame:
+				got, ok := reply.(*P2PFrame)
+				if !ok {
+					t.Fatalf("response type = %T, want *P2PFrame", reply)
+				}
+				if chainID == nil {
+					if got.ChainID != nil || frame.ChainID != nil {
+						t.Fatalf("original chain ID = %v, response chain ID = %v, want nil", frame.ChainID, got.ChainID)
+					}
+					return
+				}
+				if got.ChainID == nil || got.ChainID.Cmp(chainID) != 0 {
+					t.Fatalf("response chain ID = %v, want %v", got.ChainID, chainID)
+				}
+				// Mutate the response to check that it owns its routing ID.
+				got.ChainID.Add(got.ChainID, big.NewInt(1))
+				if frame.ChainID == nil || frame.ChainID.Cmp(chainID) != 0 {
+					t.Fatalf("original chain ID = %v after updating response, want %v", frame.ChainID, chainID)
+				}
+			}
+		})
+	}
+}
+
+// TestFrameWriteErrors uses valid frames to reach the writer and check that
+// each codec propagates the underlying I/O error.
+func TestFrameWriteErrors(t *testing.T) {
+	writeErr := errors.New("write failed")
+	for _, tc := range []struct {
+		name  string
+		write func(io.Writer, Frame) error
+		frame Frame
+	}{
+		{"cluster", WriteClusterFrame, &ClusterFrame{}},
+		{"cluster with peer ID", WriteClusterFrameWithPeerID, &ClusterFrame{ClusterPeerID: 17}},
+		{"P2P", WriteP2PFrame, &P2PFrame{ChainID: RootChainID()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.write(failingWriter{writeErr}, tc.frame); !errors.Is(err, writeErr) {
+				t.Fatalf("write error = %v, want %v", err, writeErr)
+			}
+		})
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) {
+	return 0, w.err
+}
+
 func TestMultiFrameClusterStream(t *testing.T) {
 	frames := []*ClusterFrame{
 		{Opcode: 1, RPCID: 1, Payload: []byte("one")},

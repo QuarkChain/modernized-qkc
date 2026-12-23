@@ -66,17 +66,27 @@ func TestMain(m *testing.M) {
 // TestE2EMiningConfig checks that both master and shard configs select Ethash
 // and disable automatic mining when the TOML template uses different spacing and quotes.
 func TestE2EMiningConfig(t *testing.T) {
+	simulated := []nodeOverride{useSimulatedMining}
 	for _, tt := range []struct {
 		name, table string
-		master      bool
+		chainID     uint64
+		p2pPort     int
+		configure   []nodeOverride
+		consensus   string
 	}{
-		{"master", "Root.Genesis.Config", true},
-		{"shard", "Eth.Genesis.Config.QuarkChain", false},
+		{"master", "Root.Genesis.Config", 0, 3, nil, "POW_ETHASH"},
+		{"shard", "Eth.Genesis.Config.QuarkChain", shardA, 3, nil, "POW_ETHASH"},
+		{"isolated master", "Root.Genesis.Config", 0, 0, nil, "POW_ETHASH"},
+		{"isolated shard", "Eth.Genesis.Config.QuarkChain", shardA, 0, nil, "POW_ETHASH"},
+		{"simulated master", "Root.Genesis.Config", 0, 3, simulated, "POW_SIMULATE"},
+		{"simulated shard", "Eth.Genesis.Config.QuarkChain", shardA, 3, simulated, "POW_SIMULATE"},
+		{"isolated simulated master", "Root.Genesis.Config", 0, 0, simulated, "POW_SIMULATE"},
+		{"isolated simulated shard", "Eth.Genesis.Config.QuarkChain", shardA, 0, simulated, "POW_SIMULATE"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// The preset can change whitespace and quoting without changing its meaning.
 			template := "[Node]\nStartLocalMining  = true\nIPCPath = 'node.ipc'\nHTTPModules = ['web3']\n[Node.P2P]\n[" + tt.table + "]\nConsensusType\t= 'POW_SIMULATE'\n"
-			data, err := e2eNodeConfig([]byte(template), tt.master, t.TempDir(), 1, 2, 3, nil)
+			data, err := e2eNodeConfig([]byte(template), tt.chainID, t.TempDir(), 1, 2, tt.p2pPort, tt.configure...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -90,13 +100,19 @@ func TestE2EMiningConfig(t *testing.T) {
 			}
 			modules, _ := node["HTTPModules"].([]any)
 			wantModules := []any{"web3"}
-			if tt.master {
+			var wantListenAddr string
+			if tt.chainID == 0 && tt.p2pPort != 0 {
 				wantModules = append(wantModules, "admin")
-			} else {
+				wantListenAddr = fmt.Sprintf("127.0.0.1:%d", tt.p2pPort)
+			} else if tt.chainID != 0 {
 				wantModules = append(wantModules, "debug")
 			}
 			if !slices.Equal(modules, wantModules) {
 				t.Errorf("HTTPModules = %v, want %v", modules, wantModules)
+			}
+			peers, _ := node["P2P"].(map[string]any)
+			if got, _ := peers["ListenAddr"].(string); got != wantListenAddr {
+				t.Errorf("ListenAddr = %q, want %q", got, wantListenAddr)
 			}
 			if got := node["StartLocalMining"]; got != false {
 				t.Errorf("StartLocalMining = %v, want false", got)
@@ -105,8 +121,8 @@ func TestE2EMiningConfig(t *testing.T) {
 			for _, key := range strings.Split(tt.table, ".") {
 				table, _ = table[key].(map[string]any)
 			}
-			if got := table["ConsensusType"]; got != "POW_ETHASH" {
-				t.Errorf("[%s] ConsensusType = %v, want POW_ETHASH", tt.table, got)
+			if got := table["ConsensusType"]; got != tt.consensus {
+				t.Errorf("[%s] ConsensusType = %v, want %s", tt.table, got, tt.consensus)
 			}
 		})
 	}
@@ -136,7 +152,7 @@ func TestE2EMiningConfig(t *testing.T) {
 //   - test_add_minor_block_request_list (partial) — receive each new shard
 //     block from a connected peer before the next root is mined (step 4).
 func TestMultiClusterE2E(t *testing.T) {
-	clusters := newE2EClusters(t, 3, nil)
+	clusters := newE2EClusters(t, 3)
 	a, b, c := clusters[0], clusters[1], clusters[2]
 	a.start(t)
 	b.start(t)
@@ -159,7 +175,7 @@ func TestMultiClusterE2E(t *testing.T) {
 		var shardBlocks []*e2eBlock
 		for _, chainID := range shards {
 			for height := 2*rootHeight - 1; height <= 2*rootHeight; height++ {
-				block := a.mineBlock(ctx, t, pow, chainID, height, nil)
+				block := a.mineBlock(ctx, t, pow, chainID, height)
 				if rootHeight == 3 {
 					// B must learn this block from A before any later shard or root tip.
 					b.waitForBlock(ctx, t, chainID, height, block.Hash)
@@ -226,12 +242,12 @@ func TestMultiClusterRootSync(t *testing.T) {
 	ctx, clusters, pow := startE2EClusters(t, 3, nil)
 	a, b, c := clusters[0], clusters[1], clusters[2]
 
-	roots := a.mineBlocks(ctx, t, pow, 0, 1, 2, nil)
+	roots := a.mineBlocks(ctx, t, pow, 0, 1, 2)
 	c.setPeer(t, a, true)
 	c.waitForBlock(ctx, t, 0, 2, roots[1].Hash)
 	c.setPeer(t, a, false)
 
-	root3 := a.mineBlock(ctx, t, pow, 0, 3, nil)
+	root3 := a.mineBlock(ctx, t, pow, 0, 3)
 	roots = append(roots, root3)
 	b.setPeer(t, a, true)
 	b.waitForBlock(ctx, t, 0, 3, root3.Hash)
@@ -239,11 +255,11 @@ func TestMultiClusterRootSync(t *testing.T) {
 
 	// A different coinbase guarantees a fork even if both miners use the same timestamp.
 	forkMiner := common.Address{0xcc}
-	fork := c.mineBlocks(ctx, t, pow, 0, 3, 5, &forkMiner)
+	fork := c.mineBlocks(ctx, t, pow, 0, 3, 5, forkMiner)
 	if fork[0].Hash == root3.Hash {
 		t.Fatal("expected different root blocks at height 3")
 	}
-	roots = append(roots, a.mineBlocks(ctx, t, pow, 0, 4, 10, nil)...)
+	roots = append(roots, a.mineBlocks(ctx, t, pow, 0, 4, 10)...)
 	b.requireTip(ctx, t, 0, 3, root3.Hash)
 	c.requireTip(ctx, t, 0, 5, fork[2].Hash)
 
@@ -281,8 +297,8 @@ func TestMultiClusterRootForkChoice(t *testing.T) {
 	a, b, c := clusters[0], clusters[1], clusters[2]
 
 	forkMiner := common.Address{0xbb}
-	b1 := b.mineBlock(ctx, t, pow, 0, 1, &forkMiner)
-	a1 := a.mineBlock(ctx, t, pow, 0, 1, nil)
+	b1 := b.mineBlock(ctx, t, pow, 0, 1, forkMiner)
+	a1 := a.mineBlock(ctx, t, pow, 0, 1)
 	if a1.Hash == b1.Hash || a1.TotalDifficulty.ToInt().Cmp(b1.TotalDifficulty.ToInt()) != 0 {
 		t.Fatalf("expected distinct roots with equal TD: A %s TD %s, B %s TD %s", a1.Hash, a1.TotalDifficulty, b1.Hash, b1.TotalDifficulty)
 	}
@@ -293,11 +309,11 @@ func TestMultiClusterRootForkChoice(t *testing.T) {
 	b.requireTip(ctx, t, 0, 1, b1.Hash)
 	b.setPeer(t, a, false)
 
-	roots := append([]*e2eBlock{a1}, a.mineBlocks(ctx, t, pow, 0, 2, 10, nil)...)
+	roots := append([]*e2eBlock{a1}, a.mineBlocks(ctx, t, pow, 0, 2, 10)...)
 	heavy := roots[len(roots)-1]
 	const forkHeight = 11
 	waitForLighterRootFork(ctx, t, rules, b1, heavy, int64(forkHeight-b1.Number))
-	fork := b.mineBlocks(ctx, t, pow, 0, 2, forkHeight, &forkMiner)
+	fork := b.mineBlocks(ctx, t, pow, 0, 2, forkHeight, forkMiner)
 	light := fork[len(fork)-1]
 	if light.Number <= heavy.Number || light.TotalDifficulty.ToInt().Cmp(heavy.TotalDifficulty.ToInt()) >= 0 {
 		t.Fatalf("expected B's fork to be longer and lighter: A height %d TD %s, B height %d TD %s", heavy.Number, heavy.TotalDifficulty, light.Number, light.TotalDifficulty)
@@ -343,15 +359,15 @@ func TestMultiClusterShardSync(t *testing.T) {
 	ctx, clusters, pow := startE2EClusters(t, 2, nil)
 	a, b := clusters[0], clusters[1]
 
-	blocks := a.mineBlocks(ctx, t, pow, shard, 1, 13, nil)
+	blocks := a.mineBlocks(ctx, t, pow, shard, 1, 13)
 	forkMiner := common.Address{0xbb}
-	fork := b.mineBlocks(ctx, t, pow, shard, 1, 12, &forkMiner)
+	fork := b.mineBlocks(ctx, t, pow, shard, 1, 12, forkMiner)
 	if fork[0].Hash == blocks[0].Hash {
 		t.Fatal("expected different shard branches from genesis")
 	}
 	b.requireTip(ctx, t, shard, 12, fork[11].Hash)
 	b.setPeer(t, a, true)
-	blocks = append(blocks, a.mineBlock(ctx, t, pow, shard, 14, nil))
+	blocks = append(blocks, a.mineBlock(ctx, t, pow, shard, 14))
 	for _, block := range blocks {
 		b.waitForBlock(ctx, t, shard, uint64(block.Number), block.Hash)
 		b.waitForShardBlockCommit(ctx, t, shard, block.Hash)
@@ -377,11 +393,11 @@ func TestMultiClusterRootConfirmedShardSync(t *testing.T) {
 	ctx, clusters, pow := startE2EClusters(t, 2, nil)
 	a, b := clusters[0], clusters[1]
 
-	blocks := a.mineBlocks(ctx, t, pow, shard1, 1, 7, nil)
-	chosen := a.mineBlock(ctx, t, pow, shard2, 1, nil)
+	blocks := a.mineBlocks(ctx, t, pow, shard1, 1, 7)
+	chosen := a.mineBlock(ctx, t, pow, shard2, 1)
 	root := a.mineAndCheckRootBlock(ctx, t, pow, 1, append(blocks, chosen))
 	forkMiner := common.Address{0xbb}
-	fork := b.mineBlocks(ctx, t, pow, shard2, 1, 2, &forkMiner)
+	fork := b.mineBlocks(ctx, t, pow, shard2, 1, 2, forkMiner)
 	if fork[0].Hash == chosen.Hash {
 		t.Fatal("expected different blocks at height 1 on the second shard")
 	}
@@ -421,26 +437,26 @@ func TestMultiClusterShardRewindOnRootReorg(t *testing.T) {
 	ctx, clusters, pow := startE2EClusters(t, 2, rules)
 	a, b := clusters[0], clusters[1]
 
-	root1 := a.mineBlock(ctx, t, pow, 0, 1, nil)
+	root1 := a.mineBlock(ctx, t, pow, 0, 1)
 	b.setPeer(t, a, true)
 	b.waitForBlock(ctx, t, 0, 1, root1.Hash)
 	b.setPeer(t, a, false)
 
 	root2 := a.mineAndCheckRootBlock(ctx, t, pow, 2, nil)
-	compatible := b.mineBlock(ctx, t, pow, shard, 1, nil)
+	compatible := b.mineBlock(ctx, t, pow, shard, 1)
 	waitForLighterRootFork(ctx, t, rules, root1, root2, 1)
 	forkRoot := b.mineAndCheckRootBlock(ctx, t, pow, 2, []*e2eBlock{compatible})
 	if root2.Hash == forkRoot.Hash || root2.TotalDifficulty.ToInt().Cmp(forkRoot.TotalDifficulty.ToInt()) <= 0 {
 		t.Fatalf("expected distinct roots at height 2 with higher TD on A: A %s TD %s, B %s TD %s", root2.Hash, root2.TotalDifficulty, forkRoot.Hash, forkRoot.TotalDifficulty)
 	}
-	tail := b.mineBlocks(ctx, t, pow, shard, 2, 3, nil)
+	tail := b.mineBlocks(ctx, t, pow, shard, 2, 3)
 	b.requireTip(ctx, t, shard, 3, tail[1].Hash)
 
 	a.setPeer(t, b, true)
 	b.waitForBlock(ctx, t, 0, 2, root2.Hash)
 	b.waitForRewind(ctx, t, shard, 3, compatible)
 
-	replacement := b.mineBlock(ctx, t, pow, shard, 2, nil)
+	replacement := b.mineBlock(ctx, t, pow, shard, 2)
 	if replacement.Hash == tail[0].Hash {
 		t.Fatalf("B reused old shard block 2 (%s) after the root switch", replacement.Hash)
 	}
@@ -463,7 +479,7 @@ func TestMultiClusterShardRewindOnRootReorg(t *testing.T) {
 //
 // Extends TestCluster/RootConfirmationAndRewards from qkc/e2e/root_test.go.
 func TestMultiClusterRootConfirmationAndRewards(t *testing.T) {
-	clusters := newE2EClusters(t, 2, nil)
+	clusters := newE2EClusters(t, 2)
 	shards := []uint64{110001, 110002}
 	for _, cluster := range clusters {
 		for _, id := range shards {
@@ -486,7 +502,7 @@ func TestMultiClusterRootConfirmationAndRewards(t *testing.T) {
 		t.Helper()
 		var pair []*e2eBlock
 		for _, id := range shards {
-			pair = append(pair, cluster.mineBlock(ctx, t, pow, id, height, nil))
+			pair = append(pair, cluster.mineBlock(ctx, t, pow, id, height))
 		}
 		return pair
 	}
@@ -495,7 +511,7 @@ func TestMultiClusterRootConfirmationAndRewards(t *testing.T) {
 	confirm := func(cluster *e2eCluster, height uint64, pair []*e2eBlock) *e2eBlock {
 		t.Helper()
 		waitForBlockTime(ctx, t, uint64(max(pair[0].Timestamp, pair[1].Timestamp)))
-		root := cluster.mineBlock(ctx, t, pow, 0, height, &rootMiner)
+		root := cluster.mineBlock(ctx, t, pow, 0, height, rootMiner)
 		require.Len(t, root.ShardBlockHeaders, len(pair))
 		for i, block := range pair {
 			require.Equal(t, block.Hash, root.ShardBlockHeaders[i].Hash)

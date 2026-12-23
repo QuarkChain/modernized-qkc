@@ -54,6 +54,20 @@ type FrameTransport interface {
 	RemoteAddr() string
 }
 
+// AsyncFrameTransport queues writes for a background writer. Accepted frames
+// and their referenced data must remain immutable after submission.
+type AsyncFrameTransport interface {
+	FrameTransport
+
+	// Start launches the writer once, before BaseConn accepts writes.
+	// Only the background writer may call onError, never Start itself.
+	Start(onError func(error))
+
+	// Close signals the writer to stop. Wait waits for it to exit and
+	// returns immediately if the connection was closed before Start.
+	Wait()
+}
+
 type transport struct {
 	conn net.Conn
 	r    *bufio.Reader
