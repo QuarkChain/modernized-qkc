@@ -42,7 +42,7 @@ import (
 // any extraChainIDs. It connects B to A and waits for B to sync A's first root block.
 func startTwoConnectedClusters(t *testing.T, extraChainIDs ...uint64) (context.Context, *e2eCluster, *e2eCluster, *poswshard.PoSW) {
 	t.Helper()
-	return startConnectedPair(t, newE2EClusters(t, 2, extraChainIDs...))
+	return startConnectedPair(t, newE2EClusters(t, 2, nil, extraChainIDs...))
 }
 
 func startConnectedPair(t *testing.T, clusters []*e2eCluster) (context.Context, *e2eCluster, *e2eCluster, *poswshard.PoSW) {
@@ -183,7 +183,7 @@ func TestMultiClusterCrossShardTransfer(t *testing.T) {
 func TestMultiClusterCrossShardTransferAcrossBlocks(t *testing.T) {
 	const source, destination = 110001, 110002
 	const budget = 2 * params.XShardSendGas
-	clusters := newE2EClusters(t, 2)
+	clusters := newE2EClusters(t, 2, nil)
 	for _, cluster := range clusters {
 		path := filepath.Join(cluster.dir, e2eConfigFile(destination))
 		cfg := readE2EConfig(t, path)

@@ -36,8 +36,8 @@ import (
 // RPC handlers must return a non-nil response. Business rejections belong in
 // the response (for example, ErrorCode), with a nil error. A non-nil error or
 // panic is fatal to the connection. Non-RPC handlers may return a nil response.
-// Handlers run concurrently, without an execution-order guarantee, and are
-// neither canceled nor awaited by Close.
+// Config.SerialHandlers controls ordering per connection. Close neither
+// cancels nor waits for handlers.
 type TypedHandler func(req wire.SSZMessage) (resp wire.SSZMessage, err error)
 
 // OpSerializer describes how to deserialize a request and serialize a response
@@ -86,9 +86,9 @@ const (
 //   - Reader: a single readerLoop owns transport.ReadFrame() and inbound
 //     frame processing. No other goroutine reads the transport.
 //
-//   - Writer: there is no writer loop. All transport.WriteFrame() calls are
-//     serialized by writeMu. SendRPC allocates rpc_id while holding writeMu,
-//     preserving the ordering between rpc_id allocation and serialized writes.
+//   - Writer: writeMu serializes transport.WriteFrame calls in RPC ID allocation
+//     order. For an AsyncFrameTransport this covers enqueueing only. Its writer
+//     performs network I/O without holding writeMu.
 //
 //   - Protocol state (mu): mu protects mutable connection state shared across goroutines:
 //     state, nextRPCID, and pending.
@@ -117,6 +117,7 @@ type BaseConn struct {
 	typedHandlers       map[byte]TypedHandler
 	nonRPCOps           map[byte]struct{}
 	forwarder           func(wire.Frame) bool
+	serialHandlers      bool
 
 	// -- Protocol state (mu) --
 	mu        sync.RWMutex
@@ -183,6 +184,7 @@ func NewBaseConn(cfg Config) *BaseConn {
 		responseSerializers: responseSerializers,
 		nonRPCOps:           nonRPCOps,
 		forwarder:           cfg.Forwarder,
+		serialHandlers:      cfg.SerialHandlers,
 		activeChan:          make(chan struct{}),
 		closedChan:          make(chan struct{}),
 		pending:             make(map[uint64]*pendingRPC),
@@ -194,13 +196,17 @@ func NewBaseConn(cfg Config) *BaseConn {
 
 // -- Public API ---------------------------------------------------------------
 
-// Start transitions the connection to ACTIVE and starts the reader loop.
+// Start activates the connection and starts the transport and reader.
 // If the connection is already started or closed, Start is a no-op.
 func (c *BaseConn) Start() {
 	c.mu.Lock()
 	if c.state != ConnectionStateConnecting {
 		c.mu.Unlock()
 		return
+	}
+	if transport, ok := c.transport.(AsyncFrameTransport); ok {
+		// A background write failure must wake pending RPCs.
+		transport.Start(c.shutdown)
 	}
 	c.state = ConnectionStateActive
 	close(c.activeChan)
@@ -215,12 +221,14 @@ func (c *BaseConn) Close() {
 	c.shutdown(nil)
 }
 
-// WaitHandlers waits for closure and all admitted request handlers and forwarders
-// to return. Close remains non-blocking, so either callback may call it.
-// WaitHandlers must be called by the owner, never from either callback.
+// WaitHandlers waits for closure and all admitted request handlers, forwarders
+// and the optional transport writer to return. Only the owner may call it.
 func (c *BaseConn) WaitHandlers() {
 	<-c.closedChan
 	c.handlers.Wait()
+	if transport, ok := c.transport.(AsyncFrameTransport); ok {
+		transport.Wait()
+	}
 }
 
 // SendRPC serializes a cluster request with ClusterPeerID zero and waits for its response.
@@ -571,7 +579,10 @@ func (c *BaseConn) handleRequest(frame wire.Frame, handler TypedHandler, ser *Op
 	c.handlers.Add(1)
 	c.mu.Unlock()
 
-	// TODO: Bound concurrent handler dispatches to prevent unbounded goroutines.
+	if c.serialHandlers {
+		c.dispatch(frame, handler, ser)
+		return
+	}
 	go c.dispatch(frame, handler, ser)
 }
 

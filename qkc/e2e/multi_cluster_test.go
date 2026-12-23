@@ -59,17 +59,27 @@ func TestMain(m *testing.M) {
 }
 
 func TestE2EMiningConfig(t *testing.T) {
+	simulated := []nodeOverride{useSimulatedMining}
 	for _, tt := range []struct {
 		name, table string
-		master      bool
+		chainID     uint64
+		p2pPort     int
+		configure   []nodeOverride
+		consensus   string
 	}{
-		{"master", "Root.Genesis.Config", true},
-		{"shard", "Eth.Genesis.Config.QuarkChain", false},
+		{"master", "Root.Genesis.Config", 0, 3, nil, "POW_ETHASH"},
+		{"shard", "Eth.Genesis.Config.QuarkChain", shardA, 3, nil, "POW_ETHASH"},
+		{"isolated master", "Root.Genesis.Config", 0, 0, nil, "POW_ETHASH"},
+		{"isolated shard", "Eth.Genesis.Config.QuarkChain", shardA, 0, nil, "POW_ETHASH"},
+		{"simulated master", "Root.Genesis.Config", 0, 3, simulated, "POW_SIMULATE"},
+		{"simulated shard", "Eth.Genesis.Config.QuarkChain", shardA, 3, simulated, "POW_SIMULATE"},
+		{"isolated simulated master", "Root.Genesis.Config", 0, 0, simulated, "POW_SIMULATE"},
+		{"isolated simulated shard", "Eth.Genesis.Config.QuarkChain", shardA, 0, simulated, "POW_SIMULATE"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// The preset can change whitespace and quoting without changing its meaning.
 			template := "[Node]\nStartLocalMining  = true\nIPCPath = 'node.ipc'\nHTTPModules = ['web3']\n[Node.P2P]\n[" + tt.table + "]\nConsensusType\t= 'POW_SIMULATE'\n"
-			data, err := e2eNodeConfig([]byte(template), tt.master, t.TempDir(), 1, 2, 3)
+			data, err := e2eNodeConfig([]byte(template), tt.chainID, t.TempDir(), 1, 2, tt.p2pPort, tt.configure...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,12 +92,22 @@ func TestE2EMiningConfig(t *testing.T) {
 				t.Errorf("IPCPath = %v, want empty", got)
 			}
 			modules, _ := node["HTTPModules"].([]any)
-			wantModules := []any{"web3", "admin"}
-			if !tt.master {
-				wantModules = append(wantModules, "txpool", "debug")
+			wantModules := []any{"web3"}
+			var wantListenAddr string
+			if tt.p2pPort != 0 {
+				wantModules = append(wantModules, "admin")
+				if tt.chainID == 0 {
+					wantListenAddr = fmt.Sprintf("127.0.0.1:%d", tt.p2pPort)
+				} else {
+					wantModules = append(wantModules, "txpool", "debug")
+				}
 			}
 			if !slices.Equal(modules, wantModules) {
 				t.Errorf("HTTPModules = %v, want %v", modules, wantModules)
+			}
+			peers, _ := node["P2P"].(map[string]any)
+			if got, _ := peers["ListenAddr"].(string); got != wantListenAddr {
+				t.Errorf("ListenAddr = %q, want %q", got, wantListenAddr)
 			}
 			if got := node["StartLocalMining"]; got != false {
 				t.Errorf("StartLocalMining = %v, want false", got)
@@ -96,8 +116,8 @@ func TestE2EMiningConfig(t *testing.T) {
 			for _, key := range strings.Split(tt.table, ".") {
 				table, _ = table[key].(map[string]any)
 			}
-			if got := table["ConsensusType"]; got != "POW_ETHASH" {
-				t.Errorf("[%s] ConsensusType = %v, want POW_ETHASH", tt.table, got)
+			if got := table["ConsensusType"]; got != tt.consensus {
+				t.Errorf("[%s] ConsensusType = %v, want %s", tt.table, got, tt.consensus)
 			}
 		})
 	}
@@ -126,7 +146,7 @@ func TestE2EMiningConfig(t *testing.T) {
 //   - test_add_minor_block_request_list (partial) — receive each new shard
 //     block from a connected peer before the next root is mined (step 4).
 func TestMultiClusterE2E(t *testing.T) {
-	clusters := newE2EClusters(t, 3)
+	clusters := newE2EClusters(t, 3, nil)
 	a, b, c := clusters[0], clusters[1], clusters[2]
 	a.start(t)
 	b.start(t)
