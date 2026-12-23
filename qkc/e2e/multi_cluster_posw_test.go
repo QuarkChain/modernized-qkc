@@ -63,7 +63,7 @@ func setTestPoSWRules(rules map[string]any, enabled bool) {
 func TestMultiClusterShardPoSW(t *testing.T) {
 	const disabled, enabled = 110001, 110002
 	const baseDifficulty = 100
-	clusters := newE2EClusters(t, 2)
+	clusters := newE2EClusters(t, 2, nil)
 	for _, c := range clusters {
 		for _, id := range []uint64{disabled, enabled} {
 			path := filepath.Join(c.dir, e2eConfigFile(id))
@@ -85,11 +85,11 @@ func TestMultiClusterShardPoSW(t *testing.T) {
 		b.waitForBlock(ctx, t, id, 1, block.Hash)
 	}
 	for _, c := range clusters {
-		require.Equal(t, big.NewInt(baseDifficulty), c.getWork(ctx, t, disabled, 2, utils.DeveloperAddr).Difficulty.ToInt())
-		require.Equal(t, big.NewInt(baseDifficulty), c.getWork(ctx, t, enabled, 2, common.Address{0xbb}).Difficulty.ToInt())
-		require.Equal(t, big.NewInt(baseDifficulty/poswDiffDivider), c.getWork(ctx, t, enabled, 2, utils.DeveloperAddr).Difficulty.ToInt())
+		require.Equal(t, big.NewInt(baseDifficulty), c.getWorkAtHeight(ctx, t, disabled, 2, utils.DeveloperAddr).Difficulty.ToInt())
+		require.Equal(t, big.NewInt(baseDifficulty), c.getWorkAtHeight(ctx, t, enabled, 2, common.Address{0xbb}).Difficulty.ToInt())
+		require.Equal(t, big.NewInt(baseDifficulty/poswDiffDivider), c.getWorkAtHeight(ctx, t, enabled, 2, utils.DeveloperAddr).Difficulty.ToInt())
 	}
-	work := b.getWork(ctx, t, enabled, 2, utils.DeveloperAddr)
+	work := b.getWorkAtHeight(ctx, t, enabled, 2, utils.DeveloperAddr)
 	nonce, mix := discountedSeal(ctx, t, pow, work, big.NewInt(baseDifficulty))
 	var accepted bool
 	require.NoError(t, b.miningRPC(ctx, enabled, &accepted, "submitWork", work.SealHash, nonce, mix))
@@ -98,12 +98,12 @@ func TestMultiClusterShardPoSW(t *testing.T) {
 	require.Equal(t, utils.DeveloperAddr, block.Miner)
 	a.waitForBlock(ctx, t, enabled, 2, block.Hash)
 	for _, c := range clusters {
-		require.Equal(t, big.NewInt(baseDifficulty), c.getWork(ctx, t, enabled, 3, utils.DeveloperAddr).Difficulty.ToInt())
+		require.Equal(t, big.NewInt(baseDifficulty), c.getWorkAtHeight(ctx, t, enabled, 3, utils.DeveloperAddr).Difficulty.ToInt())
 	}
 	next := a.mineBlock(ctx, t, pow, enabled, 3, common.Address{0xbb})
 	b.waitForBlock(ctx, t, enabled, 3, next.Hash)
 	for _, c := range clusters {
-		require.Equal(t, big.NewInt(baseDifficulty/poswDiffDivider), c.getWork(ctx, t, enabled, 4, utils.DeveloperAddr).Difficulty.ToInt())
+		require.Equal(t, big.NewInt(baseDifficulty/poswDiffDivider), c.getWorkAtHeight(ctx, t, enabled, 4, utils.DeveloperAddr).Difficulty.ToInt())
 	}
 }
 
@@ -122,7 +122,7 @@ func TestMultiClusterShardPoSW(t *testing.T) {
 // Covers test_posw_on_root_chain in pyquarkchain's test_cluster.py.
 func TestMultiClusterRootPoSW(t *testing.T) {
 	const stakingChain = 110001
-	clusters := newE2EClusters(t, 2)
+	clusters := newE2EClusters(t, 2, nil)
 	for _, c := range clusters {
 		path := filepath.Join(c.dir, e2eConfigFile(0))
 		config := readE2EConfig(t, path)
@@ -137,11 +137,11 @@ func TestMultiClusterRootPoSW(t *testing.T) {
 	address := crypto.PubkeyToAddress(signer.PublicKey)
 	setSigner := append(crypto.Keccak256([]byte("setSigner(address)"))[:4], common.LeftPadBytes(address.Bytes(), 32)...)
 	deposit := mineStakeDeposit(ctx, t, a, pow, stakingChain, params.RootStakingContractAddress, setSigner)
-	require.Zero(t, a.getWork(ctx, t, 0, 2, utils.DeveloperAddr).DiffDivider, "unconfirmed stake")
+	require.Zero(t, a.getWorkAtHeight(ctx, t, 0, 2, utils.DeveloperAddr).DiffDivider, "unconfirmed stake")
 	root := a.mineAndCheckRootBlock(ctx, t, pow, 2, []*e2eBlock{deposit})
 	b.waitForRootDelivery(ctx, t, root)
 
-	work := b.getWork(ctx, t, 0, 3, utils.DeveloperAddr)
+	work := b.getWorkAtHeight(ctx, t, 0, 3, utils.DeveloperAddr)
 	require.EqualValues(t, poswDiffDivider, work.DiffDivider)
 	nonce, mix := discountedSeal(ctx, t, pow, work, work.Difficulty.ToInt())
 	var accepted bool
@@ -159,9 +159,9 @@ func TestMultiClusterRootPoSW(t *testing.T) {
 	require.Equal(t, utils.DeveloperAddr, signed.Miner)
 	a.waitForRootDelivery(ctx, t, signed)
 
-	next := a.getWork(ctx, t, 0, 4, utils.DeveloperAddr)
+	next := a.getWorkAtHeight(ctx, t, 0, 4, utils.DeveloperAddr)
 	require.Zero(t, next.DiffDivider, "A must count the synced block against the quota")
-	require.Zero(t, b.getWork(ctx, t, 0, 4, utils.DeveloperAddr).DiffDivider)
+	require.Zero(t, b.getWorkAtHeight(ctx, t, 0, 4, utils.DeveloperAddr).DiffDivider)
 	nonce, mix = discountedSeal(ctx, t, pow, next, next.Difficulty.ToInt())
 	valid, err = crypto.Sign(next.SealHash[:], signer)
 	require.NoError(t, err)
@@ -172,7 +172,7 @@ func TestMultiClusterRootPoSW(t *testing.T) {
 	other := a.mineBlock(ctx, t, pow, 0, 5, common.Address{0xbb})
 	b.waitForRootDelivery(ctx, t, other)
 	for _, c := range clusters {
-		require.EqualValues(t, poswDiffDivider, c.getWork(ctx, t, 0, 6, utils.DeveloperAddr).DiffDivider)
+		require.EqualValues(t, poswDiffDivider, c.getWorkAtHeight(ctx, t, 0, 6, utils.DeveloperAddr).DiffDivider)
 	}
 }
 

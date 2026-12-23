@@ -54,6 +54,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The dev preset has two shards. Chain ID zero denotes the master.
+const shardA, shardB = 110001, 110002
+
 // e2eCluster holds one deployment and its RPC endpoints across process restarts.
 type e2eCluster struct {
 	executable string
@@ -65,9 +68,30 @@ type e2eCluster struct {
 // TestMain owns the build directory and shares the result across fixture calls.
 var clusterExecutable func() (string, error)
 
-// newE2EClusters gives each cluster its own ports and data directories while
-// sharing genesis and network settings. Extra shards extend the dev pair.
-func newE2EClusters(t *testing.T, count int, extraChainIDs ...uint64) []*e2eCluster {
+// nodeOverride edits the genesis and QuarkChain rules before the TOML is written.
+type nodeOverride func(chainID uint64, genesis, rules map[string]any)
+
+func useSimulatedMining(_ uint64, _, rules map[string]any) {
+	rules["ConsensusType"] = string(params.ConsensusSimulate)
+}
+
+// startSingleCluster starts the scenario clock after the shared binaries are built.
+func startSingleCluster(t *testing.T, configure ...nodeOverride) (context.Context, *e2eCluster) {
+	t.Helper()
+	// Apply the single-cluster default first so the PoSW test can select Ethash
+	// for the root and shard A while shard B keeps simulated mining.
+	configure = append([]nodeOverride{useSimulatedMining}, configure...)
+	cluster := newE2EClusters(t, 1, configure)[0]
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	t.Cleanup(cancel)
+	cluster.start(t)
+	return ctx, cluster
+}
+
+// newE2EClusters gives each cluster its own ports and data directories.
+// Clusters use Ethash by default. Pass useSimulatedMining to simulate mining
+// on all nodes, including when the masters need to peer with each other.
+func newE2EClusters(t *testing.T, count int, configure []nodeOverride, extraChainIDs ...uint64) []*e2eCluster {
 	t.Helper()
 	executable, err := clusterExecutable()
 	if err != nil {
@@ -80,13 +104,19 @@ func newE2EClusters(t *testing.T, count int, extraChainIDs ...uint64) []*e2eClus
 	if len(extraChainIDs) > 0 {
 		templateDir = prepareExtendedConfigs(t, templateDir, extraChainIDs)
 	}
-	chainIDs := append([]uint64{0, 110001, 110002}, extraChainIDs...) // chain ID 0 denotes the master
-	// Allocate one master P2P port and two RPC ports per process in each cluster.
-	ports := clustertest.ReservePorts(t, (2*len(chainIDs)+1)*count)
+	chainIDs := append([]uint64{0, shardA, shardB}, extraChainIDs...) // chain ID 0 denotes the master
+	// Only multi-cluster tests need a master P2P port.
+	portsPerCluster := 2 * len(chainIDs)
+	if count > 1 {
+		portsPerCluster++
+	}
+	ports := clustertest.ReservePorts(t, portsPerCluster*count)
 	clusters := make([]*e2eCluster, count)
 	for i := range clusters {
-		p2pPort := ports[0]
-		ports = ports[1:]
+		var p2pPort int
+		if count > 1 {
+			p2pPort, ports = ports[0], ports[1:]
+		}
 		clusterDir := filepath.Join(dir, strconv.Itoa(i))
 		if err := os.Mkdir(clusterDir, 0700); err != nil {
 			t.Fatal(err)
@@ -107,7 +137,7 @@ func newE2EClusters(t *testing.T, count int, extraChainIDs ...uint64) []*e2eClus
 			if err != nil {
 				t.Fatal(err)
 			}
-			contents, err := e2eNodeConfig(template, id == 0, dataDir, privatePort, httpPort, p2pPort)
+			contents, err := e2eNodeConfig(template, id, dataDir, privatePort, httpPort, p2pPort, configure...)
 			if err != nil {
 				t.Fatalf("configure %s: %v", file, err)
 			}
@@ -141,8 +171,8 @@ func startClusterPair(t *testing.T, a, b *e2eCluster) (context.Context, *poswsha
 	return ctx, pow
 }
 
-// e2eNodeConfig overrides the dev preset by TOML key so formatting cannot change the test's consensus mode.
-func e2eNodeConfig(template []byte, master bool, dataDir string, privatePort, httpPort, p2pPort int) ([]byte, error) {
+// e2eNodeConfig applies the scenario's overrides to the dev preset before writing TOML.
+func e2eNodeConfig(template []byte, chainID uint64, dataDir string, privatePort, httpPort, p2pPort int, configure ...nodeOverride) ([]byte, error) {
 	var config map[string]any
 	if err := toml.Unmarshal(template, &config); err != nil {
 		return nil, err
@@ -159,17 +189,16 @@ func e2eNodeConfig(template []byte, master bool, dataDir string, privatePort, ht
 	node["HTTPPort"] = httpPort
 	node["StartLocalMining"] = false
 
-	modules, _ := node["HTTPModules"].([]any)
-	modules = append(modules, "admin")
-	if !master {
-		// The transaction tests inspect shard pools and stored deposit lists over HTTP.
-		modules = append(modules, "txpool", "debug")
+	if p2pPort != 0 {
+		modules, _ := node["HTTPModules"].([]any)
+		modules = append(modules, "admin")
+		if chainID != 0 {
+			// Multi-cluster transaction tests inspect shard pools and stored deposits.
+			modules = append(modules, "txpool", "debug")
+		}
+		node["HTTPModules"] = modules
 	}
-	node["HTTPModules"] = modules
-
-	consensusPath := "Eth.Genesis.Config.QuarkChain"
-	if master {
-		consensusPath = "Root.Genesis.Config"
+	if chainID == 0 && p2pPort != 0 {
 		p2pConfig, ok := node["P2P"].(map[string]any)
 		if !ok {
 			return nil, errors.New("missing [Node.P2P] table")
@@ -179,14 +208,23 @@ func e2eNodeConfig(template []byte, master bool, dataDir string, privatePort, ht
 		p2pConfig["MaxPeers"] = 8
 		p2pConfig["NoDial"] = false
 	}
-	consensus := config
-	for _, key := range strings.Split(consensusPath, ".") {
-		consensus, ok = consensus[key].(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("missing [%s] table", consensusPath)
-		}
+	section := "Eth"
+	if chainID == 0 {
+		section = "Root"
 	}
-	consensus["ConsensusType"] = string(params.ConsensusEthash)
+	chain, _ := config[section].(map[string]any)
+	genesis, _ := chain["Genesis"].(map[string]any)
+	rules, _ := genesis["Config"].(map[string]any)
+	if chainID != 0 {
+		rules, _ = rules["QuarkChain"].(map[string]any)
+	}
+	if rules == nil {
+		return nil, fmt.Errorf("missing QuarkChain rules for chain %d", chainID)
+	}
+	rules["ConsensusType"] = string(params.ConsensusEthash)
+	for _, override := range configure {
+		override(chainID, genesis, rules)
+	}
 	return toml.Marshal(config)
 }
 
@@ -254,6 +292,22 @@ func appendShardChainIDs(shard map[string]any, extraChainIDs []uint64) {
 	rules["ChainIDs"] = ids
 }
 
+func decodeGenesisExtra(t *testing.T, rawBytes any) *types.QKCExtra {
+	t.Helper()
+	// TOML stores ExtraData as an array of integers. Decode the genesis header
+	// fields before changing the test configuration.
+	raw := rawBytes.([]any)
+	data := make([]byte, len(raw))
+	for i, value := range raw {
+		n := value.(int64)
+		require.True(t, n >= 0 && n <= 255, "invalid genesis byte %d", n)
+		data[i] = byte(n)
+	}
+	extra, err := types.DecodeQKCExtra(data)
+	require.NoError(t, err)
+	return extra
+}
+
 // generateExtraShardConfigs clones the slave template once per extra chain ID
 // and returns the temporary directory containing the generated files.
 func generateExtraShardConfigs(t *testing.T, templateFile string, extraChainIDs []uint64) string {
@@ -263,17 +317,7 @@ func generateExtraShardConfigs(t *testing.T, templateFile string, extraChainIDs 
 	appendShardChainIDs(shard, extraChainIDs)
 	genesis := shard["Eth"].(map[string]any)["Genesis"].(map[string]any)
 	config := genesis["Config"].(map[string]any)
-	// TOML stores ExtraData as an array of integers. Decode the genesis header
-	// fields once so each clone can replace the embedded chain ID.
-	raw := genesis["ExtraData"].([]any)
-	data := make([]byte, len(raw))
-	for i, value := range raw {
-		n := value.(int64)
-		require.True(t, n >= 0 && n <= 255, "invalid genesis byte %d", n)
-		data[i] = byte(n)
-	}
-	extra, err := types.DecodeQKCExtra(data)
-	require.NoError(t, err)
+	extra := decodeGenesisExtra(t, genesis["ExtraData"])
 
 	// The local ChainID must match the one in the genesis header.
 	for _, id := range extraChainIDs {
@@ -655,6 +699,7 @@ type e2eBlock struct {
 	Miner             common.Address
 	CoinbaseAmount    *hexutil.Big
 	TotalDifficulty   *hexutil.Big
+	BaseFeePerGas     hexutil.Big
 	Number            hexutil.Uint64
 	Timestamp         hexutil.Uint64
 	ShardBlockHeaders []struct{ Hash common.Hash }
@@ -740,32 +785,41 @@ func (c *e2eCluster) miningRPC(ctx context.Context, chainID uint64, result any, 
 	return clusterRPCCall(ctx, c.shardRPC[chainID], result, "shard_"+method, args...)
 }
 
-// getWork requests a candidate for the expected height and optional miner.
-func (c *e2eCluster) getWork(ctx context.Context, t *testing.T, chainID, height uint64, coinbase ...common.Address) *mining.RPCMiningWork {
+func (c *e2eCluster) getWork(ctx context.Context, t *testing.T, chainID uint64, coinbase ...common.Address) mining.RPCMiningWork {
 	t.Helper()
-	var work mining.RPCMiningWork
 	var miner *common.Address
 	if len(coinbase) > 0 {
-		require.Len(t, coinbase, 1, "only one miner may be selected per block")
+		require.Len(t, coinbase, 1)
 		miner = &coinbase[0]
 	}
-	if err := c.miningRPC(ctx, chainID, &work, "getWork", miner); err != nil {
-		t.Fatal(err)
-	}
+	var work mining.RPCMiningWork
+	require.NoError(t, c.miningRPC(ctx, chainID, &work, "getWork", miner))
+	return work
+}
+
+// getWorkAtHeight checks that the node is ready to mine the expected block.
+func (c *e2eCluster) getWorkAtHeight(ctx context.Context, t *testing.T, chainID, height uint64, coinbase ...common.Address) *mining.RPCMiningWork {
+	t.Helper()
+	work := c.getWork(ctx, t, chainID, coinbase...)
 	if uint64(work.Number) != height || work.Difficulty == nil || work.Difficulty.ToInt().Sign() <= 0 {
 		t.Fatalf("chain %d work: height %d, difficulty %v, want height %d and positive difficulty", chainID, work.Number, work.Difficulty, height)
 	}
 	return &work
 }
 
-// mineBlock seals shard work at its effective difficulty or unsigned root work
-// at its base difficulty, then waits for the submitted block to become canonical.
+// mineBlock uses a zero seal for POW_SIMULATE when pow is nil. Both modes
+// wait for the submitted block to appear on the canonical chain.
 func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, height uint64, coinbase ...common.Address) *e2eBlock {
 	t.Helper()
-	work := c.getWork(ctx, t, chainID, height, coinbase...)
-	nonce, mixHash, ok := pow.SearchNonce(ctx, height, work.SealHash, work.Difficulty.ToInt(), 0)
-	if !ok {
-		t.Fatalf("chain %d failed to seal block %d: %v", chainID, height, ctx.Err())
+	work := c.getWorkAtHeight(ctx, t, chainID, height, coinbase...)
+	var nonce types.BlockNonce
+	var mixHash common.Hash
+	if pow != nil {
+		var ok bool
+		nonce, mixHash, ok = pow.SearchNonce(ctx, height, work.SealHash, work.Difficulty.ToInt(), 0)
+		if !ok {
+			t.Fatalf("chain %d failed to seal block %d: %v", chainID, height, ctx.Err())
+		}
 	}
 	var accepted bool
 	if err := c.miningRPC(ctx, chainID, &accepted, "submitWork", work.SealHash, nonce, mixHash); err != nil || !accepted {
@@ -774,9 +828,8 @@ func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard
 	return c.waitForBlock(ctx, t, chainID, height, common.Hash{})
 }
 
-// mineAndCheckRootBlock waits until the root timestamp can include all expected
-// shard headers, mines the root block, and checks that it confirms exactly those blocks.
-func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, height uint64, shardBlocks []*e2eBlock, coinbase ...common.Address) *e2eBlock {
+// waitForShardTimestamps waits until the clock reaches the latest shard timestamp.
+func waitForShardTimestamps(ctx context.Context, t *testing.T, shardBlocks ...*e2eBlock) {
 	t.Helper()
 	var latest hexutil.Uint64
 	for _, block := range shardBlocks {
@@ -789,6 +842,13 @@ func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, po
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+}
+
+// mineAndCheckRootBlock waits until the root timestamp can include all expected
+// shard headers, mines the root block, and checks that it confirms exactly those blocks.
+func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, height uint64, shardBlocks []*e2eBlock, coinbase ...common.Address) *e2eBlock {
+	t.Helper()
+	waitForShardTimestamps(ctx, t, shardBlocks...)
 	root := c.mineBlock(ctx, t, pow, 0, height, coinbase...)
 	if len(root.ShardBlockHeaders) != len(shardBlocks) {
 		t.Fatalf("root %d confirmed %d shard blocks, want %d", height, len(root.ShardBlockHeaders), len(shardBlocks))
