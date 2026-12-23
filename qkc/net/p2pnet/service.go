@@ -29,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p"
+	"github.com/ethereum/go-ethereum/p2p/enode"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -71,6 +72,15 @@ type ServiceConfig struct {
 	Logger      log.Logger
 }
 
+type peerEntry struct {
+	conn  *PeerConn
+	ready bool // protected by Service.mu
+}
+
+type peerInfo struct {
+	Status string `json:"status"`
+}
+
 // Service owns the QKC subprotocol, peer admission and peer connections.
 // The master calls NewService with its backend, then registers Protocols before
 // starting the node. node.Node.Start opens the network before calling the
@@ -82,7 +92,7 @@ type Service struct {
 	cancel  context.CancelFunc
 
 	mu       sync.Mutex
-	peers    map[uint64]*PeerConn
+	peers    map[uint64]*peerEntry
 	peerRuns sync.WaitGroup // protocol callbacks from admission through handler drain
 }
 
@@ -99,7 +109,7 @@ func NewService(cfg ServiceConfig, backend MasterBackend) (*Service, error) {
 		backend: backend,
 		ctx:     ctx,
 		cancel:  cancel,
-		peers:   make(map[uint64]*PeerConn),
+		peers:   make(map[uint64]*peerEntry),
 	}, nil
 }
 
@@ -110,7 +120,25 @@ func (service *Service) Protocols() []p2p.Protocol {
 	// The QKC opcode is carried inside each frame.
 	return []p2p.Protocol{{
 		Name: "qkc", Version: protocolVersion, Length: 1, Run: service.runPeer,
+		PeerInfo: service.peerInfo,
 	}}
+}
+
+// peerInfo supplies protocols.qkc in admin_peers. Before QKC registers a
+// connection, geth displays "handshake". The status
+// becomes ready once the shard routes exist and the backend accepts HELLO.
+func (service *Service) peerInfo(id enode.ID) any {
+	clusterPeerID := binary.BigEndian.Uint64(id[len(id)-8:])
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	entry := service.peers[clusterPeerID]
+	if entry == nil || entry.conn.ID() != id || entry.conn.IsClosed() {
+		return nil
+	}
+	if entry.ready {
+		return peerInfo{Status: "ready"}
+	}
+	return peerInfo{Status: "connected"}
 }
 
 // Close stops admitting peers, cancels HELLO exchanges, disconnects
@@ -124,8 +152,8 @@ func (service *Service) Close() error {
 	service.peers = nil
 	service.mu.Unlock()
 
-	for _, peer := range peers {
-		peer.Close()
+	for _, entry := range peers {
+		entry.conn.Close()
 	}
 	// Each runPeer waits for its admitted handlers before returning.
 	service.peerRuns.Wait()
@@ -138,10 +166,10 @@ func (service *Service) Close() error {
 // An unknown or already closed peer is harmless.
 func (service *Service) ClosePeer(clusterPeerID uint64) {
 	service.mu.Lock()
-	peer := service.peers[clusterPeerID]
+	entry := service.peers[clusterPeerID]
 	service.mu.Unlock()
-	if peer != nil {
-		peer.Close()
+	if entry != nil {
+		entry.conn.Close()
 	}
 }
 
@@ -183,6 +211,11 @@ func (service *Service) runPeer(remote *p2p.Peer, rw p2p.MsgReadWriter) error {
 	if err := service.backend.HandleNewTip(peer.ClusterPeerID(), remoteTip); err != nil {
 		return fmt.Errorf("handle HELLO root tip: %w", err)
 	}
+	service.mu.Lock()
+	if entry := service.peers[peer.ClusterPeerID()]; entry != nil && entry.conn == peer {
+		entry.ready = true
+	}
+	service.mu.Unlock()
 
 	<-peer.WaitUntilClosed()
 	return io.EOF
@@ -215,7 +248,7 @@ func (service *Service) startPeer(remote *p2p.Peer, rw p2p.MsgReadWriter, remote
 		service.mu.Unlock()
 		return nil, fmt.Errorf("cluster peer ID %#x already in use", clusterPeerID)
 	}
-	service.peers[clusterPeerID] = peer
+	service.peers[clusterPeerID] = &peerEntry{conn: peer}
 	service.mu.Unlock()
 
 	defer func() {
@@ -278,16 +311,16 @@ func (service *Service) buildHelloMessage() (*wire.HelloCommand, error) {
 
 func (service *Service) peerForSend(clusterPeerID uint64) (*PeerConn, error) {
 	service.mu.Lock()
-	peer := service.peers[clusterPeerID]
+	entry := service.peers[clusterPeerID]
 	service.mu.Unlock()
 
 	if service.ctx.Err() != nil {
 		return nil, errServiceClosed
 	}
-	if peer == nil || !peer.IsActive() {
+	if entry == nil || !entry.conn.IsActive() {
 		return nil, errors.New("QKC peer not active")
 	}
-	return peer, nil
+	return entry.conn, nil
 }
 
 // broadcast deliberately detaches per-peer sends: broadcasts are best-effort,
@@ -296,8 +329,8 @@ func (service *Service) peerForSend(clusterPeerID uint64) (*PeerConn, error) {
 func (service *Service) broadcast(send func(*PeerConn) error) error {
 	service.mu.Lock()
 	peers := make([]*PeerConn, 0, len(service.peers))
-	for _, peer := range service.peers {
-		peers = append(peers, peer)
+	for _, entry := range service.peers {
+		peers = append(peers, entry.conn)
 	}
 	service.mu.Unlock()
 
