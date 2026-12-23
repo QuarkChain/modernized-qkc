@@ -281,10 +281,9 @@ func (s *Service) DestroyVirtualConn(clusterPeerID uint64) {
 }
 
 // ClosePeer closes one virtual route without waiting or calling the backend.
+// The virtual connection manager asynchronously asks Master to disconnect
+// the external peer if the route is still registered and the link is active.
 // Master still owns the route's destruction and the peer ID's reuse.
-// TODO(sync): This only closes the slave's route. Master is not notified, so its P2P
-// connection stays up and the route is not re-created until the peer reconnects.
-// Same as pyquarkchain; add a slave-to-master close request.
 func (s *Service) ClosePeer(clusterPeerID uint64) {
 	if peer := s.virtualManager.Lookup(clusterPeerID); peer != nil {
 		peer.Close()
