@@ -92,7 +92,7 @@ jobs:
 
       - name: Run tests
         # Limit CPU contention on 386 for tests with short RPC deadlines.
-        run: go run build/ci.go test -arch 386 -short -p 4 -skipfile .github/ci-tests.json
+        run: python3 .github/scripts/test_summary.py "Linux 386" -arch 386 -short -p 4 -skipfile .github/ci-tests.json
 
   test:
     name: Test
@@ -120,7 +120,7 @@ jobs:
       - name: Run tests
         # Run the remaining long tests on the first Go version only.
         run: >-
-          go run build/ci.go test -p 4 -skipfile .github/ci-tests.json
+          python3 .github/scripts/test_summary.py "Linux amd64 Go ${{ matrix.go }}" -p 4 -skipfile .github/ci-tests.json
           -short=${{ strategy.job-index != 0 }}
 
   execution-spec-tests:
@@ -199,7 +199,7 @@ jobs:
         shell: cmd
         run: |
           set PATH=%GETH_MINGW%\bin;%PATH%
-          go run build/ci.go test -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 4 -skipfile .github/ci-tests.json
+          python .github/scripts/test_summary.py "Windows ${{ matrix.arch }}" -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 4 -skipfile .github/ci-tests.json
           if errorlevel 1 exit /b 1
           rem Only rawdb's TestRandom is slow. Keep the other two on Windows.
-          go run build/ci.go test -cc %GETH_CC% -short -p 4 ./core/vm ./trie -run "^TestRandom$"
+          python .github/scripts/test_summary.py "Windows TestRandom" -cc %GETH_CC% -short -p 4 ./core/vm ./trie -run "^TestRandom$"

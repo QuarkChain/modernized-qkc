@@ -414,6 +414,7 @@ func doTest(cmdline []string) {
 		cc       = flag.String("cc", "", "Sets C compiler binary")
 		coverage = flag.Bool("coverage", false, "Whether to record code coverage")
 		verbose  = flag.Bool("v", false, "Whether to log verbosely")
+		jsonOut  = flag.Bool("json", false, "Pass -json to go test")
 		skipfile = flag.String("skipfile", "", "JSON file with CI test exclusions and Go overlay")
 		race     = flag.Bool("race", false, "Execute the race detector")
 		short    = flag.Bool("short", false, "Pass the 'short'-flag to go test")
@@ -456,6 +457,9 @@ func doTest(cmdline []string) {
 	}
 	if *verbose {
 		gotest.Args = append(gotest.Args, "-v")
+	}
+	if *jsonOut {
+		gotest.Args = append(gotest.Args, "-json")
 	}
 	if *race {
 		gotest.Args = append(gotest.Args, "-race")
