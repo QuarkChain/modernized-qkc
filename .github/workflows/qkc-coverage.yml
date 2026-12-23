@@ -1,6 +1,8 @@
 name: QKC coverage
 
 on:
+  pull_request:
+    branches: [qkc]
   workflow_dispatch:
   schedule:
     - cron: '30 1 * * *' # 09:30 Beijing time (UTC+8)
