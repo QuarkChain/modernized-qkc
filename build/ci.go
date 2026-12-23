@@ -490,9 +490,9 @@ func testSkipFlags(file string) (skipSpecTests bool, flags []string) {
 		return false, nil
 	}
 	var config struct {
-		SkipSpecTests bool
-		Skip          []string
-		SkipWindows   []string
+		Skip            []string
+		SkipBeforeMerge []string
+		SkipWindows     []string
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -509,21 +509,27 @@ func testSkipFlags(file string) (skipSpecTests bool, flags []string) {
 	}
 	flags = append(flags, "-overlay="+overlay)
 
-	var patterns []string
-	if config.SkipSpecTests {
-		patterns = append(patterns, "^TestExecutionSpec")
+	if os.Getenv("CI_AFTER_MERGE") != "true" {
+		config.Skip = append(config.Skip, config.SkipBeforeMerge...)
 	}
 	if runtime.GOOS == "windows" {
 		config.Skip = append(config.Skip, config.SkipWindows...)
 	}
+	var patterns []string
 	for _, name := range config.Skip {
+		// A trailing * excludes a family of tests, e.g. the fixture-backed spec suite.
+		if prefix, ok := strings.CutSuffix(name, "*"); ok {
+			patterns = append(patterns, "^"+regexp.QuoteMeta(prefix))
+			skipSpecTests = skipSpecTests || strings.HasPrefix("TestExecutionSpec", prefix)
+			continue
+		}
 		// Go matches each slash-separated subtest name independently.
 		patterns = append(patterns, "^"+strings.ReplaceAll(regexp.QuoteMeta(name), "/", "$/^")+"$")
 	}
 	if len(patterns) > 0 {
 		flags = append(flags, "-skip="+strings.Join(patterns, "|"))
 	}
-	return config.SkipSpecTests, flags
+	return skipSpecTests, flags
 }
 
 // downloadSpecTestFixtures downloads and extracts the execution-spec-tests fixtures.

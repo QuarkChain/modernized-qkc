@@ -20,6 +20,7 @@ def record(top, row):
 def collect(lines):
     slowest = []
     pending = defaultdict(list)
+    failures = defaultdict(list)
     cached = set()
     # Preserve diagnostics from failed packages, including long timeout stacks.
     logs = defaultdict(lambda: tempfile.SpooledTemporaryFile(
@@ -44,6 +45,10 @@ def collect(lines):
             elif not output.lstrip().startswith(("=== RUN", "=== PAUSE", "=== CONT", "--- PASS:", "--- SKIP:")):
                 logs[pkg].write(output)
         elif action in ("pass", "fail", "skip"):
+            if action == "fail":
+                failed_tests = failures[pkg]
+                if test and len(failed_tests) < 5:
+                    failed_tests.append(test)
             if test:
                 if action != "skip" and "Elapsed" in event:
                     record(pending[pkg], (event["Elapsed"], pkg, test))
@@ -65,7 +70,16 @@ def collect(lines):
         log.seek(0)
         shutil.copyfileobj(log, sys.stdout)
         log.close()
-    return nlargest(20, slowest)
+    return nlargest(20, slowest), failures
+
+
+def annotate_failures(failures):
+    # Publish test identities only. Full assertion messages and stacks stay in the job log.
+    for pkg, tests in list(failures.items())[:10]:
+        locations = ", ".join(f"{pkg}/{test}" for test in tests) or pkg
+        message = f"Go test failure: {locations}"
+        message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error::{message}")
 
 
 def write_summary(path, label, rows):
@@ -87,7 +101,9 @@ if __name__ == "__main__":
     label, *args = sys.argv[1:]
     command = ["go", "run", "build/ci.go", "test", "-json", *args]
     with subprocess.Popen(command, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as proc:
-        rows = collect(proc.stdout)
+        rows, failures = collect(proc.stdout)
+    if proc.returncode and os.getenv("GITHUB_ACTIONS") == "true":
+        annotate_failures(failures)
     path = os.getenv("GITHUB_STEP_SUMMARY")
     if path:
         try:

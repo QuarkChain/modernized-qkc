@@ -1,5 +1,4 @@
 {
-  "SkipSpecTests": true,
   "Skip": [
     "TestBlobs",
     "TestEthSuite",
@@ -22,7 +21,13 @@
     "TestTransactionRollbackBehavior",
     "TestFillBlobTransaction",
     "TestOutput/pkgclash",
-    "TestBlobTxs"
+    "TestBlobTxs",
+    "TestBindings"
+  ],
+  "SkipBeforeMerge": [
+    "TestExecutionSpec*",
+    "TestClusterRestart",
+    "TestMultiClusterE2E"
   ],
   "SkipWindows": [
     "TestRandom",

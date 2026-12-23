@@ -1,0 +1,74 @@
+name: Record Go CI failures
+
+on:
+  workflow_run:
+    workflows: ['.github/workflows/go.yml']
+    types: [completed]
+
+permissions:
+  actions: read
+  checks: read
+  issues: write
+
+jobs:
+  record:
+    if: >-
+      github.event.workflow_run.path == '.github/workflows/go.yml' &&
+      contains(fromJSON('["failure","timed_out"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ci-failure-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const repo = context.repo;
+            const run = context.payload.workflow_run;
+            const issue = { ...repo, issue_number: 162 };
+            const marker = `<!-- go-ci-failure:${run.id}:${run.run_attempt} -->`;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...issue, since: run.run_started_at, per_page: 100,
+            });
+            if (comments.some(comment => comment.user?.login === 'github-actions[bot]' &&
+                comment.body?.startsWith(marker))) return;
+
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+              ...repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+            });
+            const failed = status => ['failure', 'timed_out'].includes(status);
+            const code = value => '`' + value.replace(/[`\r\n]/g, ' ') + '`';
+            const prs = (run.pull_requests ?? []).map(pr => `#${pr.number}`).join(', ');
+            const lines = [
+              marker,
+              `### Go CI failure${prs ? ' on ' + prs : ''}`,
+              '',
+              `Commit ${code(run.head_sha.slice(0, 12))} · [Run ${run.id}, attempt ${run.run_attempt}](${run.html_url}/attempts/${run.run_attempt})`,
+              '',
+            ];
+
+            for (const job of jobs.filter(job => failed(job.conclusion))) {
+              const steps = (job.steps ?? []).filter(step => failed(step.conclusion));
+              const details = steps.map(step =>
+                `[${code(step.name)}](${job.html_url}#step:${step.number}:1)`
+              ).join(', ');
+              lines.push(`- [${code(job.name)}](${job.html_url}) (${job.conclusion})${details ? ' · ' + details : ''}`);
+
+              const checkId = job.check_run_url?.match(/\/check-runs\/(\d+)$/)?.[1];
+              if (!checkId) continue;
+              try {
+                const annotations = await github.paginate(github.rest.checks.listAnnotations, {
+                  ...repo, check_run_id: Number(checkId), per_page: 100,
+                });
+                const prefix = 'Go test failure: ';
+                const locations = annotations
+                  .filter(annotation => annotation.message.startsWith(prefix))
+                  .flatMap(annotation => annotation.message.slice(prefix.length).split(', '))
+                  .filter(location => /^[\w./()=+@:-]{1,300}$/.test(location));
+                for (const location of [...new Set(locations)].slice(0, 20)) {
+                  lines.push(`  - ${code(location)}`);
+                }
+              } catch (error) {
+                core.warning(`Failed to read annotations for job ${job.id}: ${error.message}`);
+              }
+            }
+            await github.rest.issues.createComment({ ...issue, body: lines.join('\n') });
