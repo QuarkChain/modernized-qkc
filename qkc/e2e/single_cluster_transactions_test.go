@@ -42,18 +42,9 @@ var (
 // TestSameShardTransactions checks transaction admission and settlement
 // on shard A through the public RPC.
 //
-//  1. Shard A rejects transfers with an invalid signature, shard B's chain
-//     ID, or a zero tip cap. The sender's pending nonce stays at zero.
-//  2. The sender submits a valid 42-wei transfer at nonce zero. A's pool
-//     reports a second copy as already known. A1, the first block on A,
-//     contains exactly one transaction and its receipt records success.
+//  1. Reject three transfers without consuming nonce zero.
+//  2. Mine a valid transfer at nonce zero and check its receipt.
 //  3. Check both balances and the gas fee paid by the sender.
-//  4. A rejects the original transfer again after it is mined. In A2 the
-//     sender transfers to itself at nonce one, so its balance falls only
-//     by the fee. Its nonces at genesis, A1 and A2 are 0, 1 and 2.
-//     Each shard tracks the account independently. After B mines its first
-//     block without transactions, the same address still has nonce zero
-//     and its genesis balance on B.
 //
 // Closest scenarios in pyquarkchain's test_cluster.py
 //
@@ -61,14 +52,10 @@ var (
 //     second cluster. Here one cluster checks the tip cap and mines the
 //     accepted transaction.
 //   - test_get_primary_account_data checks the nonce after a self-transfer.
-//     Here we also check that the same account on B is unaffected.
-//
-// Like test_duplicated_tx in test_shard_state.py, this checks duplicates
-// both in the pool and after inclusion in a block.
+//     Here a distinct recipient lets us check that only the sender pays gas.
 func TestSameShardTransactions(t *testing.T) {
 	ctx, cluster := startSingleCluster(t)
 	a := cluster.shardClient(ctx, t, shardA)
-	b := cluster.shardClient(ctx, t, shardB)
 
 	to := common.Address{0xbe}
 	transfer := &types.DynamicFeeTx{
@@ -82,21 +69,17 @@ func TestSameShardTransactions(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorContains(t, a.SendTransaction(ctx, badSig), types.ErrInvalidSig.Error())
 	require.ErrorContains(t, a.SendTransaction(ctx, signTx(t, shardB, transfer)), types.ErrInvalidChainId.Error())
-	underpriced := *transfer
-	underpriced.GasTipCap = new(big.Int)
-	require.ErrorContains(t, a.SendTransaction(ctx, signTx(t, shardA, &underpriced)), txpool.ErrTxGasPriceTooLow.Error())
+	transfer.GasTipCap = new(big.Int)
+	require.ErrorContains(t, a.SendTransaction(ctx, signTx(t, shardA, transfer)), txpool.ErrTxGasPriceTooLow.Error())
 	nonce, err := a.PendingNonceAt(ctx, sender)
 	require.NoError(t, err)
 	require.Zero(t, nonce)
 
-	// 2. While the original transfer is pending, the pool rejects a duplicate.
-	// The first block on A (A1) includes just the original transfer.
+	// 2. The valid transaction consumes nonce zero and succeeds in A1.
 	before, err := a.BalanceAt(ctx, sender, nil)
 	require.NoError(t, err)
 	sendTx(t, ctx, a, tx)
-	require.ErrorContains(t, a.SendTransaction(ctx, tx), txpool.ErrAlreadyKnown.Error())
 	a1 := cluster.mineBlock(ctx, t, nil, shardA, 1)
-	require.Equal(t, []common.Hash{tx.Hash()}, a1.Transactions)
 	receipt, err := a.TransactionReceipt(ctx, tx.Hash())
 	require.NoError(t, err)
 	require.Equal(t, tx.Hash(), receipt.TxHash)
@@ -119,28 +102,61 @@ func TestSameShardTransactions(t *testing.T) {
 	received, err := a.BalanceAt(ctx, to, nil)
 	require.NoError(t, err)
 	require.Equal(t, tx.Value(), received)
+}
 
-	// 4. Nonce zero is spent on A. A self-transfer at nonce one costs only
-	// its fee and cannot change the same account's balance or nonce on B.
+// TestDuplicateTransactionsAndShardIsolation checks how mining on shard A
+// changes the sender's balance and nonce on A while the same account on B
+// stays at its genesis state.
+//
+//  1. Send 42 wei on A at nonce zero. A second submission while the transfer
+//     is pending returns "already known". A1, the first block on A, includes
+//     the transfer exactly once. Submitting it again after A1 also fails.
+//  2. In A2 the sender transfers 42 wei to itself at nonce one. The value
+//     returns to the sender, so its balance falls only by the fee. Its nonce
+//     at genesis, A1 and A2 is 0, 1 and 2, respectively.
+//  3. Mine an empty first block on B. The same address still has nonce zero
+//     and its original balance because each shard tracks accounts separately.
+//
+// This covers the duplicate submissions in pyquarkchain's test_duplicated_tx
+// and the self-transfer in test_get_primary_account_data.
+func TestDuplicateTransactionsAndShardIsolation(t *testing.T) {
+	ctx, cluster := startSingleCluster(t)
+	a := cluster.shardClient(ctx, t, shardA)
+	b := cluster.shardClient(ctx, t, shardB)
+
+	to := common.Address{0xbe}
+	transfer := &types.DynamicFeeTx{
+		To: &to, Value: big.NewInt(42), Gas: params.TxGas,
+		GasFeeCap: big.NewInt(3 * params.GWei), GasTipCap: big.NewInt(params.GWei),
+	}
+	tx := signTx(t, shardA, transfer)
+	sendTx(t, ctx, a, tx)
+	require.ErrorContains(t, a.SendTransaction(ctx, tx), txpool.ErrAlreadyKnown.Error())
+	a1 := cluster.mineBlock(ctx, t, nil, shardA, 1)
+	require.Equal(t, []common.Hash{tx.Hash()}, a1.Transactions)
 	require.Error(t, a.SendTransaction(ctx, tx))
+
 	transfer.Nonce, transfer.To = 1, &sender
 	self := signTx(t, shardA, transfer)
 	sendTx(t, ctx, a, self)
 	a2 := cluster.mineBlock(ctx, t, nil, shardA, 2)
 	require.Equal(t, []common.Hash{self.Hash()}, a2.Transactions)
-	selfReceipt := waitForReceipt(ctx, t, a, self.Hash(), a2.Hash)
-	final, err := a.BalanceAtHash(ctx, sender, a2.Hash)
+	receipt := waitForReceipt(ctx, t, a, self.Hash(), a2.Hash)
+	fee := new(big.Int).Mul(receipt.EffectiveGasPrice, new(big.Int).SetUint64(receipt.GasUsed))
+	before, err := a.BalanceAtHash(ctx, sender, a1.Hash)
 	require.NoError(t, err)
-	selfFee := new(big.Int).Mul(selfReceipt.EffectiveGasPrice, new(big.Int).SetUint64(selfReceipt.GasUsed))
-	require.Equal(t, selfFee, new(big.Int).Sub(after, final))
+	after, err := a.BalanceAtHash(ctx, sender, a2.Hash)
+	require.NoError(t, err)
+	require.Equal(t, fee, new(big.Int).Sub(before, after))
 	for height := int64(0); height <= 2; height++ {
 		nonce, err := a.NonceAt(ctx, sender, big.NewInt(height))
 		require.NoError(t, err)
 		require.Equal(t, uint64(height), nonce)
 	}
+
 	b1 := cluster.mineBlock(ctx, t, nil, shardB, 1)
 	require.Empty(t, b1.Transactions)
-	nonce, err = b.NonceAtHash(ctx, sender, b1.Hash)
+	nonce, err := b.NonceAtHash(ctx, sender, b1.Hash)
 	require.NoError(t, err)
 	require.Zero(t, nonce)
 	change := balanceChange(ctx, t, b, sender, b1.Hash)

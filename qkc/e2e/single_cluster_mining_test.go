@@ -327,8 +327,7 @@ func checkLockedStake(t *testing.T, ctx context.Context, a *ethclient.Client, co
 //     the staker a divider of 10.
 //
 // Like test_get_root_chain_stakes in pyquarkchain's test_shard_state.py,
-// this checks locked stakes through the staking contract. Here we follow
-// root work across confirmations without advancing the withdrawal clock.
+// this checks locked stakes through the staking contract.
 func TestRootStakeUnlock(t *testing.T) {
 	ctx, cluster := startSingleCluster(t, func(id uint64, _, rules map[string]any) {
 		if id == 0 {
