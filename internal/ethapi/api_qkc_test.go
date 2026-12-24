@@ -22,10 +22,27 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
+	"github.com/stretchr/testify/require"
 )
+
+func TestQuarkChainConfigSystemContracts(t *testing.T) {
+	config := params.NewTestQuarkChainConfig(10002)
+	prague, osaka := uint64(10), uint64(20)
+	config.PragueTime, config.OsakaTime = &prague, &osaka
+	backend := configTimeBackend{genesis: &core.Genesis{Config: config}}
+	result, err := NewBlockChainAPI(backend).Config(t.Context())
+	require.NoError(t, err)
+
+	// The shard is at Cancun. Prague adds history storage and Osaka keeps it.
+	want := map[string]common.Address{"HISTORY_STORAGE_ADDRESS": params.HistoryStorageAddress}
+	require.Empty(t, result.Current.SystemContracts)
+	require.Equal(t, want, result.Next.SystemContracts)
+	require.Equal(t, want, result.Last.SystemContracts)
+}
 
 // TestRPCDepositTransaction checks the RPC representation of a cross-shard
 // deposit, and that clients decode it back to the deposit.

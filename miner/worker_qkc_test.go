@@ -21,7 +21,6 @@ import (
 	"errors"
 	"maps"
 	"math/big"
-	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -295,15 +294,7 @@ func TestBuildXShardDeposits(t *testing.T) {
 					if decoded.Hash() != result.block.Hash() {
 						t.Fatal("RLP round trip changed block hash")
 					}
-					_, err = chain.InsertChain([]*types.Block{&decoded})
-					if amsterdam && tt.limit < 2*params.XShardSendGas {
-						// Like geth, construction permits this candidate; import rejects its oversized BAL.
-						if err == nil || !strings.Contains(err.Error(), "block access list exceeds size constraint") {
-							t.Fatalf("expected access-list size error on import, got %v", err)
-						}
-						return
-					}
-					if err != nil {
+					if _, err := chain.InsertChain([]*types.Block{&decoded}); err != nil {
 						t.Fatalf("import built block: %v", err)
 					}
 				})
