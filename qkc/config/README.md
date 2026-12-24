@@ -148,9 +148,16 @@ first startup, the slave writes its genesis block, state and chain configuration
 Keep the original TOMLs for initializing other nodes because `geth dumpconfig`
 omits genesis.
 
-`Eth.Genesis.Alloc` sets the initial account balances. Changing a genesis
-balance changes both the shard genesis hash and the R0 hash. Use fresh data directories for a cluster
-with the new allocation.
+`Eth.Genesis.Alloc` sets the initial account balances and contract code.
+Both dev shards predeploy the [EIP-2935 history contract](https://eips.ethereum.org/EIPS/eip-2935).
+Starting with block 1, each shard stores its parent block hash in the history
+contract before executing transactions.
+
+To do the same on a custom shard, copy the contract's allocation from a dev
+TOML and set `PragueTime = 0`.
+The fork setting enables the system call but does not deploy the contract.
+
+Changing the allocation changes both the shard genesis hash and the R0 hash.
 
 #### Test accounts
 
