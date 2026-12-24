@@ -21,7 +21,8 @@ ListenAddr = ":30303"
 MaxPeers = 25
 NoDial = false
 NoDiscovery = false
-BootstrapNodesV5 = ["enr:-Lu4QCDJq61UmKJfzx5L-bxGEVuh1cOoVZh3fN1ItjNQE9j3HvdLnrR28lKx5958WPqsZ_D1pcm7PHbaD0PggHNUtMuGAaKXva9SgmlkgnY0gmlwhEFtcySDcWtj5YMBrbCgBvyNaMfnZDVZaTVPnAW3uVzxErRJ2DjwsWczFdU7JteJc2VjcDI1NmsxoQIrVVweZHfl0rCNvDSr8TGEyR1F45VEp7p4-DuwrG6OaIN0Y3CCdl-DdWRwgnZf"]
+# TODO: Replace this ENR with one from the real bootnode.
+BootstrapNodesV5 = ["enr:-Lu4QIberNUeYF0chn_SDNaFiXbs75-glgdUR_4cM7XCkQhkUCGOXX2o7Pb98kEmbTtjnArgG6lBpQaqtd3S9or3pdGGAaKiBzHdgmlkgnY0gmlwhEFs7BuDcWtj5YMBrbCgzbfxRTW56yyVHSq9Yuog2aKH-l7F3gziB14GdelQrGWJc2VjcDI1NmsxoQNNJXeC7EYsFif2SSumvUfMqh9WefHS_R2WK69XKP0Sr4N0Y3CCdl-DdWRwgnZf"]
 
 [Root]
 NetworkID = 110000
