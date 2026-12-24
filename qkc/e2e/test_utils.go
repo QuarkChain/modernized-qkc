@@ -148,6 +148,40 @@ func newE2EClusters(t *testing.T, count int, configure ...nodeOverride) []*e2eCl
 	return clusters
 }
 
+// startE2EClusters starts isolated clusters and shares a test miner across them.
+func startE2EClusters(t *testing.T, count int, rootPoSW *params.PoSWConfig) (context.Context, []*e2eCluster, *poswshard.PoSW) {
+	t.Helper()
+	var configure []nodeOverride
+	if rootPoSW != nil {
+		configure = append(configure, func(chainID uint64, _, rules map[string]any) {
+			if chainID == 0 {
+				posw, ok := rules["PoSW"].(map[string]any)
+				require.True(t, ok, "missing root PoSW config")
+				posw["AdjustmentCutoff"] = rootPoSW.AdjustmentCutoff
+				posw["AdjustmentFactor"] = rootPoSW.AdjustmentFactor
+				posw["MinimumDifficulty"] = rootPoSW.MinimumDifficulty.String()
+			}
+		})
+	}
+	return startConfiguredClusters(t, newE2EClusters(t, count, configure...))
+}
+
+func startConfiguredClusters(t *testing.T, clusters []*e2eCluster) (context.Context, []*e2eCluster, *poswshard.PoSW) {
+	t.Helper()
+	for _, cluster := range clusters {
+		cluster.start(t)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	t.Cleanup(cancel)
+	pow := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
+	t.Cleanup(func() {
+		if err := pow.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return ctx, clusters, pow
+}
+
 // e2eNodeConfig applies the scenario's overrides to the dev preset before writing TOML.
 func e2eNodeConfig(template []byte, chainID uint64, dataDir string, privatePort, httpPort, p2pPort int, configure ...nodeOverride) ([]byte, error) {
 	var config map[string]any
@@ -177,6 +211,9 @@ func e2eNodeConfig(template []byte, chainID uint64, dataDir string, privatePort,
 		p2pConfig["NAT"] = "extip:127.0.0.1"
 		p2pConfig["MaxPeers"] = 8
 		p2pConfig["NoDial"] = false
+	} else if chainID != 0 {
+		modules, _ := node["HTTPModules"].([]any)
+		node["HTTPModules"] = append(modules, "debug")
 	}
 	section := "Eth"
 	if chainID == 0 {
@@ -291,47 +328,50 @@ func (c *e2eCluster) shardClient(ctx context.Context, t *testing.T, chainID uint
 	return client
 }
 
-// setPeer uses the master's HTTP RPC to add or remove a static TCP peer, then waits for
-// the dialing master to report the expected devp2p peer state. Callers use
-// block RPCs separately to check sync progress.
+// setPeer waits until both masters report the other peer as QKC-ready after
+// adding a static peer, or absent after removing it.
 func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
 	t.Helper()
 	// Allow for devp2p dial history when reconnecting the same peer.
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	var node p2p.NodeInfo
-	if err := clusterRPCCall(ctx, remote.rootRPC, &node, "admin_nodeInfo"); err != nil {
-		t.Fatal(err)
-	}
-	// addPeer schedules a dial. Poll admin_peers for the connection result.
-	method := "admin_removePeer"
+	var localNode, remoteNode p2p.NodeInfo
+	require.NoError(t, clusterRPCCall(ctx, c.rootRPC, &localNode, "admin_nodeInfo"))
+	require.NoError(t, clusterRPCCall(ctx, remote.rootRPC, &remoteNode, "admin_nodeInfo"))
+	method, want := "admin_removePeer", "absent"
 	if connected {
-		method = "admin_addPeer"
+		method, want = "admin_addPeer", "ready"
 	}
 	var ok bool
-	if err := clusterRPCCall(ctx, c.rootRPC, &ok, method, node.Enode); err != nil || !ok {
-		t.Fatalf("%s for %s: result %t, error %v", method, node.Enode, ok, err)
+	if err := clusterRPCCall(ctx, c.rootRPC, &ok, method, remoteNode.Enode); err != nil || !ok {
+		t.Fatalf("%s for %s: result %t, error %v", method, remoteNode.Enode, ok, err)
+	}
+
+	peerStatus := func(endpoint, id string) string {
+		var peers []p2p.PeerInfo
+		require.NoError(t, clusterRPCCall(ctx, endpoint, &peers, "admin_peers"))
+		for _, peer := range peers {
+			if peer.ID == id {
+				info, _ := peer.Protocols["qkc"].(map[string]any)
+				if status, ok := info["status"].(string); ok {
+					return status
+				}
+				return "handshake"
+			}
+		}
+		return "absent"
 	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		var peers []p2p.PeerInfo
-		if err := clusterRPCCall(ctx, c.rootRPC, &peers, "admin_peers"); err != nil {
-			t.Fatal(err)
-		}
-		var present bool
-		for _, peer := range peers {
-			if _, qkc := peer.Protocols["qkc"]; qkc && peer.ID == node.ID {
-				present = true
-				break
-			}
-		}
-		if present == connected {
+		local := peerStatus(c.rootRPC, remoteNode.ID)
+		other := peerStatus(remote.rootRPC, localNode.ID)
+		if local == want && other == want {
 			return
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("peer %s connected = %t, want %t: %v", node.ID, present, connected, ctx.Err())
+			t.Fatalf("peer status on %s: %s, on %s: %s, want %s: %v", localNode.ID, local, remoteNode.ID, other, want, ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -341,10 +381,12 @@ func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
 type e2eBlock struct {
 	Hash              common.Hash
 	Miner             common.Address
-	CoinbaseAmount    hexutil.Big
+	CoinbaseAmount    *hexutil.Big
 	BaseFeePerGas     hexutil.Big
 	Number            hexutil.Uint64
 	Timestamp         hexutil.Uint64
+	Difficulty        *hexutil.Big
+	TotalDifficulty   *hexutil.Big
 	ShardBlockHeaders []struct{ Hash common.Hash }
 }
 
@@ -354,6 +396,9 @@ func (c *e2eCluster) blockByNumber(ctx context.Context, chainID uint64, number s
 	var block *e2eBlock
 	if chainID == 0 {
 		err := clusterRPCCall(ctx, c.rootRPC, &block, "root_getBlockByNumber", number)
+		if err == nil && block != nil && (block.Difficulty == nil || block.TotalDifficulty == nil) {
+			return nil, errors.New("root block RPC omitted difficulty or total difficulty")
+		}
 		return block, err
 	}
 	err := clusterRPCCall(ctx, c.shardRPC[chainID], &block, "eth_getBlockByNumber", number, false)
@@ -369,9 +414,26 @@ func (c *e2eCluster) requireTip(ctx context.Context, t *testing.T, chainID, heig
 	}
 }
 
+// waitForRewind checks the new head and all former canonical heights above it.
+func (c *e2eCluster) waitForRewind(ctx context.Context, t *testing.T, chainID, oldHeight uint64, head *e2eBlock) {
+	t.Helper()
+	c.waitForBlockByNumber(ctx, t, chainID, "latest", head.Hash)
+	for height := uint64(head.Number) + 1; height <= oldHeight; height++ {
+		block, err := c.blockByNumber(ctx, chainID, hexutil.EncodeUint64(height))
+		if err != nil || block != nil {
+			t.Fatalf("cluster %s chain %d: want no canonical block at %d after rewind to %d, got %+v, error %v", c.dir, chainID, height, head.Number, block, err)
+		}
+	}
+}
+
 // waitForBlock polls the canonical block at height. A source hash in want
 // identifies the expected branch. A zero hash accepts any block at that height.
 func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, height uint64, want common.Hash) *e2eBlock {
+	t.Helper()
+	return c.waitForBlockByNumber(ctx, t, chainID, hexutil.EncodeUint64(height), want)
+}
+
+func (c *e2eCluster) waitForBlockByNumber(ctx context.Context, t *testing.T, chainID uint64, number string, want common.Hash) *e2eBlock {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -379,7 +441,7 @@ func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, he
 	defer ticker.Stop()
 	var got common.Hash
 	for {
-		block, err := c.blockByNumber(ctx, chainID, hexutil.EncodeUint64(height))
+		block, err := c.blockByNumber(ctx, chainID, number)
 		if err == nil && block != nil {
 			got = block.Hash
 			if got != (common.Hash{}) && (want == (common.Hash{}) || want == got) {
@@ -388,7 +450,7 @@ func (c *e2eCluster) waitForBlock(ctx context.Context, t *testing.T, chainID, he
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("cluster %s chain %d block %d: got %s, want %s: %v (last RPC error: %v)", c.dir, chainID, height, got, want, ctx.Err(), err)
+			t.Fatalf("cluster %s chain %d block %s: got %s, want %s: %v (last RPC error: %v)", c.dir, chainID, number, got, want, ctx.Err(), err)
 		case <-ticker.C:
 		}
 	}
@@ -437,6 +499,16 @@ func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard
 	return c.waitForBlock(ctx, t, chainID, height, common.Hash{})
 }
 
+// mineBlocks returns the canonical blocks mined over the inclusive height range.
+func (c *e2eCluster) mineBlocks(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, first, last uint64, coinbase ...common.Address) []*e2eBlock {
+	t.Helper()
+	var blocks []*e2eBlock
+	for height := first; height <= last; height++ {
+		blocks = append(blocks, c.mineBlock(ctx, t, pow, chainID, height, coinbase...))
+	}
+	return blocks
+}
+
 // waitForShardTimestamps waits until the clock reaches the latest shard timestamp.
 func waitForShardTimestamps(ctx context.Context, t *testing.T, shardBlocks ...*e2eBlock) {
 	t.Helper()
@@ -472,4 +544,67 @@ func (c *e2eCluster) mineAndCheckRootBlock(ctx context.Context, t *testing.T, po
 		}
 	}
 	return root
+}
+
+func waitForBlockTime(ctx context.Context, t *testing.T, timestamp uint64) {
+	t.Helper()
+	timer := time.NewTimer(time.Until(time.Unix(int64(timestamp), 0)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+// waitForShardBlockCommit waits for the commit marker written after the master
+// acknowledges the block's header and coinbase amount.
+func (c *e2eCluster) waitForShardBlockCommit(ctx context.Context, t *testing.T, chainID uint64, hash common.Hash) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	key := hexutil.Encode(append([]byte("qkc_shard_commit"), hash.Bytes()...))
+	for {
+		var marker hexutil.Bytes
+		err := clusterRPCCall(ctx, c.shardRPC[chainID], &marker, "debug_dbGet", key)
+		if err == nil {
+			if len(marker) != 1 || marker[0] != 1 {
+				t.Fatalf("unexpected shard commit marker for %s: %x", hash, []byte(marker))
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for shard %d block %s report: %v (last RPC error: %v)", chainID, hash, ctx.Err(), err)
+		case <-ticker.C:
+		}
+	}
+}
+
+// waitForRootDelivery waits for the canonical root to reach every shard in this cluster.
+// The master's RPC can expose the root before the shards persist it and its confirmations.
+func (c *e2eCluster) waitForRootDelivery(ctx context.Context, t *testing.T, root *e2eBlock) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	c.waitForBlock(ctx, t, 0, uint64(root.Number), root.Hash)
+	key := hexutil.Encode(append([]byte("qkc_rb"), root.Hash[:]...))
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for id := range c.shardRPC {
+		for {
+			var data hexutil.Bytes
+			err := clusterRPCCall(ctx, c.shardRPC[id], &data, "debug_dbGet", key)
+			if err == nil && len(data) > 0 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("cluster %s shard %d waiting for root %d (%s): %v (last RPC error: %v)", c.dir, id, root.Number, root.Hash, ctx.Err(), err)
+			case <-ticker.C:
+			}
+		}
+	}
 }
