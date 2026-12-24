@@ -12,11 +12,12 @@ Peers must share the network ID and the root genesis hash (R0).
 
 ## Join an existing testnet
 
-Check out the same revision as the bootnode operator.
+To create your own network, see [Start a new testnet](#start-a-new-testnet).
 
 ### Build
 
-From the repository root on Unix, build `cluster` and `geth`.
+From the repository root on Unix, build `cluster` and `geth`. If the testnet
+operator specifies a Git tag or commit, check it out before building.
 
 ```sh
 make cluster
@@ -35,7 +36,8 @@ BootstrapNodesV5 = ["enr:<bootnode-record>"]
 ### Launch the cluster
 
 To accept inbound peers, set `NAT = "extip:<public-ip>"` under `[Node.P2P]`
-and open port 30303 for both TCP and UDP.
+in `qkc/config/testnet/master.toml`.
+
 If this host will [serve public shard RPC](#serve-public-rpc), configure the
 shard TOMLs before launch.
 
@@ -43,12 +45,13 @@ shard TOMLs before launch.
 build/bin/cluster --config qkc/config/testnet/master.toml
 ```
 
-When the launcher logs `Cluster ready`, leave it running and open a second
-terminal in the repository root.
+When the launcher logs `Cluster ready`, leave it running. If you're joining
+a testnet, [check the node's peers and sync progress](#verify-the-node).
+If you're starting a new testnet, [share the bootnode's ENR](#share-the-bootnode-enr).
 
 ### Verify the node
 
-Check the master's peer count.
+Open a second terminal in the repository root to check the master's peer count.
 
 ```sh
 build/bin/geth attach --exec 'admin.peers.length' \
@@ -69,7 +72,9 @@ done
 
 Repeat the queries to see the heights advance as the network produces blocks.
 Compare them with the bootnode's heights to see whether your node has caught up.
-To contribute hash power, you can also [start miners](#mine-blocks).
+
+Once your node is in sync, you can [mine blocks](#mine-blocks),
+[send transactions](#send-transactions), or [test PoSW staking](#test-posw-staking).
 
 ## Start a new testnet
 
@@ -79,7 +84,8 @@ under `[Node.P2P]` in `qkc/config/testnet/master.toml`, then
 
 ### Share the bootnode ENR
 
-In the second terminal, retrieve the bootnode's Ethereum Node Record (ENR).
+In another terminal at the repository root, retrieve the bootnode's
+Ethereum Node Record (ENR).
 A new bootnode can have zero peers until another node connects.
 
 ```sh
@@ -88,7 +94,7 @@ build/bin/geth attach --exec 'admin.nodeInfo.enr' \
 ```
 
 Give the returned `enr:...` record to operators [joining the testnet](#join-an-existing-testnet),
-then start miners to produce blocks.
+then [start miners](#mine-blocks) to produce blocks.
 
 ## Mine blocks
 
@@ -110,30 +116,38 @@ tail -F qkc-data/testnet/miners/*.log
 Each miner logs `accepted: number=...` for every block it mines.
 [Check the block heights](#verify-the-node) in another terminal.
 
-## Serve public RPC
+### Stop the miners
 
-To let remote wallets and miners use the shard RPCs, set the following
-fields under `[Node]` in each of the eight slave TOMLs before launch.
+In the shell that started the miners, press Ctrl-C if `tail -F` is still
+showing logs. The miners keep running in the background. To stop all root
+and shard miners started by this shell, run the following command.
 
-```toml
-HTTPHost = "0.0.0.0"
-HTTPVirtualHosts = ["*"]
-HTTPCors = ["*"]
+```sh
+pkill -P "$$" -f '(^|/)cluster mine( |$)'
 ```
 
-- `HTTPHost = "0.0.0.0"` listens on all interfaces. Open TCP ports 18545 to
+To stop one miner, run `jobs` and use its job number, for example
+`kill %1` for job 1.
+
+## Serve public RPC
+
+By default, shard RPCs listen on `127.0.0.1`. If you have SSH access to
+the node, you can use a shard RPC from your own computer through the
+[SSH tunnel in the MetaMask example](#transfer-with-metamask).
+
+To serve public RPC, edit `[Node]` in each of the eight slave TOMLs before launch.
+
+- Set `HTTPHost = "0.0.0.0"` to listen on all interfaces. Open TCP ports 18545 to
   18552 in the firewall.
-- `HTTPVirtualHosts = ["*"]` accepts requests addressed to a domain name.
+- `HTTPVirtualHosts = ["*"]` accepts requests addressed to any domain name.
   Requests sent directly to an IP address pass the virtual host check automatically.
 - `HTTPCors = ["*"]` lets web pages on any origin call the RPC. Wallets such as
   MetaMask and tools such as `cast` do not need it.
 
-Remote clients use the public host with the shard's [port and chain ID](#chain-ids-and-ports).
-The endpoint also exposes the [shard mining RPCs](../config/README.md#shard-mining-rpc).
-
-```sh
-build/bin/cluster mine --loop --rpc http://<public-ip>:18545 --coinbase <address>
-```
+Wallets use the shard's public URL and [chain ID](#chain-ids-and-ports),
+for example `http://<public-ip>:18545` and `110001`. The endpoint also
+accepts [shard mining RPCs](../config/README.md#shard-mining-rpc). Remote
+miners can pass the same URL to `--rpc` in the [shard mining command](#mine-blocks).
 
 Keep the root RPC on 127.0.0.1. Use an HTTPS reverse proxy with rate limiting
 for a long-running public endpoint. The RPC server has no built-in TLS,
@@ -147,17 +161,29 @@ fresh address.
 
 ### Transfer with MetaMask
 
-Each shard is a separate MetaMask network. For this transfer, add shard
-110001 using its [chain ID and RPC URL](#chain-ids-and-ports). Use `QKC`
-as the currency symbol and a name such as `QKC testnet 110001`.
-From another computer, use the node's [public RPC](#serve-public-rpc) or
-keep this SSH tunnel open to use the listed localhost URL.
+1. **Choose how to connect.** If MetaMask runs on the node's host, use
+   the local RPC URL below. From another computer, use the node's
+   [public RPC URL](#serve-public-rpc) or keep this SSH tunnel open on
+   the computer running MetaMask.
 
-```sh
-ssh -N -L 18545:127.0.0.1:18545 <user>@<node-host>
-```
+   ```sh
+   ssh -N -L 18545:127.0.0.1:18545 <user>@<node-host>
+   ```
 
-Import account 2 with its private key. Create a recipient address on the node's host.
+2. **Add a custom network in MetaMask.** Each shard has its own
+   [chain ID and RPC URL](#chain-ids-and-ports). Enter these settings
+   for shard 110001, then select the network.
+
+   | Field | Value |
+   | --- | --- |
+   | Network name | `QKC testnet 110001` (suggested) |
+   | RPC URL | `http://127.0.0.1:18545` (local or SSH) or the node's public RPC URL |
+   | Chain ID | `110001` |
+   | Currency symbol | `QKC` |
+
+3. **Import account 2** with its private key and select it as the sender.
+
+Create a recipient address on the node's host.
 
 ```sh
 RECIPIENT=$(cast wallet address --private-key "0x$(openssl rand -hex 32)")
@@ -272,8 +298,9 @@ shorter block intervals can raise the base difficulty.
 ### Root PoSW
 
 Each root block reads the stakes from the shard 110001 block its parent confirmed.
-Discounted [root work](../config/README.md#root-mining-rpc) requires the
-staking account's signature or its authorized signer's signature.
+Sign discounted [root blocks](../config/README.md#root-mining-rpc) with the
+staking account's key by default. If the account designates another signer
+with `setSigner`, use that signer's key.
 
 Before staking, stop the [root miner](#mine-blocks) in its original shell
 (`kill %1` if it is job 1). Restart it with the staking key. Its default dev
@@ -314,11 +341,8 @@ Stakes remain locked until the staking account calls `unlock()`. It can call
 
 ## Stop, restart and reset
 
-If you started miners, return to their shell. Press Ctrl-C if `tail -F`
-is still showing logs. Run `jobs` and stop the `cluster mine` jobs by number.
-For example, use `kill %1 %2` if the miners are jobs 1 and 2.
-
-Press Ctrl-C in the cluster terminal. To restart, [launch the cluster](#launch-the-cluster)
+If you started miners, [stop them](#stop-the-miners) first. Press Ctrl-C in
+the cluster terminal. To restart, [launch the cluster](#launch-the-cluster)
 with the same data directory. Each shard resumes at its last root-confirmed block.
 
 To reset a node, stop it and delete `./qkc-data/testnet/`. Use fresh data
