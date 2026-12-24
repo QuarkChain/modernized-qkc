@@ -51,14 +51,15 @@ If you're starting a new testnet, [share the bootnode's ENR](#share-the-bootnode
 
 ### Verify the node
 
-Open a second terminal in the repository root to check the master's peer count.
+Open a second terminal in the repository root to check the master's peers.
 
 ```sh
-build/bin/geth attach --exec 'admin.peers.length' \
+build/bin/geth attach --exec 'admin.peers.map(p => p.protocols.qkc)' \
   ./qkc-data/testnet/root/qkc-master.ipc
 ```
 
-The master needs at least one peer to sync the root chain and all eight shards.
+The master needs at least one peer with status `ready` to sync the root chain
+and all eight shards.
 Use Foundry's `cast` and `jq` to check the root height followed by the shard
 heights in chain ID order (110001–110008).
 
@@ -71,7 +72,14 @@ done
 ```
 
 Repeat the queries to see the heights advance as the network produces blocks.
-Compare them with the bootnode's heights to see whether your node has caught up.
+Compare your node's heights with the bootnode's to track sync progress.
+Run this on both hosts, replacing `100` with the same recent root height
+both nodes have reached. The hashes should match.
+
+```sh
+cast rpc root_getHeaderByNumber "$(cast to-hex 100)" \
+  --rpc-url http://127.0.0.1:18391 | jq -er '.hash'
+```
 
 Once your node is in sync, you can [mine blocks](#mine-blocks),
 [send transactions](#send-transactions), or [test PoSW staking](#test-posw-staking).
@@ -194,12 +202,15 @@ echo "$RECIPIENT"
 ```
 
 Send 1 QKC to that address with the fees MetaMask suggests. The transaction
-confirms when the shard 110001 miner includes it, usually within 20 seconds.
+is usually included in a block on shard 110001 within 20 seconds.
 Then check the balance, which should be `1.000000000000000000`.
 
 ```sh
 cast balance "$RECIPIENT" --ether --rpc-url http://127.0.0.1:18545
 ```
+
+The balance may revert if you restart the node before a root block confirms
+the shard block.
 
 After a [reset](#stop-restart-and-reset), MetaMask still holds the account's
 activity and nonce from the old chain. Clear the activity and nonce data in
