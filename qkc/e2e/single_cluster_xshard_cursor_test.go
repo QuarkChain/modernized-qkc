@@ -36,7 +36,7 @@ func limitDeposits(t *testing.T, shard, count uint64) nodeOverride {
 		if id != shard {
 			return
 		}
-		extra := shardGenesisExtra(t, genesis)
+		extra := decodeGenesisExtra(t, genesis["ExtraData"])
 		extra.XShardGasLimit = count * params.XShardSendGas
 		genesis["GasLimit"] = extra.XShardGasLimit * params.XShardGasLimitDivisor
 		genesis["ExtraData"] = extra.Encode()
@@ -62,7 +62,7 @@ func TestRootRewardAndTransferOrder(t *testing.T) {
 	// the time it mines its first block, so it has four deposits waiting.
 	send := func(height, amount uint64) (*e2eBlock, transferDeposit) {
 		t.Helper()
-		source, deposits := cluster.mineBlockWithCrossShardTransfers(ctx, t, shardB, height, utils.DeveloperKey,
+		source, deposits := cluster.mineBlockWithCrossShardTransfers(ctx, t, nil, shardB, height, utils.DeveloperKey,
 			[]crossShardTransfer{{shardA, recipient, amount, 1}})
 		root := cluster.mineAndCheckRootBlock(ctx, t, nil, height, []*e2eBlock{source}, rootMiner)
 		return root, deposits[0]
