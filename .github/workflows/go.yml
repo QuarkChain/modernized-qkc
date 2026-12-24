@@ -118,12 +118,32 @@ jobs:
             cmd/keeper/go.sum
 
       - name: Run tests
-        # Include the cases listed in SkipBeforeMerge on the merged commit.
-        env:
-          CI_AFTER_MERGE: ${{ github.event_name == 'push' && matrix.go == '1.27' }}
         run: >-
           python3 .github/scripts/test_summary.py "Linux amd64 Go ${{ matrix.go }}" -p 4 -skipfile .github/ci-tests.json
           -short=${{ strategy.job-index != 0 }}
+
+  post-merge-tests:
+    name: Post-merge tests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/qkc'
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            cmd/keeper/go.sum
+
+      - name: Run heavy tests
+        # Run the tests excluded from regular CI on their own runner.
+        run: go run build/ci.go test -post-merge -p 1 -skipfile .github/ci-tests.json
 
   windows:
     name: Windows ${{ matrix.arch }}

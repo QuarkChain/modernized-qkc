@@ -1,4 +1,9 @@
 {
+  "_comments": {
+    "Skip": "Exclude these tests from every CI run that uses this file.",
+    "SkipWindows": "Add these exclusions on Windows when a run uses this file.",
+    "SkipBeforeMerge": "Group the heavy tests by Go package. Regular CI excludes these test names. The post-merge job runs the named tests in each package once."
+  },
   "Skip": [
     "TestBlobs",
     "TestEthSuite",
@@ -27,11 +32,11 @@
     "TestBlobTxs",
     "TestBindings"
   ],
-  "SkipBeforeMerge": [
-    "TestExecutionSpec*",
-    "TestClusterRestart",
-    "TestMultiClusterE2E"
-  ],
+  "SkipBeforeMerge": {
+    "./cmd/cluster": ["TestClusterRestart"],
+    "./qkc/e2e": ["TestMultiClusterE2E"],
+    "./tests": ["TestExecutionSpec*"]
+  },
   "SkipWindows": [
     "TestRandom",
     "TestCustomBackend",

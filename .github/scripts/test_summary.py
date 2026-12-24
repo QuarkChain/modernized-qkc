@@ -1,4 +1,11 @@
-"""Run ci.go test once and report the slowest tests in GitHub Actions."""
+"""Run Go CI tests and publish timings and failure annotations.
+
+Pass a job label followed by the flags and packages for `ci.go test`. The
+wrapper runs that command once with JSON output and keeps its exit status.
+It adds the slowest 20 uncached test timings to the Actions job summary.
+Full failure logs stay in the job log. The failure workflow reads the short
+annotations to report failed test names.
+"""
 
 import json
 import os
@@ -11,6 +18,7 @@ from heapq import heappush, heappushpop, nlargest
 
 
 def record(top, row):
+    """Keep the 20 slowest timing rows in a bounded min-heap."""
     if len(top) < 20:
         heappush(top, row)
     else:
@@ -18,7 +26,9 @@ def record(top, row):
 
 
 def collect(lines):
+    """Read the interleaved Go test events for all packages."""
     slowest = []
+    # Hold timings until the package result tells us whether they came from the cache.
     pending = defaultdict(list)
     failures = defaultdict(list)
     cached = set()
@@ -74,6 +84,7 @@ def collect(lines):
 
 
 def annotate_failures(failures):
+    """Emit the test identifiers consumed by ci-failures.yml."""
     # Publish test identities only. Full assertion messages and stacks stay in the job log.
     for pkg, tests in list(failures.items())[:10]:
         locations = ", ".join(f"{pkg}/{test}" for test in tests) or pkg
@@ -83,6 +94,7 @@ def annotate_failures(failures):
 
 
 def write_summary(path, label, rows):
+    """Append one timing table for this invocation to the job summary."""
     with open(path, "a", encoding="utf-8") as out:
         print(f"## Slowest tests — {label}\n", file=out)
         if rows:

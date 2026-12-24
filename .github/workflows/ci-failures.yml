@@ -1,5 +1,6 @@
 name: Record Go CI failures
 
+# GitHub loads this reporter from the default branch after the Go workflow completes.
 on:
   workflow_run:
     workflows: ['.github/workflows/go.yml']
@@ -25,6 +26,7 @@ jobs:
             const repo = context.repo;
             const run = context.payload.workflow_run;
             const issue = { ...repo, issue_number: 162 };
+            // Record one comment per attempt. A rerun has its own attempt number.
             const marker = `<!-- go-ci-failure:${run.id}:${run.run_attempt} -->`;
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...issue, since: run.run_started_at, per_page: 100,
@@ -51,6 +53,7 @@ jobs:
               const details = steps.map(step =>
                 `[${code(step.name)}](${job.html_url}#step:${step.number}:1)`
               ).join(', ');
+              // Keep job and step links even when a failure produced no test annotations.
               lines.push(`- [${code(job.name)}](${job.html_url}) (${job.conclusion})${details ? ' · ' + details : ''}`);
 
               const checkId = job.check_run_url?.match(/\/check-runs\/(\d+)$/)?.[1];
@@ -59,6 +62,7 @@ jobs:
                 const annotations = await github.paginate(github.rest.checks.listAnnotations, {
                   ...repo, check_run_id: Number(checkId), per_page: 100,
                 });
+                // test_summary.py emits this prefix with test identifiers.
                 const prefix = 'Go test failure: ';
                 const locations = annotations
                   .filter(annotation => annotation.message.startsWith(prefix))
