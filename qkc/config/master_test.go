@@ -172,7 +172,22 @@ func TestTestnetPreset(t *testing.T) {
 		if want := big.NewInt(110001 + int64(i)); slave.Info.ChainID.Cmp(want) != 0 {
 			t.Fatalf("slave %d: want chain %v, have %v", i, want, slave.Info.ChainID)
 		}
-		shard := slave.Genesis.Config.QuarkChain
+		config := slave.Genesis.Config
+		for fork, activation := range map[string]*uint64{
+			"Shanghai": config.ShanghaiTime,
+			"Cancun":   config.CancunTime,
+			"Prague":   config.PragueTime,
+			"Osaka":    config.OsakaTime,
+		} {
+			if activation == nil || *activation != 0 {
+				t.Errorf("%s: %s activation time must be set to zero", slave.Path, fork)
+			}
+		}
+		history := slave.Genesis.Alloc[params.HistoryStorageAddress]
+		if history.Nonce != 1 || !bytes.Equal(history.Code, params.HistoryStorageCode) {
+			t.Errorf("%s: missing or invalid EIP-2935 history contract in genesis", slave.Path)
+		}
+		shard := config.QuarkChain
 		if shard.ConsensusType != params.ConsensusEthash {
 			t.Errorf("chain %v must use POW_ETHASH", slave.Info.ChainID)
 		}

@@ -157,7 +157,8 @@ Keep the original TOMLs for initializing other nodes because `geth dumpconfig`
 omits genesis.
 
 `Eth.Genesis.Alloc` sets the initial account balances and contract code.
-Both dev shards predeploy the [EIP-2935 history contract](https://eips.ethereum.org/EIPS/eip-2935).
+All dev and testnet shards activate Osaka at genesis and predeploy the
+[EIP-2935 history contract](https://eips.ethereum.org/EIPS/eip-2935).
 Starting with block 1, each shard stores its parent block hash in the history
 contract before executing transactions.
 

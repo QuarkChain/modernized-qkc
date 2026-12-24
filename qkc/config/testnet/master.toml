@@ -21,7 +21,8 @@ ListenAddr = ":30303"
 MaxPeers = 25
 NoDial = false
 NoDiscovery = false
-# TODO: Replace this ENR with one from the real bootnode.
+# TODO: This temporary ENR advertises the old root genesis hash. Once the bootnode
+# starts with the Osaka genesis, replace this ENR with its admin.nodeInfo.enr.
 BootstrapNodesV5 = ["enr:-Lu4QIberNUeYF0chn_SDNaFiXbs75-glgdUR_4cM7XCkQhkUCGOXX2o7Pb98kEmbTtjnArgG6lBpQaqtd3S9or3pdGGAaKiBzHdgmlkgnY0gmlwhEFs7BuDcWtj5YMBrbCgzbfxRTW56yyVHSq9Yuog2aKH-l7F3gziB14GdelQrGWJc2VjcDI1NmsxoQNNJXeC7EYsFif2SSumvUfMqh9WefHS_R2WK69XKP0Sr4N0Y3CCdl-DdWRwgnZf"]
 
 [Root]
