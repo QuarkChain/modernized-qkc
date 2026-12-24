@@ -1,36 +1,27 @@
 # QuarkChain testnet guide
 
-The [testnet preset](../config/testnet/) uses Ethash with external CPU miners
-on the root chain and all eight shards. The root chain and shards 110002–110008
-also use pyquarkchain's mainnet PoSW settings.
+If you have a Git tag or commit from a testnet operator,
+[join their network](#join-an-existing-testnet).
+If you want to create your own network, [start a new testnet](#start-a-new-testnet).
 
-On each node, `cluster` hosts the master and launches one `geth` process per
-shard. One node also serves as the bootnode for peer discovery.
-
-Each chain’s genesis settings must match across all nodes.
-Peers must share the network ID and the root genesis hash (R0).
+On each node, `cluster` runs the root-chain master and starts one `geth`
+process for each of the eight shards. One node serves as the bootnode to
+help the others find peers. See the [network reference](#network-reference)
+for chain IDs, RPC ports and mining parameters.
 
 ## Join an existing testnet
 
-To create your own network, see [Start a new testnet](#start-a-new-testnet).
+Check out the Git tag or commit provided by the testnet operator. Use
+[`qkc/config/testnet/`](../config/testnet/) from that revision. It includes the
+bootnode's Ethereum Node Record (ENR) and the matching genesis settings for
+every chain. Peers check the network ID and the hash of the first root block (R0).
 
 ### Build
 
-From the repository root on Unix, build `cluster` and `geth`. If the testnet
-operator specifies a Git tag or commit, check it out before building.
+From the repository root on Unix, build `cluster` and `geth`.
 
 ```sh
 make cluster
-```
-
-### Configure peer discovery
-
-The preset includes a bootnode. If the operator gives you a different
-Ethereum Node Record (ENR), replace the entry under `[Node.P2P]` in
-`qkc/config/testnet/master.toml` with the full record.
-
-```toml
-BootstrapNodesV5 = ["enr:<bootnode-record>"]
 ```
 
 ### Launch the cluster
@@ -73,13 +64,6 @@ done
 
 Repeat the queries to see the heights advance as the network produces blocks.
 Compare your node's heights with the bootnode's to track sync progress.
-Run this on both hosts, replacing `100` with the same recent root height
-both nodes have reached. The hashes should match.
-
-```sh
-cast rpc root_getHeaderByNumber "$(cast to-hex 100)" \
-  --rpc-url http://127.0.0.1:18391 | jq -er '.hash'
-```
 
 Once your node is in sync, you can [mine blocks](#mine-blocks),
 [send transactions](#send-transactions), or [test PoSW staking](#test-posw-staking).
@@ -94,6 +78,8 @@ On the bootnode host, [build the binaries](#build) and edit
    Use the same value on all nodes, no earlier than any shard's genesis.
 2. Set `BootstrapNodesV5 = []` under `[Node.P2P]` and
    [launch the cluster](#launch-the-cluster) with inbound peering enabled.
+   If the bootnode is behind a firewall or NAT, allow or forward UDP 30303
+   for peer discovery and TCP 30303 for peer connections.
 
 ### Share the bootnode ENR
 
@@ -104,8 +90,10 @@ build/bin/geth attach --exec 'admin.nodeInfo.enr' \
   ./qkc-data/testnet/root/qkc-master.ipc
 ```
 
-Share the ENR and matching TOMLs with [joining operators](#join-an-existing-testnet),
-then [start miners](#mine-blocks).
+In the `qkc/config/testnet/` preset for joining nodes, set `BootstrapNodesV5`
+in `master.toml` to include this ENR. Keep the bootnode's `NAT` setting local
+to its host. Share the Git tag or commit containing the preset with
+[joining operators](#join-an-existing-testnet), then [start miners](#mine-blocks).
 
 ## Mine blocks
 
@@ -167,8 +155,10 @@ coinbase can trigger block construction.
 
 ## Send transactions
 
-Both examples send 1 QKC from [account 2](#accounts) on shard 110001 to a
-fresh address.
+Both examples send 1 QKC from your wallet on shard 110001 to a fresh address.
+
+If your wallet needs test QKC, [mine on shard 110001](#mine-blocks) with your
+address as the coinbase before testing transfers.
 
 ### Transfer with MetaMask
 
@@ -192,7 +182,7 @@ fresh address.
    | Chain ID | `110001` |
    | Currency symbol | `QKC` |
 
-3. **Import account 2** with its private key and select it as the sender.
+3. **Select your funded wallet** as the sender.
 
 Create a recipient address on the node's host.
 
@@ -222,7 +212,7 @@ In one shell on the node's host, create a recipient on shard 110002 and check
 its starting balance.
 
 ```sh
-XSHARD_KEY=<account-2-private-key>
+XSHARD_KEY='<your-test-wallet-private-key>'
 XSHARD_TO=$(cast wallet address --private-key "0x$(openssl rand -hex 32)")
 cast balance "$XSHARD_TO" --rpc-url http://127.0.0.1:18546
 ```
@@ -251,7 +241,7 @@ Shard 110002 credits the recipient after a root block confirms the source
 block, usually within one to two minutes. Repeat the queries until the
 receipt shows success and the balance is `1.000000000000000000`.
 
-- If `cast send` reports `replacement transaction underpriced`, account 2
+- If `cast send` reports `replacement transaction underpriced`, your wallet
   already has a pending transaction with that nonce on shard 110001. To avoid
   replacing it, wait for that transaction (such as the MetaMask transfer) to
   confirm before retrying.
@@ -386,6 +376,8 @@ peering. When adding either chain ID to a wallet, check the RPC endpoint.
 
 ### Consensus parameters
 
+The root chain and all eight shards use Ethash with external CPU miners.
+The root chain and shards 110002–110008 also use PoSW.
 The staking and reward settings follow the root and chains 0 to 7 in
 pyquarkchain's [mainnet configuration](https://github.com/QuarkChain/pyquarkchain/blob/master/mainnet/singularity/cluster_config_template.json).
 
@@ -430,7 +422,7 @@ The testnet operator holds their private keys.
 | Account | Address | Use in this guide |
 | --- | --- | --- |
 | Account 1 | `0xea0A5a608751937FfA5371756c6526bbA1d3a203` | Default mining recipient and [PoSW staker](#test-posw-staking) |
-| Account 2 | `0x6BA347c11A7E3499C06f6fDF612e247c2Dab9d61` | Sender in the [transfer examples](#send-transactions) |
+| Account 2 | `0x6BA347c11A7E3499C06f6fDF612e247c2Dab9d61` | Optional sender for the operator's [transfer tests](#send-transactions) |
 
 To change the default reward address, set `CoinbaseAddress` under `[Node]`
 in the master and each shard TOML before launch.
