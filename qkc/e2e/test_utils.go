@@ -30,7 +30,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -348,9 +347,10 @@ func generateExtraShardConfigs(t *testing.T, templateFile string, extraChainIDs 
 	return dir
 }
 
-// start launches the master and its shards, waits for root RPC readiness and
-// returns an idempotent stop function. Later starts reuse this deployment.
-func (c *e2eCluster) start(t *testing.T) func() {
+// start launches the master and its shards and waits for root RPC readiness.
+// The returned function signals only the master and waits for its exit.
+// The watchdog remains active until test cleanup.
+func (c *e2eCluster) start(t *testing.T) func(syscall.Signal) error {
 	t.Helper()
 	logFile, err := os.CreateTemp(c.dir, "cluster-*.log")
 	if err != nil {
@@ -371,31 +371,36 @@ func (c *e2eCluster) start(t *testing.T) func() {
 	})
 	cmd := exec.Command(c.executable, "--config", "master.toml")
 	cmd.Dir, cmd.Stdout, cmd.Stderr = c.dir, logFile, logFile
-	cleanupGroup := sync.OnceFunc(clustertest.Start(t, cmd))
+	cleanupGroup := clustertest.Start(t, cmd)
 	done := make(chan struct{})
 	var runErr error
 	go func() {
 		defer close(done)
 		runErr = cmd.Wait()
 	}()
-	// Give the launcher time to stop its shards before ending the process group.
-	stop := sync.OnceFunc(func() {
-		defer cleanupGroup()
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			t.Errorf("stop cluster %s: %v", c.dir, err)
+	stopRequested := false
+	signalMaster := func(sig syscall.Signal) error {
+		stopRequested = true
+		if err := cmd.Process.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return err
 		}
 		select {
 		case <-done:
-			if runErr != nil {
-				t.Errorf("cluster %s exited: %v", c.dir, runErr)
-			}
+			return runErr
 		case <-time.After(15 * time.Second):
-			t.Errorf("cluster %s did not shut down", c.dir)
-			cleanupGroup()
-			<-done
+			return fmt.Errorf("cluster %s did not exit after %s", c.dir, sig)
 		}
+	}
+	t.Cleanup(func() {
+		// Give the master time to stop its shards before ending the process group.
+		if !stopRequested {
+			if err := signalMaster(syscall.SIGTERM); err != nil {
+				t.Errorf("stop cluster %s: %v", c.dir, err)
+			}
+		}
+		cleanupGroup()
+		<-done
 	})
-	t.Cleanup(stop)
 
 	// The master opens its HTTP RPC after initializing its shard connections.
 	// A successful genesis query confirms that endpoint is ready to use.
@@ -407,7 +412,7 @@ func (c *e2eCluster) start(t *testing.T) func() {
 		var root struct{ Hash common.Hash }
 		err := clusterRPCCall(ctx, c.rootRPC, &root, "root_getHeaderByNumber", "0x0")
 		if err == nil && root.Hash != (common.Hash{}) {
-			return stop
+			return signalMaster
 		}
 		select {
 		case <-done:
@@ -829,6 +834,9 @@ func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard
 		if !ok {
 			t.Fatalf("chain %d failed to seal block %d: %v", chainID, height, ctx.Err())
 		}
+	} else {
+		// Simulated mining can produce work dated ahead of the wall clock.
+		waitForBlockTime(ctx, t, uint64(work.Time))
 	}
 	var accepted bool
 	if err := c.miningRPC(ctx, chainID, &accepted, "submitWork", work.SealHash, nonce, mixHash); err != nil || !accepted {
