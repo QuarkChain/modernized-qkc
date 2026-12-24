@@ -47,7 +47,7 @@ import (
 // Covers test_get_root_block_headers_with_skip and test_get_minor_block_headers_with_skip
 // in pyquarkchain's test_cluster.py.
 func TestMultiClusterPeerHeaderQueries(t *testing.T) {
-	c := newE2EClusters(t, 1, true)[0]
+	c := newE2EClusters(t, 1, true, nil)[0]
 	c.start(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -163,7 +163,7 @@ func TestMultiClusterPeerRootSync(t *testing.T) {
 
 	// mineBlock returns an RPC summary. Fetch each full block so the peers in
 	// the subtests can serve its original body and seal.
-	sourceCluster := newE2EClustersWithBinary(t, 1, executable, true)[0]
+	sourceCluster := newE2EClustersWithBinary(t, 1, executable, true, nil)[0]
 	stopSourceCluster := sourceCluster.start(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -201,7 +201,7 @@ func TestMultiClusterPeerRootSync(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
-			c := newE2EClustersWithBinary(t, 1, executable, true)[0]
+			c := newE2EClustersWithBinary(t, 1, executable, true, nil)[0]
 			stopCluster := c.start(t)
 			// The seed peer serves only heights 0 through `tc.shared`. Confirm the master
 			// has the exact shared block before disconnecting the seed.
@@ -256,7 +256,7 @@ func TestMultiClusterPeerRootSync(t *testing.T) {
 	t.Run("invalid-root-seal", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
-		c := newE2EClustersWithBinary(t, 1, executable, true)[0]
+		c := newE2EClustersWithBinary(t, 1, executable, true, nil)[0]
 		stopCluster := c.start(t)
 
 		// Sync the master to the valid parent so its next block request is for the child.

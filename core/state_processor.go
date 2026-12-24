@@ -207,6 +207,13 @@ func PostExecution(ctx context.Context, config *params.ChainConfig, number *big.
 	// Read requests if Prague is enabled.
 	if rules.IsPrague {
 		requests = [][]byte{}
+	}
+	// QKC has no beacon chain to receive validator or builder requests.
+	// From Prague onward, keep the empty list so the miner sets RequestsHash.
+	if rules.IsQuarkChain {
+		return requests, blockAccessList, nil
+	}
+	if rules.IsPrague {
 		// EIP-6110
 		if err := ParseDepositLogs(&requests, allLogs, config); err != nil {
 			return nil, nil, fmt.Errorf("failed to parse deposit logs: %w", err)

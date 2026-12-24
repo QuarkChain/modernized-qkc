@@ -104,6 +104,8 @@ func TestE2EMiningConfig(t *testing.T) {
 			if tt.chainID == 0 && tt.p2pPort != 0 {
 				wantModules = append(wantModules, "admin")
 				wantListenAddr = fmt.Sprintf("127.0.0.1:%d", tt.p2pPort)
+			} else if tt.chainID != 0 && tt.p2pPort != 0 {
+				wantModules = append(wantModules, "admin", "txpool", "debug")
 			} else if tt.chainID != 0 {
 				wantModules = append(wantModules, "debug")
 			}
@@ -152,7 +154,7 @@ func TestE2EMiningConfig(t *testing.T) {
 //   - test_add_minor_block_request_list (partial) — receive each new shard
 //     block from a connected peer before the next root is mined (step 4).
 func TestMultiClusterE2E(t *testing.T) {
-	clusters := newE2EClusters(t, 3, true)
+	clusters := newE2EClusters(t, 3, true, nil)
 	a, b, c := clusters[0], clusters[1], clusters[2]
 	a.start(t)
 	b.start(t)
@@ -479,7 +481,7 @@ func TestMultiClusterShardRewindOnRootReorg(t *testing.T) {
 //
 // Extends TestCluster/RootConfirmationAndRewards from qkc/e2e/root_test.go.
 func TestMultiClusterRootConfirmationAndRewards(t *testing.T) {
-	clusters := newE2EClusters(t, 2, true)
+	clusters := newE2EClusters(t, 2, true, nil)
 	shards := []uint64{110001, 110002}
 	for _, cluster := range clusters {
 		for _, id := range shards {

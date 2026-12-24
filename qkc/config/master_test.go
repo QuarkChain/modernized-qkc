@@ -17,6 +17,7 @@
 package config
 
 import (
+	"bytes"
 	"math/big"
 	"net"
 	"os"
@@ -137,6 +138,10 @@ func TestDevPreset(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(slave.Path, spec.Node, spec.Eth.Genesis.Config.QuarkChain.ConsensusType, 3)
+		history := spec.Eth.Genesis.Alloc[params.HistoryStorageAddress]
+		if history.Nonce != 1 || !bytes.Equal(history.Code, params.HistoryStorageCode) {
+			t.Errorf("%s: missing or invalid EIP-2935 history contract in genesis", slave.Path)
+		}
 	}
 }
 
