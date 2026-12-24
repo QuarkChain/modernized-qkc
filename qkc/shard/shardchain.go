@@ -23,6 +23,7 @@ import (
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -33,6 +34,9 @@ import (
 	"github.com/ethereum/go-ethereum/qkc/rawdb"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
+
+// Each shard keeps its own recent roots, including all confirmed shard headers.
+const rootBlockCacheLimit = 256
 
 var (
 	// ErrVerifyShardBlock marks root-reference validation failures, including
@@ -123,9 +127,10 @@ var (
 // canonical hash mappings. Callers must not independently change the head or
 // import canonical headers through core.BlockChain.
 type ShardChain struct {
-	db      ethdb.KeyValueStore // Database of the root blocks seen by the shard
-	chain   *core.BlockChain
-	builder *miner.Miner // The node's shared builder; nil for an import-only shard
+	db              ethdb.KeyValueStore // Database of the root blocks seen by the shard
+	rootBlocksCache *lru.Cache[common.Hash, *qkctypes.RootBlock]
+	chain           *core.BlockChain
+	builder         *miner.Miner // The node's shared builder; nil for an import-only shard
 
 	// NewShardChain creates a shard chain on top of the given chain, reading the
 	// root blocks and incoming deposits from db. For a QuarkChain configuration,
@@ -138,7 +143,10 @@ type ShardChain struct {
 // blocks and incoming deposits from db. The builder must use this blockchain
 // and its engine; nil supports import-only shards. Call Init before use.
 func NewShardChain(db ethdb.KeyValueStore, chain *core.BlockChain, builder *miner.Miner) *ShardChain {
-	c := &ShardChain{db: db, chain: chain, builder: builder}
+	c := &ShardChain{
+		db: db, chain: chain, builder: builder,
+		rootBlocksCache: lru.NewCache[common.Hash, *qkctypes.RootBlock](rootBlockCacheLimit),
+	}
 	if config := chain.Config(); config.QuarkChain != nil {
 		chain.SetXShardInbox(NewXShardInbox(config, c))
 	}
@@ -197,13 +205,11 @@ func (c *ShardChain) Init(root *qkctypes.RootBlock) error {
 			return fmt.Errorf("store genesis root %x: %w", root.Hash(), err)
 		}
 	} else {
-		// Step 2b: prefer the stored checkpoint, ignoring the supplied body.
-		rootHeader = rawdb.ReadRootBlockHeader(c.db, root.Hash())
-		if rootHeader == nil {
-			// ReadRootBlockHeader returns nil for missing data, DB read errors or
-			// invalid SSZ. All three intentionally share this recovery path: restore
-			// the local parent, then import the root supplied by master. This may
-			// replace an existing unusable record; recovery failures still return errors.
+		// Step 2b: restore and cache the stored checkpoint, ignoring the supplied body.
+		stored := rawdb.ReadRootBlock(c.db, root.Hash())
+		if stored == nil || stored.Hash() != root.Hash() {
+			// For a missing or unusable checkpoint, restore the local parent
+			// and import the supplied root through normal validation.
 			parent := rawdb.ReadRootBlockHeader(c.db, root.ParentHash())
 			if parent == nil {
 				return fmt.Errorf("%w: %w: parent %x", ErrClusterStateInconsistency, ErrUnknownRootBlock, root.ParentHash())
@@ -224,6 +230,7 @@ func (c *ShardChain) Init(root *qkctypes.RootBlock) error {
 			_, err = c.insertRootBlock(root, parent)
 			return err
 		}
+		root, rootHeader = stored, stored.Header()
 		var err error
 		confirmed, err = c.lastConfirmed(rootHeader)
 		if err != nil {
@@ -235,6 +242,7 @@ func (c *ShardChain) Init(root *qkctypes.RootBlock) error {
 	if err := c.setHeadForRootTip(rootHeader, confirmed); err != nil {
 		return err
 	}
+	c.rootBlocksCache.Add(root.Hash(), root)
 	c.rootTip = rootHeader
 	return nil
 }
@@ -513,7 +521,7 @@ func (c *ShardChain) insertRootBlock(root *qkctypes.RootBlock, rootTip *qkctypes
 	// Step 1: known roots still participate in fork choice when replayed above a
 	// restored checkpoint. Skip duplicates that cannot replace the current tip.
 	switched := root.TotalDifficulty().Cmp(&rootTip.TotalDifficulty) > 0
-	if !switched && rawdb.HasRootBlock(c.db, root.Hash()) {
+	if !switched && c.HasRootBlock(root.Hash()) {
 		return false, nil
 	}
 	// Step 2: validate the root and find its latest confirmed shard block.
@@ -543,6 +551,8 @@ func (c *ShardChain) insertRootBlock(root *qkctypes.RootBlock, rootTip *qkctypes
 		log.Error("Failed to store root block", "root", root.Hash(), "rootTip", rootTip.Hash(), "confirmed", confirmed.Hash(), "previousHead", previousHead, "head", c.chain.CurrentBlock().Hash(), "err", err)
 		return false, fmt.Errorf("store root block %x: %w", root.Hash(), err)
 	}
+	// Readers can see the root only after its confirmation has also been stored.
+	c.rootBlocksCache.Add(root.Hash(), root)
 	if switched {
 		c.rootTip = root.Header()
 	}
@@ -611,7 +621,7 @@ func (c *ShardChain) validateRootBlock(root *qkctypes.RootBlock) (*types.Header,
 	if header.Number == 0 {
 		return nil, fmt.Errorf("%w: %w: root #0", ErrClusterStateInconsistency, ErrRootNotAfterGenesis)
 	}
-	parent := rawdb.ReadRootBlockHeader(c.db, header.ParentHash)
+	parent := c.GetRootHeader(header.ParentHash)
 	if parent == nil {
 		return nil, fmt.Errorf("%w: parent %x", ErrUnknownRootBlock, header.ParentHash)
 	}
@@ -680,7 +690,7 @@ func (c *ShardChain) validateRootBlock(root *qkctypes.RootBlock) (*types.Header,
 func (c *ShardChain) validateXShardDeposits(block *types.Header, extra *types.QKCExtra, config *params.ChainConfig) error {
 	// All shards start at R0, so an unknown root cannot be explained by this
 	// shard having been created after the referenced root, as in pyquarkchain.
-	exist := rawdb.HasRootBlock(c.db, extra.PrevRootBlock)
+	exist := c.HasRootBlock(extra.PrevRootBlock)
 	if !exist {
 		return fmt.Errorf("%w: %w: shard %d block #%d [%x..] references root %x", ErrClusterStateInconsistency, ErrUnknownRootBlock, extra.ChainID, block.Number, block.Hash().Bytes()[:4], extra.PrevRootBlock)
 	}
@@ -851,6 +861,33 @@ func (c *ShardChain) GetUnconfirmedHeaderList() ([]*types.Header, error) {
 	return headers, nil
 }
 
+// RootBlock returns a shared, read-only block from any stored root branch.
+func (c *ShardChain) RootBlock(hash common.Hash) *qkctypes.RootBlock {
+	if block, ok := c.rootBlocksCache.Get(hash); ok {
+		return block
+	}
+	block := rawdb.ReadRootBlock(c.db, hash)
+	if block == nil || block.Hash() != hash {
+		return nil
+	}
+	c.rootBlocksCache.Add(hash, block)
+	return block
+}
+
+// GetRootHeader returns a copy of the header and caches the full root block.
+func (c *ShardChain) GetRootHeader(hash common.Hash) *qkctypes.RootBlockHeader {
+	block := c.RootBlock(hash)
+	if block == nil {
+		return nil
+	}
+	return block.Header()
+}
+
+// HasRootBlock reports whether the shard has stored this root on any branch.
+func (c *ShardChain) HasRootBlock(hash common.Hash) bool {
+	return c.rootBlocksCache.Contains(hash) || rawdb.HasRootBlock(c.db, hash)
+}
+
 // prevRootBlock returns the header of the root block referenced by a shard block.
 // Callers must handle genesis separately because G0's previous-root hash is empty.
 func (c *ShardChain) prevRootBlock(header *types.Header) (*qkctypes.RootBlockHeader, error) {
@@ -858,7 +895,7 @@ func (c *ShardChain) prevRootBlock(header *types.Header) (*qkctypes.RootBlockHea
 	if err != nil {
 		return nil, err
 	}
-	root := rawdb.ReadRootBlockHeader(c.db, extra.PrevRootBlock)
+	root := c.GetRootHeader(extra.PrevRootBlock)
 	if root == nil {
 		return nil, fmt.Errorf("%w: %x", ErrUnknownRootBlock, extra.PrevRootBlock)
 	}
@@ -886,7 +923,7 @@ func (c *ShardChain) lastConfirmed(root *qkctypes.RootBlockHeader) (*types.Heade
 // the root block ancestor. It returns false if an ancestor is missing.
 func (c *ShardChain) isRootDescendant(descendant, ancestor *qkctypes.RootBlockHeader) bool {
 	for descendant.Number > ancestor.Number {
-		if descendant = rawdb.ReadRootBlockHeader(c.db, descendant.ParentHash); descendant == nil {
+		if descendant = c.GetRootHeader(descendant.ParentHash); descendant == nil {
 			return false
 		}
 	}

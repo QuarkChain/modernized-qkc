@@ -59,18 +59,13 @@ type XShardChain interface {
 	XShardDeposits(hash common.Hash) []*types.DepositTx
 }
 
-// RootBlock reads a root block received by the shard.
-func (c *ShardChain) RootBlock(hash common.Hash) *qkctypes.RootBlock {
-	return rawdb.ReadRootBlock(c.db, hash)
-}
-
 // RootBlockByNumber reads a root block on the ancestry of tip, including forks.
 func (c *ShardChain) RootBlockByNumber(tip common.Hash, number uint64) *qkctypes.RootBlock {
-	for header := rawdb.ReadRootBlockHeader(c.db, tip); header != nil; header = rawdb.ReadRootBlockHeader(c.db, header.ParentHash) {
-		if uint64(header.Number) == number {
-			return c.RootBlock(header.Hash())
+	for block := c.RootBlock(tip); block != nil; block = c.RootBlock(block.ParentHash()) {
+		if block.NumberU64() == number {
+			return block
 		}
-		if uint64(header.Number) < number {
+		if block.NumberU64() < number {
 			return nil
 		}
 	}

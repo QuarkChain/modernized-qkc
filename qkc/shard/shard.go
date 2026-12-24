@@ -307,12 +307,12 @@ func (s *Shard) GetShardBlock(hash common.Hash) *types.Block {
 // HasRootBlock reports whether master has supplied this root, on any branch.
 // ShardChain separately validates root ancestry and selects the canonical head.
 func (s *Shard) HasRootBlock(hash common.Hash) bool {
-	return rawdb.HasRootBlock(s.chain.db, hash)
+	return s.chain.HasRootBlock(hash)
 }
 
 // GetRootHeader reads a stored root on any branch for sync admission.
 func (s *Shard) GetRootHeader(hash common.Hash) *qkctypes.RootBlockHeader {
-	return rawdb.ReadRootBlockHeader(s.chain.db, hash)
+	return s.chain.GetRootHeader(hash)
 }
 
 // GetLastConfirmedShardHeader returns the latest shard header confirmed by the
