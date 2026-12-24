@@ -479,7 +479,7 @@ func TestMultiClusterShardRewindOnRootReorg(t *testing.T) {
 //
 // Extends TestCluster/RootConfirmationAndRewards from qkc/e2e/root_test.go.
 func TestMultiClusterRootConfirmationAndRewards(t *testing.T) {
-	clusters := newE2EClusters(t, 2)
+	clusters := newE2EClusters(t, 2, true)
 	shards := []uint64{110001, 110002}
 	for _, cluster := range clusters {
 		for _, id := range shards {

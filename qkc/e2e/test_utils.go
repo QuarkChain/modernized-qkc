@@ -169,7 +169,7 @@ func startE2EClusters(t *testing.T, count int, rootPoSW *params.PoSWConfig) (con
 			}
 		})
 	}
-	return startConfiguredClusters(t, newE2EClusters(t, count, configure...))
+	return startConfiguredClusters(t, newE2EClusters(t, count, true, configure...))
 }
 
 func startConfiguredClusters(t *testing.T, clusters []*e2eCluster) (context.Context, []*e2eCluster, *poswshard.PoSW) {
