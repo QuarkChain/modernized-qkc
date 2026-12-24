@@ -78,23 +78,26 @@ Once your node is in sync, you can [mine blocks](#mine-blocks),
 
 ## Start a new testnet
 
-On the bootnode host, [build the binaries](#build). Set `BootstrapNodesV5 = []`
-under `[Node.P2P]` in `qkc/config/testnet/master.toml`, then
-[launch the cluster](#launch-the-cluster) with inbound peering enabled.
+Start with a fresh `./qkc-data/testnet/` directory on every node.
+On the bootnode host, [build the binaries](#build) and edit
+`qkc/config/testnet/master.toml`.
+
+1. Set `Root.Genesis.Timestamp` to the output of `date +%s` for a distinct R0.
+   Use the same value on all nodes, no earlier than any shard's genesis.
+2. Set `BootstrapNodesV5 = []` under `[Node.P2P]` and
+   [launch the cluster](#launch-the-cluster) with inbound peering enabled.
 
 ### Share the bootnode ENR
 
-In another terminal at the repository root, retrieve the bootnode's
-Ethereum Node Record (ENR).
-A new bootnode can have zero peers until another node connects.
+Retrieve the bootnode's ENR in another terminal at the repository root.
 
 ```sh
 build/bin/geth attach --exec 'admin.nodeInfo.enr' \
   ./qkc-data/testnet/root/qkc-master.ipc
 ```
 
-Give the returned `enr:...` record to operators [joining the testnet](#join-an-existing-testnet),
-then [start miners](#mine-blocks) to produce blocks.
+Share the ENR and matching TOMLs with [joining operators](#join-an-existing-testnet),
+then [start miners](#mine-blocks).
 
 ## Mine blocks
 
