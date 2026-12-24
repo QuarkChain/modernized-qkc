@@ -1,8 +1,7 @@
 # QuarkChain testnet guide
 
-If you have a Git tag or commit from a testnet operator,
-[join their network](#join-an-existing-testnet).
-If you want to create your own network, [start a new testnet](#start-a-new-testnet).
+You can [join an existing QuarkChain testnet](#join-an-existing-testnet) or
+[start your own](#start-a-new-testnet).
 
 On each node, `cluster` runs the root-chain master and starts one `geth`
 process for each of the eight shards. One node serves as the bootnode to
@@ -74,12 +73,13 @@ Start with a fresh `./qkc-data/testnet/` directory on every node.
 On the bootnode host, [build the binaries](#build) and edit
 `qkc/config/testnet/master.toml`.
 
-1. Set `Root.Genesis.Timestamp` to the output of `date +%s` for a distinct R0.
-   Use the same value on all nodes, no earlier than any shard's genesis.
-2. Set `BootstrapNodesV5 = []` under `[Node.P2P]` and
-   [launch the cluster](#launch-the-cluster) with inbound peering enabled.
-   If the bootnode is behind a firewall or NAT, allow or forward UDP 30303
-   for peer discovery and TCP 30303 for peer connections.
+Set `Root.Genesis.Timestamp` to the output of `date +%s` for a distinct R0.
+Use the same value on all nodes, no earlier than any shard's genesis.
+
+Set `BootstrapNodesV5 = []` under `[Node.P2P]`. If the bootnode is behind
+a firewall or NAT, allow or forward UDP 30303 for peer discovery and
+TCP 30303 for peer connections. Then [launch the cluster](#launch-the-cluster)
+with inbound peering enabled.
 
 ### Share the bootnode ENR
 
@@ -162,29 +162,27 @@ address as the coinbase before testing transfers.
 
 ### Transfer with MetaMask
 
-1. **Choose how to connect.** If MetaMask runs on the node's host, use
-   the local RPC URL below. From another computer, use the node's
-   [public RPC URL](#serve-public-rpc) or keep this SSH tunnel open on
-   the computer running MetaMask.
+If MetaMask runs on the node's host, use the local RPC URL below. From
+another computer, use the node's [public RPC URL](#serve-public-rpc) or
+keep this SSH tunnel open on the computer running MetaMask.
 
-   ```sh
-   ssh -N -L 18545:127.0.0.1:18545 <user>@<node-host>
-   ```
+```sh
+ssh -N -L 18545:127.0.0.1:18545 <user>@<node-host>
+```
 
-2. **Add a custom network in MetaMask.** Each shard has its own
-   [chain ID and RPC URL](#chain-ids-and-ports). Enter these settings
-   for shard 110001, then select the network.
+Add a custom network in MetaMask. Each shard has its own
+[chain ID and RPC URL](#chain-ids-and-ports). For shard 110001, enter these
+settings and select the network.
 
-   | Field | Value |
-   | --- | --- |
-   | Network name | `QKC testnet 110001` (suggested) |
-   | RPC URL | `http://127.0.0.1:18545` (local or SSH) or the node's public RPC URL |
-   | Chain ID | `110001` |
-   | Currency symbol | `QKC` |
+| Field | Value |
+| --- | --- |
+| Network name | `QKC testnet 110001` (suggested) |
+| RPC URL | `http://127.0.0.1:18545` (local or SSH) or the node's public RPC URL |
+| Chain ID | `110001` |
+| Currency symbol | `QKC` |
 
-3. **Select your funded wallet** as the sender.
-
-Create a recipient address on the node's host.
+Select your funded wallet as the sender. On the node's host, create a
+recipient address.
 
 ```sh
 RECIPIENT=$(cast wallet address --private-key "0x$(openssl rand -hex 32)")
