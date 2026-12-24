@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,8 @@ class CoverageReportTest(unittest.TestCase):
             self.assertNotIn("<code>empty</code>", summary)
             self.assertNotIn("tools/ignored", summary)
             self.assertIn("<code>qkc</code>", summary)
+            self.assertEqual(sorted(p.name for p in (root / "report").glob("*.html")),
+                             ["combined.html", "index.html"])
             self.assertEqual((root / "report" / "summary.tsv").read_text().splitlines(), [
                 "package\tstatements\tprofile", "TOTAL\t3\t1 (33.33%)", "qkc\t1\t0 (0.00%)",
                 "tools/...\t2\t1 (50.00%)", "tools/net/testutil\t1\t1 (100.00%)", "tools/test\t1\t0 (0.00%)",
@@ -107,20 +110,33 @@ func TestSecond(t *testing.T) { _ = new(Second).Read() }
                     subprocess.run(["go", "test", "-run", "^Test" + name + "$",
                                     "-coverprofile=" + name + ".cover"], check=True, stdout=subprocess.DEVNULL)
                 first, second = root / "First.cover", root / "Second.cover"
-                # Reuse First for two groups to check that their union counts its statement once.
+                # UT overlaps with node coverage and also loads a file absent from E2E.
+                (root / "extra.go").write_text("package sample\nfunc UnitOnly() int { return 4 }\n")
+                unit = root / "Unit.cover"
+                unit.write_text(first.read_text() + "example.test/report/extra.go:2.21,2.33 1 1\n")
                 report = write_report(root / "report", "example.test/report", ["example.test/report"],
-                                      [("node", first), ("harness", second), ("packages", first)])
+                                      [("node", first), ("harness", second), ("packages", unit)])
             finally:
                 os.chdir(original)
             self.assertEqual(report["columns"], ["e2e (cluster)", "e2e (all)", "unittest", "combined"])
-            self.assertEqual(report["counts"], [3, 1, 2, 1, 2])
-            file = report["packages"][0]["files"][0]
-            self.assertEqual(file["counts"], report["counts"])
+            self.assertEqual(report["counts"], [4, 1, 2, 2, 3])
+            extra, file = report["packages"][0]["files"]
+            self.assertEqual((extra["source"], file["source"]), (0, 1))
+            self.assertEqual(file["counts"], [3, 1, 2, 1, 2])
             self.assertEqual({fn["name"]: fn["counts"] for fn in file["functions"]}, {
                 "(First).Read": [1, 1, 1, 1, 1],
                 "(*Second).Read": [1, 0, 1, 0, 1],
                 "Unused": [1, 0, 0, 0, 0],
             })
+            # Read Go's hit markers in source order: UnitOnly, First.Read, Second.Read, Unused.
+            for group, hits in {
+                "e2e (cluster)": "0100", "e2e (all)": "0110", "unittest": "1100", "combined": "1110",
+            }.items():
+                with self.subTest(group=group):
+                    page = root / "report" / report["sources"][group]
+                    html = page.read_text(encoding="utf-8")
+                    self.assertEqual(re.findall(r'<pre class="file" id="(file\d+)"', html), ["file0", "file1"])
+                    self.assertEqual(re.findall(r'<span class="cov\d+" title="([01])">', html), list(hits))
 
 
 if __name__ == "__main__":

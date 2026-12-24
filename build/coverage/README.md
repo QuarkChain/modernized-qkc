@@ -10,7 +10,7 @@
 CGO_ENABLED=0 python3 build/coverage/qkc-coverage.py --output-dir ./build/coverage/qkc-report
 ```
 
-完成后，用浏览器打开 `build/coverage/qkc-report/index.html`。同目录的 `combined.html` 提供逐行源码，`summary.tsv` 可用表格软件打开。
+完成后，用浏览器打开 `build/coverage/qkc-report/index.html`。每个测试组都有独立的逐行覆盖页面，`combined.html` 显示合并结果。同目录的 `summary.tsv` 可用表格软件打开。
 
 ### 用已有测试结果生成网页（可选）
 
@@ -20,7 +20,7 @@ CGO_ENABLED=0 python3 build/coverage/qkc-coverage.py --output-dir ./build/covera
 python3 build/coverage/qkc-coverage.py --profile qkc.cover --output-dir ./build/coverage/qkc-report/imported
 ```
 
-打开 `build/coverage/qkc-report/imported/index.html`，其中的 `profile` 列就是那次 `go test` 的覆盖率。
+打开 `build/coverage/qkc-report/imported/index.html`。单份 profile 不包含测试来源，汇总和逐行覆盖都只显示 `profile` 这一组。
 
 ## 在 GitHub Actions 查看或运行
 
@@ -50,11 +50,13 @@ python3 build/coverage/qkc-coverage.py --profile qkc.cover --output-dir ./build/
 | `unittest` | 单独运行各 Go 包测试时执行的代码。 |
 | `combined` | E2E 和包测试覆盖的语句并集，同一条语句只计一次。 |
 
+点击文件或方法所在行的任一百分比，即可查看该列对应的逐行覆盖。点击方法的百分比会直接定位到声明行。源码页顶部可以切换测试组，保留当前文件和方法定位。
+
 **例：找出 E2E 中节点没有执行的根链方法。**
 
 1. 在报告网页的搜索框输入 `qkc/root`。
 2. **Test group** 选 `e2e (cluster)`，**Method coverage** 选 **Uncovered (0%)**。
-3. 展开包和文件，查看匹配的方法。点击 **View combined line coverage** 可查看所有测试组合并后的源码标色。
+3. 点击匹配方法的 **e2e (cluster)** 百分比，或展开文件后点击 **View e2e (cluster) line coverage**。在源码页切换到 `unittest`，即可查看包测试是否执行了同一段代码。
 
 ## 如何调整统计范围
 

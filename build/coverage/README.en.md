@@ -10,7 +10,7 @@ On Linux, use Python 3.9 or later and the Go version specified in [go.mod](../..
 CGO_ENABLED=0 python3 build/coverage/qkc-coverage.py --output-dir ./build/coverage/qkc-report
 ```
 
-Open `build/coverage/qkc-report/index.html` in your browser. The same directory contains `combined.html` for line-by-line source coverage and `summary.tsv` for use in a spreadsheet.
+Open `build/coverage/qkc-report/index.html` in your browser. Each test group has a line coverage page, with `combined.html` showing the union. The same directory contains `summary.tsv` for use in a spreadsheet.
 
 ### Generate a report from an existing coverage profile (optional)
 
@@ -20,7 +20,7 @@ If you previously ran `go test` with `-coverprofile=qkc.cover`, you can turn tha
 python3 build/coverage/qkc-coverage.py --profile qkc.cover --output-dir ./build/coverage/qkc-report/imported
 ```
 
-Open `build/coverage/qkc-report/imported/index.html`. The `profile` column shows coverage from that `go test` run.
+Open `build/coverage/qkc-report/imported/index.html`. A single profile has no test group information, so the summary and line coverage show only the `profile` group.
 
 ## View or run coverage in GitHub Actions
 
@@ -50,11 +50,13 @@ In the screenshot, `cmd/cluster` has 232 instrumented statements. The E2E nodes 
 | `unittest` | Statements executed during the separate Go package test run. |
 | `combined` | Statements covered by either E2E or package tests, counting each statement once. |
 
+Click a percentage in a file or method row to see line coverage for that column. Method percentages take you to the declaration. Use the selector at the top of the source page to switch groups while keeping the same file and method in view.
+
 **Find root-chain methods that the E2E nodes never executed**
 
 1. Enter `qkc/root` in the search box.
 2. Set **Test group** to `e2e (cluster)` and **Method coverage** to **Uncovered (0%)**.
-3. Expand the package and its files to see matching methods. Click **View combined line coverage** to see source lines highlighted using coverage from all test groups.
+3. Click a matching method's **e2e (cluster)** percentage, or expand the file and click **View e2e (cluster) line coverage**. Switch to `unittest` on the source page to see whether the package tests exercised the same code.
 
 ## Change which packages to measure and which tests to run
 

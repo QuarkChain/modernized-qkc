@@ -15,6 +15,13 @@ from urllib.parse import quote
 
 TOOLS = Path(__file__).resolve().parent
 REPORT_PAGE = "index.html"
+SOURCE_PAGES = {
+    "e2e (cluster)": "e2e-cluster.html",
+    "e2e (all)": "e2e-all.html",
+    "unittest": "unittest.html",
+    "combined": "combined.html",
+    "profile": "combined.html",  # Preserve the standalone imported report's URL.
+}
 LOCATION = re.compile(r"^(.+):(\d+)\.(\d+),(\d+)\.(\d+)$")
 REPOSITORY = "QuarkChain/modernized-qkc"
 
@@ -151,6 +158,27 @@ def github_summary(report):
     return notice + (overview if len(overview.encode()) < 980_000 else table([{"name": "TOTAL", "counts": report["counts"]}])) + "\n"
 
 
+def write_source_views(output, blocks, cohorts):
+    pages = {name: SOURCE_PAGES[name] for name in cohorts}
+    locator = (TOOLS / "source-line.js").read_text(encoding="utf-8")
+    # Inline the navigation so the report also works offline over file://.
+    script = f"<script>\nconst sourcePages = {json.dumps(pages)};\n{locator}\n</script>\n"
+    for name, covered in cohorts.items():
+        view = output / pages[name]
+        profile = view.with_suffix(".cover")
+        # Use the same blocks even if a group never loaded a particular file.
+        # This keeps both the statement totals and Go's #fileN IDs aligned.
+        with profile.open("w") as merged:
+            print("mode: set", file=merged)
+            for block, size in blocks:
+                print(block, size, int(block in covered), file=merged)
+        if blocks:
+            subprocess.run(["go", "tool", "cover", f"-html={profile}", "-o", view], check=True)
+            html = view.read_text(encoding="utf-8")
+            view.write_text(html.replace("</html>", script + "</html>"), encoding="utf-8")
+    return pages
+
+
 def write_report(output, module, watched, inputs, *, watch_groups=None):
     output.mkdir(parents=True, exist_ok=True)
     weights, hits = load_blocks(inputs, set(watched))
@@ -177,17 +205,15 @@ def write_report(output, module, watched, inputs, *, watch_groups=None):
         return [0] * (1 + len(columns))
 
     files = defaultdict(list)
-    with (output / "combined.cover").open("w") as merged:
-        print("mode: set", file=merged)
-        for block, size in sorted(weights.items()):
-            match = LOCATION.fullmatch(block)
-            if not match:
-                raise ValueError(f"Invalid coverage location: {block}")
-            path, line, col, _, _ = match.groups()
-            relative = path.removeprefix(module + "/")
-            counts = [size, *(size if block in covered else 0 for covered in cohorts.values())]
-            files[relative].append(((int(line), int(col)), counts))
-            print(block, size, int(block in cohorts[columns[-1]]), file=merged)
+    blocks = sorted(weights.items())
+    for block, size in blocks:
+        match = LOCATION.fullmatch(block)
+        if not match:
+            raise ValueError(f"Invalid coverage location: {block}")
+        path, line, col, _, _ = match.groups()
+        relative = path.removeprefix(module + "/")
+        counts = [size, *(size if block in covered else 0 for covered in cohorts.values())]
+        files[relative].append(((int(line), int(col)), counts))
 
     # Go's parser gives byte columns, receiver types, and declaration bounds.
     symbols = json.loads(subprocess.check_output(
@@ -199,7 +225,7 @@ def write_report(output, module, watched, inputs, *, watch_groups=None):
 
     urls = github_files(files)
     # go tool cover numbers files in path order. The HTML uses the same index
-    # to link each file to its source in combined.html#fileN.
+    # to link each file to its source in every test group.
     for file_index, path in enumerate(sorted(files)):
         pkg = packages[str(Path(path).parent)]
         declarations = symbols[path] or []
@@ -246,16 +272,10 @@ def write_report(output, module, watched, inputs, *, watch_groups=None):
         for name, counts in sorted(measured.items()):
             writer.writerow([name, counts[0], *percentages(counts)])
 
-    report = {"columns": columns, "counts": total, "packages": list(packages.values())}
-    template = (TOOLS / "qkc-coverage.html").read_text()
+    pages = write_source_views(output, blocks, cohorts)
+    report = {"columns": columns, "sources": pages, "counts": total, "packages": list(packages.values())}
+    template = (TOOLS / "qkc-coverage.html").read_text(encoding="utf-8")
     data = json.dumps(report, separators=(",", ":")).replace("<", "\\u003c")
-    (output / REPORT_PAGE).write_text(template.replace("{{COVERAGE_DATA}}", data))
+    (output / REPORT_PAGE).write_text(template.replace("{{COVERAGE_DATA}}", data), encoding="utf-8")
     (output / "summary.md").write_text(github_summary(report))
-    if files:
-        source_view = output / "combined.html"
-        subprocess.run(["go", "tool", "cover", f"-html={output}/combined.cover",
-                        "-o", source_view], check=True)
-        # Keep combined.html standalone when the artifact is opened via file://.
-        locator = (TOOLS / "source-line.js").read_text()
-        source_view.write_text(source_view.read_text().replace("</html>", f"<script>\n{locator}\n</script>\n</html>"))
     return report

@@ -1,6 +1,19 @@
-// go tool cover selects the file from the hash. If a method was requested,
-// locate its declaration across the syntax spans in that file's source view.
 (() => {
+  const files = document.getElementById('files');
+  if (files && Object.keys(sourcePages).length > 1) {
+    const group = document.createElement('select');
+    group.setAttribute('aria-label', 'Test group');
+    for (const [name, page] of Object.entries(sourcePages)) {
+      group.add(new Option(name, page, false, location.pathname.endsWith('/' + page)));
+    }
+    group.addEventListener('change', () => {
+      location.href = group.value + location.search + location.hash;
+    });
+    files.before(group, ' ');
+  }
+
+  // go tool cover selects the file from the hash. If a method was requested,
+  // locate its declaration across the syntax spans in that file's source view.
   const at = new URLSearchParams(location.search).get('at') || '';
   const match = /^(file\d+)-L([1-9]\d*)$/.exec(at);
   if (!match || location.hash !== '#' + match[1]) return;
