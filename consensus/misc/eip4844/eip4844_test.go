@@ -113,6 +113,16 @@ func TestCalcBlobFee(t *testing.T) {
 	}
 }
 
+func TestCalcBlobFeeQuarkChain(t *testing.T) {
+	config := params.NewTestQuarkChainConfig(10001)
+	zero := uint64(0)
+	header := &types.Header{BlobGasUsed: &zero, ExcessBlobGas: &zero}
+	want := big.NewInt(params.BlobTxMinBlobGasprice)
+	if got := CalcBlobFee(config, header); got.Cmp(want) != 0 {
+		t.Errorf("QKC blob fee: got %v, want %v", got, want)
+	}
+}
+
 func TestCalcBlobFeePostOsaka(t *testing.T) {
 	zero := uint64(0)
 	bpo1 := uint64(1754836608)
