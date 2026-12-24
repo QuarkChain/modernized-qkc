@@ -19,6 +19,7 @@ package eth
 import (
 	"context"
 	"math/big"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -241,7 +242,7 @@ func TestQKCBackendPoSWMining(t *testing.T) {
 				t.Fatal("discounted nonce search canceled")
 			}
 			head := chain.CurrentBlock()
-			if err := m.SubmitWork(work.SealHash, nonce, mix); err == nil || err.Error() != "invalid Ethash proof of work" {
+			if err := m.SubmitWork(work.SealHash, nonce, mix); err == nil || !strings.Contains(err.Error(), "invalid Ethash proof of work") {
 				t.Fatalf("%s: discounted block error %v, want invalid Ethash proof of work", label, err)
 			}
 			if chain.CurrentBlock().Hash() != head.Hash() {

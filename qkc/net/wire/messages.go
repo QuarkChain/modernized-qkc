@@ -38,10 +38,8 @@ type Data []byte
 // §1  Internal cluster messages (Master↔slave, slave↔slave)
 // =============================================================================
 
-// The large ssz-max tags below describe individual fields. External frames and
-// virtual peer traffic must fit the entire encoded message within MaxP2PPayloadLen.
-// Internal RPCs can carry complete messages such as a PING with RootTip up to
-// the cluster frame capacity.
+// Fields without a protocol limit use MaxInt32 for ssz-max, the largest
+// length that fits in a Go int on both 32-bit and 64-bit platforms.
 // Generated dynamic-list decoders validate the offset table against the actual
 // input before allocating elements.
 
@@ -55,7 +53,7 @@ type PingRequest struct {
 	// handlers ignore it.
 	ChainID    uint256.Int
 	HasRootTip bool
-	RootTip    Data `ssz-max:"4294967295"` // SSZ-encoded RootBlock when HasRootTip is true.
+	RootTip    Data `ssz-max:"2147483647"` // SSZ-encoded RootBlock when HasRootTip is true.
 }
 
 // PongResponse (ClusterOp.PONG, 0x82) is the slave's response to PING and
@@ -66,7 +64,7 @@ type PongResponse struct {
 
 // SlaveInfo describes a slave endpoint and the chain it hosts.
 type SlaveInfo struct {
-	Host    []byte `ssz-max:"4294967295"`
+	Host    []byte `ssz-max:"2147483647"`
 	Port    uint16
 	ChainID uint256.Int
 }
@@ -77,14 +75,14 @@ type SlaveInfo struct {
 // before sending to the next. Together with inbound registration before PONG,
 // this ensures each slave pair establishes a single connection.
 type ConnectToSlavesRequest struct {
-	SlaveInfoList []*SlaveInfo `ssz-max:"4294967295"`
+	SlaveInfoList []*SlaveInfo `ssz-max:"2147483647"`
 }
 
 // ConnectToSlavesResponse (opcode 0x84) reports one result per requested
 // slave, in request order. Empty means success; non-empty contains the error
 // payload.
 type ConnectToSlavesResponse struct {
-	ResultList [][]byte `ssz-max:"4294967295,4294967295" ssz-size:"?,?"`
+	ResultList [][]byte `ssz-max:"2147483647,2147483647" ssz-size:"?,?"`
 }
 
 // CreateVirtualConnRequest creates a slave-side peer route. The frame's
@@ -109,10 +107,16 @@ type DestroyVirtualConnRequest struct {
 // Previously started peer handlers and writes may still be finishing.
 type DestroyVirtualConnResponse struct{}
 
+// ClosePeerCommand asks Master to disconnect the target peer.
+// The frame's ClusterPeerID and RPC ID are zero. There is no response.
+type ClosePeerCommand struct {
+	ClusterPeerID uint64
+}
+
 // AddShardBlockHeaderRequest reports an accepted shard block to Master.
 // ShardBlockHeader carries an RLP-encoded geth header.
 type AddShardBlockHeaderRequest struct {
-	ShardBlockHeader Data        `ssz-max:"4294967295"` // minor_block_header in pyquarkchain
+	ShardBlockHeader Data        `ssz-max:"2147483647"` // minor_block_header in pyquarkchain
 	CoinbaseAmount   uint256.Int // Shard miner's total reward in QKC base units, including fees.
 }
 
@@ -126,7 +130,7 @@ type AddShardBlockHeaderResponse struct {
 type AddXshardTxListRequest struct {
 	ChainID        uint256.Int // Destination ChainConfig.ChainID, little-endian.
 	ShardBlockHash common.Hash // Source block hash (minor_block_hash in pyquarkchain).
-	DepositTxList  []Data      `ssz-max:"4294967295"`
+	DepositTxList  []Data      `ssz-max:"2147483647"`
 }
 
 type AddXshardTxListResponse struct {
@@ -136,7 +140,7 @@ type AddXshardTxListResponse struct {
 // AddRootBlockRequest sends a root block from Master to every slave. RootBlock
 // carries an SSZ-encoded QKC RootBlock.
 type AddRootBlockRequest struct {
-	RootBlock Data `ssz-max:"4294967295"`
+	RootBlock Data `ssz-max:"2147483647"`
 }
 
 type AddRootBlockResponse struct {
@@ -150,7 +154,19 @@ type GetUnconfirmedHeadersRequest struct{}
 // served by this slave connection. Headers are encoded as RLP.
 type GetUnconfirmedHeadersResponse struct {
 	ErrorCode  uint32
-	HeaderList []Data `ssz-max:"4294967295"`
+	HeaderList []Data `ssz-max:"2147483647"`
+}
+
+// SyncShardBlocksRequest (opcode 0x95) asks a slave to sync shard blocks
+// with the given hashes from the specified cluster peer.
+type SyncShardBlocksRequest struct {
+	Hashes        []common.Hash `ssz-max:"2147483647"`
+	ClusterPeerID uint64
+}
+
+// SyncShardBlocksResponse (opcode 0x96) reports the shard block sync result.
+type SyncShardBlocksResponse struct {
+	ErrorCode uint32
 }
 
 // GetRootChainStakesRequest asks a chain for the stakes recorded for Address
@@ -176,17 +192,17 @@ type GetRootChainStakesResponse struct {
 type HelloCommand struct {
 	NetworkID            uint64
 	GenesisRootBlockHash common.Hash
-	RootBlockHeader      Data `ssz-max:"4294967295"` // SSZ-encoded RootBlockHeader.
+	RootBlockHeader      Data `ssz-max:"2147483647"` // SSZ-encoded RootBlockHeader.
 }
 
 // NewTipCommand announces a root tip and, on a shard chain, a shard tip.
 type NewTipCommand struct {
-	RootTip  Data `ssz-max:"4294967295"` // SSZ-encoded RootBlockHeader.
-	ShardTip Data `ssz-max:"4294967295"` // RLP-encoded types.Header; empty for root.
+	RootTip  Data `ssz-max:"2147483647"` // SSZ-encoded RootBlockHeader.
+	ShardTip Data `ssz-max:"2147483647"` // RLP-encoded types.Header; empty for root.
 }
 
 type NewTransactionsCommand struct {
-	Transactions Data `ssz-max:"4294967295"` // RLP-encoded types.Transactions.
+	Transactions Data `ssz-max:"2147483647"` // RLP-encoded types.Transactions.
 }
 
 // GetRootHeadersRequest selects a root-chain origin and supports skipping.
@@ -201,17 +217,17 @@ type GetRootHeadersRequest struct {
 }
 
 type GetRootHeadersResponse struct {
-	RootTip Data   `ssz-max:"4294967295"` // SSZ-encoded RootBlockHeader.
-	Headers []Data `ssz-max:"4294967295"` // SSZ-encoded RootBlockHeaders.
+	RootTip Data   `ssz-max:"2147483647"` // SSZ-encoded RootBlockHeader.
+	Headers []Data `ssz-max:"2147483647"` // SSZ-encoded RootBlockHeaders.
 }
 
 type GetRootBlocksRequest struct {
-	Hashes []common.Hash `ssz-max:"4294967295"`
+	Hashes []common.Hash `ssz-max:"2147483647"`
 }
 
 // GetRootBlocksResponse carries SSZ-encoded QKC root blocks.
 type GetRootBlocksResponse struct {
-	Blocks []Data `ssz-max:"4294967295"`
+	Blocks []Data `ssz-max:"2147483647"`
 }
 
 // GetShardHeadersRequest selects an origin on the frame's destination chain.
@@ -227,14 +243,14 @@ type GetShardHeadersRequest struct {
 
 // GetShardHeadersResponse carries RLP-encoded geth headers.
 type GetShardHeadersResponse struct {
-	Headers []Data `ssz-max:"4294967295"`
+	Headers []Data `ssz-max:"2147483647"`
 }
 
 type GetShardBlocksRequest struct {
-	Hashes []common.Hash `ssz-max:"4294967295"`
+	Hashes []common.Hash `ssz-max:"2147483647"`
 }
 
 // GetShardBlocksResponse carries RLP-encoded geth blocks.
 type GetShardBlocksResponse struct {
-	Blocks []Data `ssz-max:"4294967295"`
+	Blocks []Data `ssz-max:"2147483647"`
 }

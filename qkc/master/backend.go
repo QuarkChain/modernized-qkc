@@ -53,18 +53,19 @@ const rootHeadChanSize = 128
 // Done and closes the node. Stop also releases construction resources when node
 // startup fails or never runs. The creator serializes InitCluster, Start and Stop.
 type Backend struct {
-	stack        *node.Node
-	ctx          context.Context
-	cancel       context.CancelFunc
-	cluster      *masternet.Service
-	p2pService   *p2pnet.Service
-	p2pDiscovery *p2pnet.Discovery
-	chain        *root.RootChain
-	powMiner     *mining.PoWMiner
-	mineLocally  bool
-	engine       poswroot.RootEngine
-	db           ethdb.Database
-	logger       log.Logger
+	stack           *node.Node
+	ctx             context.Context
+	cancel          context.CancelFunc
+	cluster         *masternet.Service
+	p2pService      *p2pnet.Service
+	p2pDiscovery    *p2pnet.Discovery
+	chain           *root.RootChain
+	powMiner        *mining.PoWMiner
+	mineLocally     bool
+	enableMiningRPC bool
+	engine          poswroot.RootEngine
+	db              ethdb.Database
+	logger          log.Logger
 
 	APIBackend *APIBackend
 
@@ -98,7 +99,8 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Backend{
 		stack: stack, ctx: ctx, cancel: cancel, logger: stack.Config().Logger,
-		mineLocally: cfg.Node.StartLocalMining,
+		mineLocally:     cfg.Node.StartLocalMining,
+		enableMiningRPC: cfg.Node.EnableMiningRPC,
 	}
 	defer func() {
 		if err != nil {
@@ -158,14 +160,14 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	for i, slave := range cfg.Slaves {
 		clusterCfg.SlaveInfos[i] = slave.Info
 	}
-	b.cluster, err = masternet.NewService(clusterCfg)
+	b.cluster, err = masternet.NewService(clusterCfg, b)
 	if err != nil {
 		return nil, err
 	}
 	b.p2pDiscovery = p2pnet.NewDiscovery(cfg.NetworkID, genesisHash)
 	b.p2pService, err = p2pnet.NewService(p2pnet.ServiceConfig{
 		NetworkID: cfg.NetworkID, GenesisHash: genesisHash, Logger: b.logger,
-	})
+	}, b)
 	if err != nil {
 		return nil, err
 	}
@@ -180,9 +182,6 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	b.powMiner = mining.NewPoWMiner(b.chain, minerConfig)
 	b.synchronizer, err = NewSynchronizer(ctx, rules.ChainIDs, b.p2pService, b.cluster, b.chain)
 	if err != nil {
-		return nil, err
-	}
-	if err := b.p2pService.BindBackend(b); err != nil {
 		return nil, err
 	}
 	b.logger.Info("")
@@ -217,7 +216,7 @@ func (b *Backend) InitCluster(ctx context.Context) (err error) {
 	if err := b.ctx.Err(); err != nil {
 		return err
 	}
-	if err := b.cluster.Start(b); err != nil {
+	if err := b.cluster.Start(); err != nil {
 		return err
 	}
 	// RootChain RPCs use b.ctx. Also close cluster connections on startup
@@ -322,9 +321,13 @@ func (b *Backend) requestShutdown() {
 func (b *Backend) RootChain() *root.RootChain  { return b.chain }
 func (b *Backend) Engine() poswroot.RootEngine { return b.engine }
 
-// APIs exposes the read-only root RPC service for node to register and host.
+// APIs exposes root queries and, when enabled, mining RPCs.
 func (b *Backend) APIs() []rpc.API {
-	return []rpc.API{{Namespace: "root", Service: &API{backend: b.APIBackend}}}
+	apis := []rpc.API{{Namespace: "root", Service: &API{backend: b.APIBackend}}}
+	if b.enableMiningRPC {
+		apis = append(apis, rpc.API{Namespace: "root", Service: &miningAPI{backend: b.APIBackend}})
+	}
+	return apis
 }
 
 // Protocols supplies the qkc/1 protocol registered by New before node.Start.
@@ -337,7 +340,7 @@ func (b *Backend) Protocols() []p2p.Protocol {
 
 // RootTip supplies the current local head for p2pService's HELLO message after
 // its Ready check. Unlike the identity in ENR, this head changes as blocks arrive.
-func (backend *Backend) RootTip() *qkctypes.RootBlockHeader { return backend.chain.RootTip() }
+func (b *Backend) RootTip() *qkctypes.RootBlockHeader { return b.chain.RootTip() }
 
 // AddShardBlockHeader routes slave validation reports to the root chain.
 func (b *Backend) AddShardBlockHeader(chainID *big.Int, header *coretypes.Header, amount *uint256.Int) error {

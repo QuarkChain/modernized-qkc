@@ -110,7 +110,7 @@ func TestCustomGenesis(t *testing.T) {
 // TestLoadShardGenesisConfig checks validation at the TOML file boundary,
 // before a node or database is opened.
 func TestLoadShardGenesisConfig(t *testing.T) {
-	input, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "devnet", "slave-110001.toml"))
+	input, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "dev", "slave-110001.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,13 +126,13 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 		want      string
 		blockTime time.Duration
 	}{
-		{name: "ethash"},
-		{name: "custom shard simulated block time", from: "[Node]", to: "[Node]\nSimulatedBlockTime = 7", blockTime: 7 * time.Second},
-		{name: "default shard simulated block time", blockTime: 3 * time.Second},
-		{name: "zero selects default shard simulated block time", from: "[Node]", to: "[Node]\nSimulatedBlockTime = 0", blockTime: 3 * time.Second},
-		{name: "simulate", from: "POW_ETHASH", to: "POW_SIMULATE"},
+		{name: "simulate"},
+		{name: "custom shard simulated block time", from: "SimulatedBlockTime = 3", to: "SimulatedBlockTime = 7", blockTime: 7 * time.Second},
+		{name: "default shard simulated block time", from: "SimulatedBlockTime = 3", blockTime: 3 * time.Second},
+		{name: "zero selects default shard simulated block time", from: "SimulatedBlockTime = 3", to: "SimulatedBlockTime = 0", blockTime: 3 * time.Second},
+		{name: "ethash", from: "POW_SIMULATE", to: "POW_ETHASH"},
 		{name: "omitted balance", from: `Balance = "1000000000000000000000000"`},
-		{name: "consensus", from: "POW_ETHASH", to: "NONE", want: "invalid ConsensusType"},
+		{name: "consensus", from: "POW_SIMULATE", to: "NONE", want: "invalid ConsensusType"},
 		{name: "number", from: "Nonce = 0", to: "Nonce = 0\nNumber = 1", want: "number, parent hash and gas used must be zero"},
 		{name: "nonce", from: "Nonce = 0", to: "Nonce = 1", want: "difficulty and nonce must be zero"},
 		{name: "difficulty", from: `Difficulty = "0"`, to: `Difficulty = "1"`, want: "difficulty and nonce must be zero"},
@@ -145,12 +145,17 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 		{name: "negative balance", from: `Balance = "1000000000000000000000000"`, to: `Balance = "-1"`, want: "balance must be a nonnegative uint256"},
 		{name: "large balance", from: `Balance = "1000000000000000000000000"`, to: `Balance = "115792089237316195423570985008687907853269984665640564039457584007913129639936"`, want: "balance must be a nonnegative uint256"},
 		{name: "base fee", from: "Nonce = 0", to: "Nonce = 0\nBaseFee = \"-1\"", want: "base fee requires London"},
-		{name: "blob gas", from: "Nonce = 0", to: "Nonce = 0\nBlobGasUsed = 0", want: "blob gas fields require Cancun"},
+		{name: "zero blob gas before Cancun", from: inline, to: strings.NewReplacer(
+			"[Eth.Genesis]", "[Eth.Genesis]\nBlobGasUsed = 0",
+			"CancunTime = 0\n", "", "PragueTime = 0\n", "", "OsakaTime = 0\n", "",
+		).Replace(inline), want: "blob gas fields require Cancun"},
+		{name: "zero blob gas at Osaka", from: "Nonce = 0", to: "Nonce = 0\nBlobGasUsed = 0"},
+		{name: "nonzero blob gas at Osaka", from: "Nonce = 0", to: "Nonce = 0\nBlobGasUsed = 1", want: "blob gas fields require Cancun and must be zero"},
 		{name: "slot", from: "Nonce = 0", to: "Nonce = 0\nSlotNumber = 0", want: "slot number requires Amsterdam"},
 		{name: "merge", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nTerminalTotalDifficulty = \"0\"", want: "Ethereum Merge transition"},
 		{name: "UBT", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nEnableUBTAtGenesis = true", want: "does not support UBT"},
-		{name: "UBT at genesis", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nShanghaiTime = 0\nUBTTime = 0", want: "does not support UBT"},
-		{name: "future UBT", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nShanghaiTime = 0\nUBTTime = 1", want: "does not support UBT"},
+		{name: "UBT at genesis", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nUBTTime = 0", want: "does not support UBT"},
+		{name: "future UBT", from: `ChainID = "110001"`, to: "ChainID = \"110001\"\nUBTTime = 1", want: "does not support UBT"},
 		{name: "staking code", from: "Code = [96", to: "Code = [0", want: "unexpected genesis code hash"},
 		{name: "database only", from: inline, to: strings.Split(inline, "[Eth.Genesis]")[0]},
 		{name: "ethereum", from: inline, to: "[Eth.Genesis]\nDifficulty = \"0\"\n[Eth.Genesis.Config]\nChainID = \"1337\"\nTerminalTotalDifficulty = \"0\"\n"},
@@ -186,7 +191,7 @@ func TestLoadShardGenesisConfig(t *testing.T) {
 // TestShardGenesisJSONValidation checks the JSON entry points that bypass TOML validation.
 func TestShardGenesisJSONValidation(t *testing.T) {
 	t.Parallel()
-	example := filepath.Join("..", "..", "qkc", "config", "devnet", "slave-110001.toml")
+	example := filepath.Join("..", "..", "qkc", "config", "dev", "slave-110001.toml")
 	var cfg gethConfig
 	if err := loadConfig(example, &cfg); err != nil {
 		t.Fatal(err)
@@ -242,14 +247,12 @@ func TestShardGenesisJSONValidation(t *testing.T) {
 
 func TestShardGenesisUBTOverride(t *testing.T) {
 	t.Parallel()
-	contents, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "devnet", "slave-110001.toml"))
+	contents, err := os.ReadFile(filepath.Join("..", "..", "qkc", "config", "dev", "slave-110001.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Enable Shanghai so fork ordering does not mask the QKC UBT restriction.
-	inline := strings.Replace(string(contents), `ChainID = "110001"`, "ChainID = \"110001\"\nShanghaiTime = 0", 1)
-	// Parallel tests must not share the devnet slave listener port.
-	inline = strings.Replace(inline, "PrivatePort = 38000", "PrivatePort = 0", 1)
+	// Parallel tests must not share the dev slave listener port.
+	inline := strings.Replace(string(contents), "PrivatePort = 38000", "PrivatePort = 0", 1)
 	withoutGenesis, _, ok := strings.Cut(inline, "[Eth.Genesis]")
 	if !ok {
 		t.Fatal("example is missing the Genesis table")
@@ -295,7 +298,7 @@ func TestShardGenesisUBTOverride(t *testing.T) {
 // TestShardGenesis exercises native TOML initialization and database-only restart.
 func TestShardGenesis(t *testing.T) {
 	t.Parallel()
-	example := filepath.Join("..", "..", "qkc", "config", "devnet", "slave-110001.toml")
+	example := filepath.Join("..", "..", "qkc", "config", "dev", "slave-110001.toml")
 	var cfg gethConfig
 	if err := loadConfig(example, &cfg); err != nil {
 		t.Fatal(err)
@@ -307,8 +310,12 @@ func TestShardGenesis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Let the OS allocate a slave listener port for each test node.
-	inline := strings.Replace(string(contents), "PrivatePort = 38000", "PrivatePort = 0", 1)
+	// Use an external Ethash miner and a separate listener port for each test node.
+	inline := strings.NewReplacer(
+		"PrivatePort = 38000", "PrivatePort = 0",
+		"StartLocalMining = true", "StartLocalMining = false",
+		"POW_SIMULATE", "POW_ETHASH",
+	).Replace(string(contents))
 	withoutGenesis, _, ok := strings.Cut(inline, "[Eth.Genesis]")
 	if !ok {
 		t.Fatal("example is missing the Genesis table")
@@ -322,8 +329,8 @@ func TestShardGenesis(t *testing.T) {
 		eth.getBalance("0x71562b71999873DB5b286dF957af199Ec94617F7").eq("1000000000000000000000000"),
 		eth.getBalance("0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF").eq("1000000000000000000000000")].join(":")`,
 		params.RootStakingContractAddress.Hex(), params.ShardStakingContractAddress.Hex())
-	// Pin the devnet genesis, including its funded test accounts.
-	want := fmt.Sprintf("0x1adb1:110000:0:0x1db4a7b0bd953be24b3754df27f1ca79bc273d2df091c9172add5109428fb935:12000000:%d:%d:true:true:true",
+	// Pin the dev genesis, including its funded test accounts.
+	want := fmt.Sprintf("0x1adb1:110000:0:0xc178b06d0572c5d7486985569d1ab67dd34f69c34b20abb3d45bc5883a1ea239:12000000:%d:%d:true:true:true",
 		2+len(params.PoSWStakingRuntimeCode)*2, 2+len(params.PoSWStakingRuntimeCode)*2)
 	for _, tc := range []struct {
 		name   string
@@ -332,7 +339,7 @@ func TestShardGenesis(t *testing.T) {
 	}{
 		{name: "initialize", config: inline},
 		{name: "restart", config: inline},
-		{name: "local mining on Ethash shard", config: strings.Replace(inline, "[Node]", "[Node]\nStartLocalMining = true", 1), err: "local simulated mining requires POW_SIMULATE"},
+		{name: "local mining on Ethash shard", config: strings.Replace(inline, "StartLocalMining = false", "StartLocalMining = true", 1), err: "local simulated mining requires POW_SIMULATE"},
 		{name: "different genesis", config: strings.Replace(inline, "Timestamp = 0", "Timestamp = 1", 1), err: "database contains incompatible genesis"},
 		{name: "different rules", config: strings.Replace(inline, "MaxBlocksPerRootBlock = 18", "MaxBlocksPerRootBlock = 19", 1), err: "quarkchain config differs from stored config"},
 		{name: "different consensus", config: strings.Replace(inline, "POW_ETHASH", "POW_SIMULATE", 1), err: "quarkchain config differs from stored config"},

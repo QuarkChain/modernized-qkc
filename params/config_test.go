@@ -241,9 +241,20 @@ func TestQuarkChainRejectsUBT(t *testing.T) {
 				require.NoError(t, config.CheckConfigForkOrder())
 			}
 			config.QuarkChain = nil
+			config.BlobScheduleConfig = DefaultBlobSchedule
 			require.NoError(t, config.CheckQuarkChain())
 			require.NoError(t, config.CheckConfigForkOrder())
 		})
+	}
+}
+
+func TestQuarkChainRejectsBlobSchedule(t *testing.T) {
+	config := NewTestQuarkChainConfig(10001)
+	require.NoError(t, config.CheckConfigForkOrder())
+	for _, schedule := range []*BlobScheduleConfig{{}, DefaultBlobSchedule} {
+		config.BlobScheduleConfig = schedule
+		require.ErrorContains(t, config.CheckQuarkChain(), "BlobScheduleConfig must be omitted")
+		require.ErrorContains(t, config.CheckConfigForkOrder(), "BlobScheduleConfig must be omitted")
 	}
 }
 

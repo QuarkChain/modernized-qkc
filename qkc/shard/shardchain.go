@@ -35,6 +35,14 @@ import (
 )
 
 var (
+	// ErrVerifyShardBlock marks root-reference validation failures, including
+	// failures reading previously stored state.
+	ErrVerifyShardBlock = errors.New("verify shard block")
+
+	// ErrInsertShardBlock marks core import failures in validation, execution or
+	// persistence. Canonical head updates are separate.
+	ErrInsertShardBlock = errors.New("insert shard block")
+
 	// ErrClusterStateInconsistency marks failures of guarantees that other cluster
 	// components must establish before calling ShardChain. These defensive
 	// checks should never fail here; a failure means an upstream guarantee was
@@ -239,6 +247,18 @@ func (c *ShardChain) RootTip() *qkctypes.RootBlockHeader {
 	return c.rootTip
 }
 
+// GetLastConfirmedShardHeader returns the latest shard header confirmed by the
+// root chain up to the current root tip. It uses the root import lock so callers
+// do not observe an in-progress checkpoint update.
+func (c *ShardChain) GetLastConfirmedShardHeader() (*types.Header, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.rootTip == nil {
+		return nil, ErrRootChainUninitialized
+	}
+	return c.lastConfirmed(c.rootTip)
+}
+
 // validateGenesisRoot verifies the body commitment and this shard's sole
 // genesis header. Other shards' genesis hashes and heights are their own
 // responsibility; this shard only decodes their chain IDs to skip them.
@@ -310,7 +330,7 @@ func (c *ShardChain) InsertShardBlock(block *types.Block) error {
 	}
 	prevRoot, err := c.validateRootReference(block.Header(), parent)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrVerifyShardBlock, err)
 	}
 
 	updateHead, err := c.shouldUpdateHead(block.Header(), prevRoot, rootTip)
@@ -319,7 +339,7 @@ func (c *ShardChain) InsertShardBlock(block *types.Block) error {
 	}
 	// post cross shard execution will be validated in InsertBlockWithoutSetHead
 	if _, err := c.chain.InsertBlockWithoutSetHead(context.Background(), block, false); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrInsertShardBlock, err)
 	}
 	if updateHead {
 		if _, err := c.chain.SetCanonical(block); err != nil {

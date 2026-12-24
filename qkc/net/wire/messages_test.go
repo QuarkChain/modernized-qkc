@@ -18,12 +18,15 @@ package wire
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
 	"reflect"
 	"testing"
 
+	"github.com/OffchainLabs/methodical-ssz/ssz"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -37,7 +40,7 @@ import (
 func TestNewClusterMessageRegistry(t *testing.T) {
 	cases := []struct {
 		op   ClusterOp
-		want interface{}
+		want SSZMessage
 	}{
 		{ClusterOpPing, &PingRequest{}},
 		{ClusterOpPong, &PongResponse{}},
@@ -47,6 +50,7 @@ func TestNewClusterMessageRegistry(t *testing.T) {
 		{ClusterOpCreateVirtualConnResponse, &CreateVirtualConnResponse{}},
 		{ClusterOpDestroyVirtualConnRequest, &DestroyVirtualConnRequest{}},
 		{ClusterOpDestroyVirtualConnResponse, &DestroyVirtualConnResponse{}},
+		{ClusterOpClosePeerCommand, &ClosePeerCommand{}},
 		{ClusterOpAddRootBlockRequest, &AddRootBlockRequest{}},
 		{ClusterOpAddRootBlockResponse, &AddRootBlockResponse{}},
 		{ClusterOpGetUnconfirmedHeadersRequest, &GetUnconfirmedHeadersRequest{}},
@@ -57,6 +61,8 @@ func TestNewClusterMessageRegistry(t *testing.T) {
 		{ClusterOpAddXshardTxListResponse, &AddXshardTxListResponse{}},
 		{ClusterOpGetRootChainStakesRequest, &GetRootChainStakesRequest{}},
 		{ClusterOpGetRootChainStakesResponse, &GetRootChainStakesResponse{}},
+		{ClusterOpSyncShardBlocksRequest, &SyncShardBlocksRequest{}},
+		{ClusterOpSyncShardBlocksResponse, &SyncShardBlocksResponse{}},
 	}
 	for _, c := range cases {
 		got, err := NewClusterMessage(c.op)
@@ -66,6 +72,10 @@ func TestNewClusterMessageRegistry(t *testing.T) {
 		if reflect.TypeOf(got) != reflect.TypeOf(c.want) {
 			t.Fatalf("NewClusterMessage(0x%02x) = %T, want %T", byte(c.op), got, c.want)
 		}
+		// Exercise each codec with the empty message supplied by the registry.
+		t.Run(fmt.Sprintf("%T", got), func(t *testing.T) {
+			roundTripSSZ(t, got)
+		})
 	}
 
 	if _, err := NewClusterMessage(ClusterOp(0x98)); err == nil {
@@ -82,6 +92,7 @@ func TestVirtualConnMessagesSSZ(t *testing.T) {
 		{&CreateVirtualConnResponse{ErrorCode: 0x04030201}, []byte{1, 2, 3, 4}},
 		{&DestroyVirtualConnRequest{ClusterPeerID: 0x0807060504030201}, []byte{1, 2, 3, 4, 5, 6, 7, 8}},
 		{&DestroyVirtualConnResponse{}, nil},
+		{&ClosePeerCommand{ClusterPeerID: 0x0807060504030201}, []byte{1, 2, 3, 4, 5, 6, 7, 8}},
 	} {
 		t.Run(fmt.Sprintf("%T", entry.message), func(t *testing.T) {
 			roundTripSSZ(t, entry.message)
@@ -162,6 +173,12 @@ func TestP2PMessagePayloads(t *testing.T) {
 	shardQueryGolden := make([]byte, 42)
 	shardQueryGolden[0], shardQueryGolden[32] = 1, 7
 	shardQueryGolden[33], shardQueryGolden[37], shardQueryGolden[41] = 2, 3, 1
+	// The request has a four-byte offset followed by two fixed-width hashes.
+	blockHashesGolden := make([]byte, 68)
+	blockHashesGolden[0], blockHashesGolden[4], blockHashesGolden[36] = 4, 1, 2
+	// The response has a four-byte offset followed by a list. Its element
+	// offsets are 8 and 9, measured from the start of the list.
+	blocksGolden := []byte{4, 0, 0, 0, 8, 0, 0, 0, 9, 0, 0, 0, 1, 2}
 	for _, entry := range []struct {
 		message SSZMessage
 		golden  []byte
@@ -176,6 +193,8 @@ func TestP2PMessagePayloads(t *testing.T) {
 		{&GetRootBlocksResponse{Blocks: []Data{{1}, {2}}}, nil},
 		{&GetShardBlocksRequest{}, []byte{4, 0, 0, 0}},
 		{&GetShardBlocksResponse{}, []byte{4, 0, 0, 0}},
+		{&GetShardBlocksRequest{Hashes: []common.Hash{{1}, {2}}}, blockHashesGolden},
+		{&GetShardBlocksResponse{Blocks: []Data{{1}, {2}}}, blocksGolden},
 	} {
 		t.Run(fmt.Sprintf("%T", entry.message), func(t *testing.T) {
 			roundTripSSZ(t, entry.message)
@@ -196,9 +215,9 @@ func TestP2PMessagePayloads(t *testing.T) {
 // ---- SSZ round trips ----
 
 // roundTripSSZ marshals msg, unmarshals into a fresh value of the same type
-// via the registry-independent path, and re-marshals: canonical encoding
-// must reproduce the input bytes exactly. This avoids false mismatches from
-// nil vs empty slices on dynamic fields.
+// via the registry-independent path, and checks that the canonical encoding
+// and hash tree root are preserved. This allows nil and empty lists to be
+// treated as equivalent.
 func roundTripSSZ(t *testing.T, msg SSZMessage) {
 	t.Helper()
 	enc, err := msg.MarshalSSZ()
@@ -219,6 +238,46 @@ func roundTripSSZ(t *testing.T, msg SSZMessage) {
 	}
 	if !bytes.Equal(enc, dec) {
 		t.Fatalf("round trip mismatch:\n  got  %x\n  want %x", dec, enc)
+	}
+	if got, want := mustSSZRoot(t, fresh), mustSSZRoot(t, msg); got != want {
+		t.Fatalf("hash tree root changed after round trip: got %x, want %x", got, want)
+	}
+}
+
+func mustSSZRoot(t *testing.T, msg SSZMessage) [32]byte {
+	t.Helper()
+	hasher, ok := msg.(interface{ HashTreeRoot() ([32]byte, error) })
+	if !ok {
+		t.Fatalf("%T has no HashTreeRoot method", msg)
+	}
+	root, err := hasher.HashTreeRoot()
+	if err != nil {
+		t.Fatalf("%T.HashTreeRoot: %v", msg, err)
+	}
+	return root
+}
+
+func TestSSZHashTreeRootGolden(t *testing.T) {
+	// The expected roots come from the SSZ field layouts. MaxInt32 gives
+	// byte lists a tree depth of 26 and lists of roots a depth of 31.
+	// Each list root mixes in the actual length as a little-endian chunk.
+	for _, tc := range []struct {
+		msg  SSZMessage
+		want common.Hash
+	}{
+		{&PingRequest{ChainID: uint256.Int{0x0102}, HasRootTip: true, RootTip: Data{0xaa, 0xbb}},
+			common.HexToHash("0xf2b1f1c04943cb36866e2fc322464a2bcee155f86d8029784553a745956eac09")},
+		{&ConnectToSlavesResponse{ResultList: [][]byte{nil, []byte("x")}},
+			common.HexToHash("0x91a098b1adcf571948cd2c467974d348161d4ec0608478f45c9554b23b24dbff")},
+		{&SyncShardBlocksRequest{Hashes: []common.Hash{{0xaa}, {0xbb}}, ClusterPeerID: 0x0102030405060708},
+			common.HexToHash("0x2bea3b221225aa3836c24f48367e05bd1acb43bb000763c65b2fd2f95aea3fde")},
+	} {
+		t.Run(fmt.Sprintf("%T", tc.msg), func(t *testing.T) {
+			roundTripSSZ(t, tc.msg)
+			if got := mustSSZRoot(t, tc.msg); got != tc.want {
+				t.Fatalf("hash tree root = %x, want %x", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -550,7 +609,7 @@ func TestSSZRejectsInvalidOffset(t *testing.T) {
 func TestGeneratedCodecsRejectMalformedPayloads(t *testing.T) {
 	cases := []struct {
 		name     string
-		offsetAt int
+		offsetAt int // Position of the first offset, or -1 for fixed-size messages.
 		new      func() SSZMessage
 	}{
 		{"PingRequest", 33, func() SSZMessage { return new(PingRequest) }},
@@ -565,8 +624,18 @@ func TestGeneratedCodecsRejectMalformedPayloads(t *testing.T) {
 		{"AddShardBlockHeaderResponse", -1, func() SSZMessage { return new(AddShardBlockHeaderResponse) }},
 		{"AddXshardTxListRequest", 64, func() SSZMessage { return new(AddXshardTxListRequest) }},
 		{"AddXshardTxListResponse", -1, func() SSZMessage { return new(AddXshardTxListResponse) }},
+		{"GetUnconfirmedHeadersResponse", 4, func() SSZMessage { return new(GetUnconfirmedHeadersResponse) }},
 		{"GetRootChainStakesRequest", -1, func() SSZMessage { return new(GetRootChainStakesRequest) }},
 		{"GetRootChainStakesResponse", -1, func() SSZMessage { return new(GetRootChainStakesResponse) }},
+		{"SyncShardBlocksRequest", 0, func() SSZMessage { return new(SyncShardBlocksRequest) }},
+		{"SyncShardBlocksResponse", -1, func() SSZMessage { return new(SyncShardBlocksResponse) }},
+		{"NewTransactionsCommand", 0, func() SSZMessage { return new(NewTransactionsCommand) }},
+		{"GetRootHeadersResponse", 0, func() SSZMessage { return new(GetRootHeadersResponse) }},
+		{"GetRootBlocksRequest", 0, func() SSZMessage { return new(GetRootBlocksRequest) }},
+		{"GetRootBlocksResponse", 0, func() SSZMessage { return new(GetRootBlocksResponse) }},
+		{"GetShardHeadersResponse", 0, func() SSZMessage { return new(GetShardHeadersResponse) }},
+		{"GetShardBlocksRequest", 0, func() SSZMessage { return new(GetShardBlocksRequest) }},
+		{"GetShardBlocksResponse", 0, func() SSZMessage { return new(GetShardBlocksResponse) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -591,6 +660,11 @@ func TestGeneratedCodecsRejectMalformedPayloads(t *testing.T) {
 			if err := tc.new().UnmarshalSSZ(encoded[:len(encoded)-1]); err == nil {
 				t.Fatal("UnmarshalSSZ accepted a truncated fixed section")
 			}
+			if tc.offsetAt < 0 {
+				if err := tc.new().UnmarshalSSZ(append(encoded, 0)); !errors.Is(err, ssz.ErrSize) {
+					t.Fatalf("oversized fixed section: error = %v, want %v", err, ssz.ErrSize)
+				}
+			}
 		})
 	}
 }
@@ -604,7 +678,11 @@ func TestSSZRejectsMalformedListOffsets(t *testing.T) {
 		{"slaves", func() SSZMessage { return new(ConnectToSlavesRequest) }},
 		{"results", func() SSZMessage { return new(ConnectToSlavesResponse) }},
 		{"deposits", func() SSZMessage { return new(AddXshardTxListRequest) }},
-		{"headers", func() SSZMessage { return new(GetUnconfirmedHeadersResponse) }},
+		{"unconfirmed headers", func() SSZMessage { return new(GetUnconfirmedHeadersResponse) }},
+		{"root headers", func() SSZMessage { return new(GetRootHeadersResponse) }},
+		{"root blocks", func() SSZMessage { return new(GetRootBlocksResponse) }},
+		{"shard headers", func() SSZMessage { return new(GetShardHeadersResponse) }},
+		{"shard blocks", func() SSZMessage { return new(GetShardBlocksResponse) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, tail := range [][]byte{
@@ -613,6 +691,7 @@ func TestSSZRejectsMalformedListOffsets(t *testing.T) {
 				{5, 0, 0, 0, 0},          // Misaligned offset table.
 				{0xfc, 0xff, 0xff, 0xff}, // Offset table exceeds input.
 				{8, 0, 0, 0, 4, 0, 0, 0}, // Descending offsets.
+				{8, 0, 0, 0, 9, 0, 0, 0}, // Second element starts beyond input.
 			} {
 				encoded := append(mustMarshalSSZ(t, tc.new()), tail...)
 				if err := tc.new().UnmarshalSSZ(encoded); err == nil {
@@ -620,6 +699,59 @@ func TestSSZRejectsMalformedListOffsets(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSSZRejectsInvalidSecondOffset(t *testing.T) {
+	for _, msg := range []SSZMessage{new(NewTipCommand), new(GetRootHeadersResponse)} {
+		t.Run(fmt.Sprintf("%T", msg), func(t *testing.T) {
+			// With both fields empty, the message is an eight-byte offset
+			// table. The second offset must fall exactly at its end.
+			const fixedSize = 8
+			encoded := mustMarshalSSZ(t, msg)
+			for _, offset := range []uint32{fixedSize - 1, fixedSize + 1} {
+				binary.LittleEndian.PutUint32(encoded[4:8], offset)
+				if err := msg.UnmarshalSSZ(encoded); !errors.Is(err, ssz.ErrOffset) {
+					t.Fatalf("second offset %d: error = %v, want %v", offset, err, ssz.ErrOffset)
+				}
+			}
+		})
+	}
+}
+
+func TestSSZRejectsPartialHash(t *testing.T) {
+	for _, msg := range []SSZMessage{new(GetRootBlocksRequest), new(GetShardBlocksRequest), new(SyncShardBlocksRequest)} {
+		t.Run(fmt.Sprintf("%T", msg), func(t *testing.T) {
+			// Append one byte less than a complete hash after the fixed section.
+			encoded := append(mustMarshalSSZ(t, msg), make([]byte, common.HashLength-1)...)
+			if err := msg.UnmarshalSSZ(encoded); !errors.Is(err, ssz.ErrIncorrectListSize) {
+				t.Fatalf("partial hash: error = %v, want %v", err, ssz.ErrIncorrectListSize)
+			}
+		})
+	}
+}
+
+func TestSSZRejectsTruncatedSlaveInfo(t *testing.T) {
+	// Keep the outer list offset valid while truncating the nested container.
+	slaves := &ConnectToSlavesRequest{SlaveInfoList: []*SlaveInfo{{Port: 38391}}}
+	encoded := mustMarshalSSZ(t, slaves)
+	if err := new(ConnectToSlavesRequest).UnmarshalSSZ(encoded[:len(encoded)-1]); !errors.Is(err, ssz.ErrSize) {
+		t.Fatalf("truncated slave info: error = %v, want %v", err, ssz.ErrSize)
+	}
+}
+
+func TestDirectionString(t *testing.T) {
+	for _, tc := range []struct {
+		direction Direction
+		want      string
+	}{
+		{DirectionGenesis, "GENESIS"},
+		{DirectionTip, "TIP"},
+		{Direction(255), "Direction(255)"},
+	} {
+		if got := tc.direction.String(); got != tc.want {
+			t.Errorf("Direction(%d).String() = %q, want %q", tc.direction, got, tc.want)
+		}
 	}
 }
 

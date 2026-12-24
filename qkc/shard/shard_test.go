@@ -36,17 +36,25 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
+	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/holiman/uint256"
 )
 
 // backendClusterClient exposes RPC calls so tests can check payloads, ordering and failures.
 type backendClusterClient struct {
+	testutil.SlaveClientAdapter
 	broadcast func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error
 	report    func(context.Context, *types.Header, *uint256.Int) error
+	tip       func(*qkctypes.RootBlockHeader, *types.Header) error
 }
+
+func (*backendClusterClient) ClosePeer(uint64) {}
 
 func (c *backendClusterClient) BroadcastXShardTxList(ctx context.Context, chainID *big.Int, hash common.Hash, list []*types.DepositTx) error {
 	return c.broadcast(ctx, chainID, hash, list)
@@ -58,11 +66,12 @@ func (c *backendClusterClient) SendShardBlockHeaderToMaster(ctx context.Context,
 
 var errTestClusterNoPeers = errors.New("test cluster has no peers")
 
-func (*backendClusterClient) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+func (c *backendClusterClient) BroadcastNewTip(root *qkctypes.RootBlockHeader, head *types.Header) error {
+	if c.tip != nil {
+		return c.tip(root, head)
+	}
 	return nil
 }
-
-func (*backendClusterClient) BroadcastTransactions(types.Transactions, ...uint64) error { return nil }
 
 func (*backendClusterClient) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
 	return nil, errTestClusterNoPeers
@@ -603,5 +612,299 @@ func TestBackendReceivedDeposits(t *testing.T) {
 	}
 	if qkcrawdb.ReadXShardDeposits(s.chain.db, common.Hash{9}) != nil {
 		t.Fatal("missing list was reported as received")
+	}
+}
+
+// TestShardHeaderQueries covers branch ancestry, canonical queries, skip and
+// height boundaries, plus partial block replies and query limits.
+func TestShardHeaderQueries(t *testing.T) {
+	env := newTestEnv(t)
+	main := env.makeBlocks(env.genesis, 4, env.rootGenesis, 1)
+	for _, block := range main {
+		env.insert(block)
+	}
+	fork := env.makeBlocks(main[0], 2, env.rootGenesis, 2)
+	for _, block := range fork {
+		env.insert(block)
+	}
+	s := &Shard{chain: env.sc}
+	for _, test := range []struct {
+		name    string
+		hash    common.Hash
+		height  *big.Int
+		skip    uint32
+		reverse bool
+		want    []*types.Block
+	}{
+		{"canonical reverse", main[3].Hash(), nil, 0, true, []*types.Block{main[3], main[2], main[1], main[0], env.genesis}},
+		{"fork reverse", fork[1].Hash(), nil, 0, true, []*types.Block{fork[1], fork[0], main[0], env.genesis}},
+		{"fork skip", fork[1].Hash(), nil, 1, true, []*types.Block{fork[1], main[0]}},
+		{"canonical forward", main[0].Hash(), nil, 1, false, []*types.Block{main[0], main[2]}},
+		{"fork forward", fork[0].Hash(), nil, 0, false, nil},
+		{"height forward", common.Hash{}, big.NewInt(2), 0, false, []*types.Block{main[1], main[2], main[3]}},
+		{"height reverse", common.Hash{}, big.NewInt(3), 1, true, []*types.Block{main[2], main[0]}},
+		{"unknown", common.Hash{99}, nil, 0, true, nil},
+		{"past tip", common.Hash{}, big.NewInt(5), 0, false, nil},
+		{"large height", common.Hash{}, new(big.Int).Lsh(big.NewInt(1), 64), 0, false, nil},
+		{"large reverse skip", fork[1].Hash(), nil, ^uint32(0), true, []*types.Block{fork[1]}},
+		{"large forward skip", main[0].Hash(), nil, ^uint32(0), false, []*types.Block{main[0]}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			headers, err := s.GetShardHeaders(test.hash, test.height, 10, test.skip, test.reverse)
+			if err != nil || len(headers) != len(test.want) {
+				t.Fatalf("got %d headers, error %v; want %d", len(headers), err, len(test.want))
+			}
+			for i, header := range headers {
+				if header.Hash() != test.want[i].Hash() {
+					t.Fatalf("header %d is from the wrong branch or height", i)
+				}
+			}
+		})
+	}
+	for _, limit := range []uint32{0, 2*qkc.ShardBlockHeaderListLimit + 1} {
+		if _, err := s.GetShardHeaders(main[3].Hash(), nil, limit, 0, true); err == nil {
+			t.Fatal("invalid header limit accepted")
+		}
+	}
+	if _, err := s.GetShardHeaders(common.Hash{}, big.NewInt(-1), 1, 0, true); err == nil {
+		t.Fatal("negative height accepted")
+	}
+	// Stored side-chain bodies are available even without commit markers.
+	got, err := s.GetShardBlocks([]common.Hash{fork[1].Hash(), common.Hash{99}, main[0].Hash()})
+	if err != nil || len(got) != 2 || got[0].Hash() != fork[1].Hash() || got[1].Hash() != main[0].Hash() {
+		t.Fatalf("partial block lookup: %v, %v", got, err)
+	}
+	if _, err := s.GetShardBlocks(make([]common.Hash, 2*qkc.ShardBlockBatchSize+1)); err == nil {
+		t.Fatal("oversized block query accepted")
+	}
+	t.Run("side branch traversal budget", func(t *testing.T) {
+		// Store a long side branch without executing it to isolate ancestry
+		// lookups. The third requested ancestor exists above genesis, but
+		// reaching it would exceed the noncanonical traversal budget.
+		var hashes []common.Hash
+		parent := env.genesis.Hash()
+		for number := 1; number <= 2*qkc.ShardBlockHeaderListLimit+10; number++ {
+			header := env.genesis.Header()
+			header.Number = big.NewInt(int64(number))
+			header.ParentHash, header.Coinbase = parent, common.Address{9}
+			rawdb.WriteHeader(env.db, header)
+			parent = header.Hash()
+			hashes = append(hashes, parent)
+		}
+		step := qkc.ShardBlockHeaderListLimit + 1
+		headers, err := s.GetShardHeaders(parent, nil, 3, qkc.ShardBlockHeaderListLimit, true)
+		if err != nil || len(headers) != 2 {
+			t.Fatalf("traversal budget should return two headers: count %d, error %v", len(headers), err)
+		}
+		for i, header := range headers {
+			if header.Hash() != hashes[len(hashes)-1-i*step] {
+				t.Fatalf("header %d did not follow side-chain ancestry", i)
+			}
+		}
+	})
+}
+
+// TestShardQueryResponseBudgets checks the full SSZ budget, including offsets.
+// Synthetic oversized objects are written directly to storage to exercise the
+// encoding limit; they are not consensus-valid blocks or headers.
+func TestShardQueryResponseBudgets(t *testing.T) {
+	env := newTestEnv(t)
+	s := &Shard{chain: env.sc}
+	var headerHashes []common.Hash
+	parent := env.genesis.Hash()
+	for i := 1; i <= 5; i++ {
+		h := env.genesis.Header()
+		h.Number, h.ParentHash = big.NewInt(int64(i)), parent
+		h.Extra = make([]byte, wire.MaxP2PPayloadLen/3)
+		rawdb.WriteHeader(env.db, h)
+		parent = h.Hash()
+		headerHashes = append(headerHashes, parent)
+	}
+	headers, err := s.GetShardHeaders(headerHashes[4], nil, 5, 0, true)
+	if err != nil || len(headers) == 0 || len(headers) >= 5 {
+		t.Fatalf("header budget did not produce a partial reply: %d, %v", len(headers), err)
+	}
+	response := &wire.GetShardHeadersResponse{}
+	for _, header := range headers {
+		data, err := rlp.EncodeToBytes(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Headers = append(response.Headers, data)
+	}
+	if response.SizeSSZ() > wire.MaxP2PPayloadLen {
+		t.Fatal("header response exceeds the wire budget")
+	}
+	var hashes []common.Hash
+	for i := 1; i <= 4; i++ {
+		h := env.genesis.Header()
+		h.Number = big.NewInt(int64(i))
+		tx := types.NewTx(&types.LegacyTx{Data: make([]byte, wire.MaxP2PPayloadLen/3)})
+		block := types.NewBlockWithHeader(h).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
+		rawdb.WriteBlock(env.db, block)
+		hashes = append(hashes, block.Hash())
+	}
+	blocks, err := s.GetShardBlocks(hashes)
+	if err != nil || len(blocks) == 0 || len(blocks) >= len(hashes) {
+		t.Fatalf("block budget did not produce a partial reply: %d, %v", len(blocks), err)
+	}
+	blockResponse := &wire.GetShardBlocksResponse{}
+	for _, block := range blocks {
+		data, err := rlp.EncodeToBytes(block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blockResponse.Blocks = append(blockResponse.Blocks, data)
+	}
+	if blockResponse.SizeSSZ() > wire.MaxP2PPayloadLen {
+		t.Fatal("block response exceeds the wire budget")
+	}
+}
+
+// TestShardTipBroadcasts checks import-triggered announcements after reporting,
+// best-effort broadcast failures and unchanged-head suppression. Root updates do
+// not trigger announcements; the next shard announcement carries the latest root.
+func TestShardTipBroadcasts(t *testing.T) {
+	env := newTestEnv(t)
+	main := env.makeBlocks(env.genesis, 3, env.rootGenesis, 1)
+	fork := env.makeBlocks(env.genesis, 2, env.rootGenesis, 2)
+	var heads, roots []common.Hash
+	reported := make(map[common.Hash]bool)
+	failReport := true
+	failure := errors.New("notification failed")
+	s := &Shard{chain: env.sc, clusterClient: &backendClusterClient{
+		broadcast: func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error { return nil },
+		report: func(_ context.Context, header *types.Header, _ *uint256.Int) error {
+			if failReport {
+				return failure
+			}
+			reported[header.Hash()] = true
+			return nil
+		},
+		tip: func(root *qkctypes.RootBlockHeader, header *types.Header) error {
+			if !reported[header.Hash()] {
+				t.Fatal("shard tip announced before master acknowledged its header")
+			}
+			heads, roots = append(heads, header.Hash()), append(roots, root.Hash())
+			return failure // A failed broadcast must not turn a successful import into failure.
+		},
+	}}
+	if err := s.AddShardBlock(t.Context(), main[0]); !errors.Is(err, failure) || len(heads) != 0 {
+		t.Fatalf("failed report triggered an announcement: %v, %d", err, len(heads))
+	}
+	failReport = false
+	for _, block := range main {
+		if err := s.AddShardBlock(t.Context(), block); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantAnnouncements := len(main) - 1 // The first head's report failed; its retry does not change the head.
+	if len(heads) != wantAnnouncements {
+		t.Fatal("delivery retry repeated an unchanged tip announcement")
+	}
+	for _, block := range fork {
+		if err := s.AddShardBlock(t.Context(), block); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(heads) != wantAnnouncements {
+		t.Fatal("side-chain imports announced a canonical tip change")
+	}
+	root := newRoot(env.rootGenesis, 1, fork[0].Header(), fork[1].Header())
+	if switched, err := s.AddRootBlock(root); err != nil || !switched {
+		t.Fatalf("root confirmation failed: %t, %v", switched, err)
+	}
+	if len(heads) != wantAnnouncements {
+		t.Fatal("root import triggered a shard tip announcement")
+	}
+	if _, err := s.AddRootBlock(root); err != nil || len(heads) != wantAnnouncements {
+		t.Fatal("unchanged root/head triggered another announcement")
+	}
+	nextRoot := newRoot(root, 1)
+	if switched, err := s.AddRootBlock(nextRoot); err != nil || !switched {
+		t.Fatalf("next root failed: %t, %v", switched, err)
+	}
+	if len(heads) != wantAnnouncements {
+		t.Fatal("root tip change triggered a shard tip announcement")
+	}
+	// The next shard head announcement carries the latest root as context.
+	nextBlock := env.makeBlocks(fork[1], 1, nextRoot, 3)[0]
+	if err := s.AddShardBlock(t.Context(), nextBlock); err != nil {
+		t.Fatal(err)
+	}
+	if len(heads) != wantAnnouncements+1 || heads[wantAnnouncements] != nextBlock.Hash() || roots[wantAnnouncements] != nextRoot.Hash() {
+		t.Fatal("shard head change did not announce the latest shard tip with its root")
+	}
+	t.Run("head advances during reporting", func(t *testing.T) {
+		env := newTestEnv(t)
+		blocks := env.makeBlocks(env.genesis, 2, env.rootGenesis, 1)
+		s := &Shard{chain: env.sc, clusterClient: &backendClusterClient{
+			broadcast: func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error { return nil },
+			report: func(context.Context, *types.Header, *uint256.Int) error {
+				// Simulate another import advancing the head while this report is pending.
+				env.insert(blocks[1])
+				return nil
+			},
+			tip: func(*qkctypes.RootBlockHeader, *types.Header) error {
+				t.Error("import broadcast a tip after its block was replaced as head")
+				return nil
+			},
+		}}
+		if err := s.AddShardBlock(t.Context(), blocks[0]); err != nil {
+			t.Fatal(err)
+		}
+		if s.CurrentBlock().Hash() != blocks[1].Hash() {
+			t.Fatal("head did not advance during reporting")
+		}
+	})
+}
+
+// TestShardTipSnapshot preserves an importer's announcement when root backfill
+// changes both tips before it is sent, while the new head is still uncommitted.
+func TestShardTipSnapshot(t *testing.T) {
+	env := newTestEnv(t)
+	blocks := env.makeBlocks(env.genesis, 2, env.rootGenesis, 1)
+	client := &backendClusterClient{
+		broadcast: func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error { return nil },
+		report:    func(context.Context, *types.Header, *uint256.Int) error { return nil },
+	}
+	s := &Shard{chain: env.sc, clusterClient: client}
+	if err := s.AddShardBlockForRootSync(t.Context(), blocks[0]); err != nil {
+		t.Fatal(err)
+	}
+	s.chain.mu.Lock()
+	head, root := s.CurrentBlock(), s.chain.rootTip
+	s.chain.mu.Unlock()
+
+	announcements := 0
+	client.tip = func(gotRoot *qkctypes.RootBlockHeader, gotHead *types.Header) error {
+		announcements++
+		if gotHead.Hash() != blocks[0].Hash() || gotRoot.Hash() != env.rootGenesis.Hash() {
+			t.Error("announcement replaced the captured snapshot with the backfill tips")
+		}
+		committed, err := qkcrawdb.IsShardBlockCommitted(env.db, gotHead.Hash())
+		if err != nil || !committed {
+			t.Errorf("announced an uncommitted block: %v", err)
+		}
+		return nil
+	}
+	client.report = func(context.Context, *types.Header, *uint256.Int) error {
+		nextRoot := newRoot(env.rootGenesis, 1)
+		if switched, err := s.AddRootBlock(nextRoot); err != nil || !switched {
+			t.Fatalf("root update failed: %t, %v", switched, err)
+		}
+		if s.CurrentBlock().Hash() != blocks[1].Hash() {
+			t.Fatal("backfill did not become the canonical head")
+		}
+		// Reproduce a delayed send after the snapshot was captured: backfill has
+		// advanced the tips but is still waiting for its header acknowledgement.
+		s.broadcastNewTip(root, head)
+		return nil
+	}
+	if err := s.AddShardBlockForRootSync(t.Context(), blocks[1]); err != nil {
+		t.Fatal(err)
+	}
+	if announcements != 1 {
+		t.Fatalf("got %d announcements; backfill must not announce its own tip", announcements)
 	}
 }

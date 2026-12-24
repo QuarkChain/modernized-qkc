@@ -17,6 +17,7 @@
 package p2pnet
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -31,16 +32,18 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
-	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
+	"github.com/stretchr/testify/require"
 )
 
 var _ root.P2PClient = (*Service)(nil)
 
 type serviceTestBackend struct {
+	testutil.PeerBackendAdapter
 	ctx                context.Context
 	cancel             context.CancelFunc
 	ready              atomic.Bool
@@ -50,6 +53,7 @@ type serviceTestBackend struct {
 	peerClosed         func(uint64)
 	createVirtualConn  func(uint64) error
 	destroyVirtualConn func(uint64) error
+	forwardToSlave     func(*big.Int, *wire.ClusterFrame) error
 	getRootBlocks      func(uint64, []common.Hash) ([]*qkctypes.RootBlock, error)
 }
 
@@ -88,13 +92,16 @@ func (backend *serviceTestBackend) DestroyVirtualConn(peerID uint64) error {
 	return nil
 }
 
-func (backend *serviceTestBackend) GetRootHeaders(uint64, common.Hash, *big.Int, uint32, uint32, bool) (*qkcnet.RootHeadersResult, error) {
-	return nil, errors.New("unexpected root header request")
+func (backend *serviceTestBackend) ForwardToSlave(chainID *big.Int, frame *wire.ClusterFrame) error {
+	if backend.forwardToSlave != nil {
+		return backend.forwardToSlave(chainID, frame)
+	}
+	return backend.PeerBackendAdapter.ForwardToSlave(chainID, frame)
 }
 
 func (backend *serviceTestBackend) GetRootBlocks(source uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
 	if backend.getRootBlocks == nil {
-		return nil, errors.New("unexpected root block request")
+		return backend.PeerBackendAdapter.GetRootBlocks(source, hashes)
 	}
 	return backend.getRootBlocks(source, hashes)
 }
@@ -108,7 +115,7 @@ func newTestService(t *testing.T) (*Service, *serviceTestBackend) {
 	backend.newTip = func(uint64, *qkctypes.RootBlockHeader) error { return nil }
 	service, err := NewService(ServiceConfig{
 		NetworkID: 42, GenesisHash: common.Hash{1},
-	})
+	}, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,9 +123,6 @@ func newTestService(t *testing.T) (*Service, *serviceTestBackend) {
 		backend.cancel()
 		service.Close()
 	})
-	if err := service.BindBackend(backend); err != nil {
-		t.Fatal(err)
-	}
 	return service, backend
 }
 
@@ -155,6 +159,93 @@ func replyServiceHello(t *testing.T, remote *p2p.MsgPipeRW, hello wire.HelloComm
 	}
 }
 
+func TestServiceForwardsShardFrames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, backend := newTestService(t)
+		forwarded := make(chan *wire.ClusterFrame, 1)
+		backend.forwardToSlave = func(chainID *big.Int, frame *wire.ClusterFrame) error {
+			if chainID.Cmp(big.NewInt(3)) != 0 {
+				t.Errorf("incorrect destination chain: %v", chainID)
+			}
+			forwarded <- frame
+			return nil
+		}
+		remote, _ := startServicePeer(t, service, enode.ID{31: 2})
+		replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
+		synctest.Wait()
+		transport := &Transport{rw: remote}
+		for _, opcode := range []wire.CommandOp{wire.CommandOpNewTransactions, wire.CommandOpGetShardHeadersRequest, wire.CommandOpGetShardHeadersResponse} {
+			original := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(opcode), RPCID: 123, Payload: []byte{1, 2, 3}}
+			if opcode == wire.CommandOpNewTransactions {
+				original.RPCID = 0
+			}
+			if err := transport.WriteFrame(original); err != nil {
+				t.Fatal(err)
+			}
+			got := <-forwarded
+			if got.ClusterPeerID != 2 || got.Opcode != original.Opcode || got.RPCID != original.RPCID || !bytes.Equal(got.Payload, original.Payload) {
+				t.Fatalf("altered shard frame: %+v", got)
+			}
+			result := make(chan error, 1)
+			go func() { result <- service.ForwardToPeer(2, original) }()
+			value, err := transport.ReadFrame()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-result; err != nil {
+				t.Fatal(err)
+			}
+			reply := value.(*wire.P2PFrame)
+			if reply.ChainID.Cmp(original.ChainID) != 0 || reply.Opcode != original.Opcode || reply.RPCID != original.RPCID || !bytes.Equal(reply.Payload, original.Payload) {
+				t.Fatalf("altered peer frame: %+v", reply)
+			}
+		}
+		if err := service.ForwardToPeer(99, &wire.P2PFrame{ChainID: big.NewInt(3)}); err == nil {
+			t.Fatal("accepted unknown peer")
+		}
+		if err := service.ForwardToPeer(2, nil); err == nil {
+			t.Fatal("accepted nil frame")
+		}
+	})
+}
+
+func TestServiceSlowPeerDoesNotBlockForwarding(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, _ := newTestService(t)
+		slow, slowDone := startServicePeer(t, service, enode.ID{31: 2})
+		replyServiceHello(t, slow, readServiceHello(t, slow), new(qkctypes.RootBlockHeader))
+		healthy, _ := startServicePeer(t, service, enode.ID{31: 3})
+		replyServiceHello(t, healthy, readServiceHello(t, healthy), new(qkctypes.RootBlockHeader))
+		synctest.Wait()
+		frame := &wire.P2PFrame{ChainID: big.NewInt(3), Opcode: byte(wire.CommandOpNewTransactions)}
+		if err := service.ForwardToPeer(2, frame); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if err := service.ForwardToPeer(3, frame); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&Transport{rw: healthy}).ReadFrame(); err != nil {
+			t.Fatal(err)
+		}
+		for range maxQueuedPeerFrames - 1 {
+			if err := service.ForwardToPeer(2, frame); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := service.ForwardToPeer(2, frame); !errors.Is(err, errPeerQueueFull) {
+			t.Fatalf("overflow returned %v", err)
+		}
+		await(t, slowDone)
+		if err := service.ForwardToPeer(3, frame); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&Transport{rw: healthy}).ReadFrame(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func serviceHelloReply(t *testing.T, hello wire.HelloCommand, tip *qkctypes.RootBlockHeader) *wire.P2PFrame {
 	t.Helper()
 	header, err := tip.MarshalSSZ()
@@ -175,39 +266,13 @@ func countServicePeers(service *Service) int {
 	return len(service.peers)
 }
 
-func TestServiceBindBackend(t *testing.T) {
-	service, err := NewService(ServiceConfig{})
-	if err != nil {
-		t.Fatal(err)
+func TestServiceRequiresBackend(t *testing.T) {
+	if _, err := NewService(ServiceConfig{}, nil); err == nil {
+		t.Fatal("accepted nil backend")
 	}
-	t.Cleanup(func() { service.Close() })
-	if err := service.BindBackend(nil); err == nil {
-		t.Fatal("service accepted a nil backend")
-	}
-	backend := new(serviceTestBackend)
-	if err := service.BindBackend(backend); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.BindBackend(new(serviceTestBackend)); err == nil {
-		t.Fatal("service accepted a second backend")
-	}
+	service, backend := newTestService(t)
 	if service.backend != backend {
-		t.Fatal("second binding replaced the first backend")
-	}
-}
-
-func TestServiceRejectsPeerWithoutBackend(t *testing.T) {
-	service, err := NewService(ServiceConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { service.Close() })
-	_, done := startServicePeer(t, service, enode.ID{31: 2})
-	if err := await(t, done); err == nil {
-		t.Fatal("protocol accepted a peer without a backend")
-	}
-	if count := countServicePeers(service); count != 0 {
-		t.Fatalf("service without a backend registered %d peers", count)
+		t.Fatal("constructor did not retain backend")
 	}
 }
 
@@ -252,7 +317,7 @@ func TestServiceAdvertisesCurrentRootTip(t *testing.T) {
 		return nil
 	}
 	id := enode.ID{0: 0x99, 23: 0xaa, 24: 0x10, 31: 0x42}
-	const clusterPeerID = 0x1000000000000042
+	const clusterPeerID uint64 = 0x1000000000000042
 	for _, height := range []uint32{12, 13} {
 		backend.tip.Store(&qkctypes.RootBlockHeader{Number: height})
 		remote, done := startServicePeer(t, service, id)
@@ -297,6 +362,31 @@ func TestServiceAdvertisesCurrentRootTip(t *testing.T) {
 			t.Fatal("client accepted a disconnected peer")
 		}
 	}
+}
+
+func TestServicePeerInfo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, backend := newTestService(t)
+		hello, accept := context.WithCancel(t.Context())
+		defer accept()
+		backend.newTip = func(uint64, *qkctypes.RootBlockHeader) error {
+			<-hello.Done()
+			return nil
+		}
+		id := enode.ID{31: 2}
+		remote, _ := startServicePeer(t, service, id)
+		getInfo := service.Protocols()[0].PeerInfo
+		tip := &qkctypes.RootBlockHeader{Number: 7}
+		require.Nil(t, getInfo(id))
+		replyServiceHello(t, remote, readServiceHello(t, remote), tip)
+		synctest.Wait()
+		require.Equal(t, peerInfo{Status: "connected"}, getInfo(id))
+
+		accept()
+		synctest.Wait()
+		require.Equal(t, peerInfo{Status: "ready"}, getInfo(id))
+		require.Nil(t, getInfo(enode.ID{0: 1, 31: 2}))
+	})
 }
 
 func TestServiceRejectsUnavailableClusterPeerID(t *testing.T) {
@@ -674,8 +764,13 @@ func TestServiceBroadcastRejectsInvalidInputAndClosedService(t *testing.T) {
 	}
 }
 
-func TestServiceDisconnectsPeerWhenShardRoutingUnavailable(t *testing.T) {
-	service, _ := newTestService(t)
+func TestServiceDisconnectsPeerWhenShardForwardingFails(t *testing.T) {
+	service, backend := newTestService(t)
+	var calls atomic.Int32
+	backend.forwardToSlave = func(*big.Int, *wire.ClusterFrame) error {
+		calls.Add(1)
+		return errors.New("shard forwarding failed")
+	}
 	id := enode.ID{31: 2}
 	remote, done := startServicePeer(t, service, id)
 	replyServiceHello(t, remote, readServiceHello(t, remote), new(qkctypes.RootBlockHeader))
@@ -691,6 +786,9 @@ func TestServiceDisconnectsPeerWhenShardRoutingUnavailable(t *testing.T) {
 	}
 	if err := await(t, done); !errors.Is(err, io.EOF) {
 		t.Fatalf("peer returned %v, want EOF after receiving a shard frame", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("ForwardToSlave called %d times, want 1", got)
 	}
 	if count := countServicePeers(service); count != 0 {
 		t.Fatalf("service kept %d peers after disconnect", count)
@@ -905,6 +1003,9 @@ func TestServiceVirtualConnACKWait(t *testing.T) {
 					if countServicePeers(service) != 1 {
 						t.Fatal("peer ID released while waiting for ACK")
 					}
+					if operation == "destroy" {
+						require.Nil(t, service.peerInfo(id), "closed peer is still awaiting its destroy ACK")
+					}
 					if finish == "close" {
 						backend.cancel()
 						if err := service.Close(); err != nil {
@@ -962,6 +1063,10 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 		sendRaw(t, remote, byte(wire.CommandOpGetRootBlocksRequest), 1, &wire.GetRootBlocksRequest{})
 		await(t, entered)
 		remote.Close()
+		// The reader is in the handler, so detect the disconnect on a write.
+		if _, err := service.SendGetRootBlocks(t.Context(), 2, nil); !errors.Is(err, conn.ErrConnectionClosed) {
+			t.Fatalf("send after disconnect: %v, want connection closed", err)
+		}
 		synctest.Wait()
 
 		select {
@@ -1017,156 +1122,137 @@ func TestServiceCloseWaitsForDisconnectedPeerHandlers(t *testing.T) {
 }
 
 func TestServiceDiscoveryOverGeth(t *testing.T) {
-	for _, discovery := range []struct {
-		name string
-		v4   bool
-		v5   bool
-	}{
-		{name: "discv4", v4: true},
-		{name: "discv5", v5: true},
-	} {
-		t.Run(discovery.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-			defer cancel()
-			bootstrap, err := node.New(&node.Config{
-				Name: "qkc-bootstrap",
-				P2P: p2p.Config{
-					DiscAddr: "127.0.0.1:0", NoDial: true,
-					DiscoveryV4: discovery.v4, DiscoveryV5: discovery.v5,
-				},
-			})
+	t.Run("discv5", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		bootstrap, err := node.New(&node.Config{
+			Name: "qkc-bootstrap",
+			P2P: p2p.Config{
+				DiscAddr: "127.0.0.1:0", NoDial: true,
+				DiscoveryV5: true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { bootstrap.Close() })
+		if err := bootstrap.Start(); err != nil {
+			t.Fatal(err)
+		}
+		seed := bootstrap.Server().Self()
+		if seed.UDP() == 0 || seed.TCP() != 0 {
+			t.Fatalf("bootstrap must advertise only a UDP endpoint: %v", seed)
+		}
+
+		type announcement struct {
+			source uint64
+			tip    *qkctypes.RootBlockHeader
+		}
+		tips := [2]chan announcement{make(chan announcement, 2), make(chan announcement, 2)}
+		headers := [2]*qkctypes.RootBlockHeader{{Number: 1}, {Number: 2}}
+		want := qkctypes.NewRootBlockWithHeader(&qkctypes.RootBlockHeader{Number: 7})
+		var stacks [2]*node.Node
+		var services [2]*Service
+		for index := range stacks {
+			// TCP and UDP have different available port ranges on Windows.
+			network := p2p.Config{
+				ListenAddr: "127.0.0.1:0", DiscAddr: "127.0.0.1:0", MaxPeers: 2,
+				DiscoveryV5: true, BootstrapNodesV5: []*enode.Node{seed},
+				// Avoid simultaneous outbound connections being rejected as duplicates.
+				NoDial: index == 0,
+			}
+			stack, err := node.New(&node.Config{Name: fmt.Sprint("qkc-discovery-", index), P2P: network})
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { bootstrap.Close() })
-			if err := bootstrap.Start(); err != nil {
+			t.Cleanup(func() { stack.Close() })
+			backend := &serviceTestBackend{
+				newTip: func(source uint64, tip *qkctypes.RootBlockHeader) error {
+					select {
+					case tips[index] <- announcement{source: source, tip: tip}:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				},
+				getRootBlocks: func(_ uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
+					if len(hashes) != 1 || hashes[0] != want.Hash() {
+						return nil, fmt.Errorf("unexpected block hashes %v", hashes)
+					}
+					return []*qkctypes.RootBlock{want}, nil
+				},
+			}
+			backend.ready.Store(true)
+			backend.tip.Store(headers[index])
+			service, err := NewService(ServiceConfig{NetworkID: 42, GenesisHash: common.Hash{1}}, backend)
+			if err != nil {
 				t.Fatal(err)
 			}
-			seed := bootstrap.Server().Self()
-			if seed.UDP() == 0 || seed.TCP() != 0 {
-				t.Fatalf("bootstrap must advertise only a UDP endpoint: %v", seed)
-			}
-
-			type announcement struct {
-				source uint64
-				tip    *qkctypes.RootBlockHeader
-			}
-			tips := [2]chan announcement{make(chan announcement, 2), make(chan announcement, 2)}
-			headers := [2]*qkctypes.RootBlockHeader{{Number: 1}, {Number: 2}}
-			want := qkctypes.NewRootBlockWithHeader(&qkctypes.RootBlockHeader{Number: 7})
-			var stacks [2]*node.Node
-			var services [2]*Service
-			for index := range stacks {
-				// TCP and UDP have different available port ranges on Windows.
-				network := p2p.Config{
-					ListenAddr: "127.0.0.1:0", DiscAddr: "127.0.0.1:0", MaxPeers: 2,
-					DiscoveryV4: discovery.v4, DiscoveryV5: discovery.v5,
-				}
-				if discovery.v4 {
-					network.BootstrapNodes = []*enode.Node{seed}
-				}
-				if discovery.v5 {
-					network.BootstrapNodesV5 = []*enode.Node{seed}
-				}
-				stack, err := node.New(&node.Config{Name: fmt.Sprint("qkc-discovery-", index), P2P: network})
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { stack.Close() })
-				backend := &serviceTestBackend{
-					newTip: func(source uint64, tip *qkctypes.RootBlockHeader) error {
-						select {
-						case tips[index] <- announcement{source: source, tip: tip}:
-							return nil
-						case <-ctx.Done():
-							return ctx.Err()
-						}
-					},
-					getRootBlocks: func(_ uint64, hashes []common.Hash) ([]*qkctypes.RootBlock, error) {
-						if len(hashes) != 1 || hashes[0] != want.Hash() {
-							return nil, fmt.Errorf("unexpected block hashes %v", hashes)
-						}
-						return []*qkctypes.RootBlock{want}, nil
-					},
-				}
-				backend.ready.Store(true)
-				backend.tip.Store(headers[index])
-				service, err := NewService(ServiceConfig{NetworkID: 42, GenesisHash: common.Hash{1}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { service.Close() })
-				if err := service.BindBackend(backend); err != nil {
-					t.Fatal(err)
-				}
-				stack.RegisterProtocols(service.Protocols())
-				if err := stack.Start(); err != nil {
-					t.Fatal(err)
-				}
-				stacks[index], services[index] = stack, service
-				if index == 0 && discovery.v4 {
-					firstID := stack.Server().Self().ID()
-					bootstrapReady := func() bool {
-						for _, bucket := range bootstrap.Server().DiscoveryV4().TableBuckets() {
-							for _, entry := range bucket {
-								if entry.Node.ID() == firstID && entry.Live {
-									return true
-								}
-							}
-						}
-						return false
-					}
-					ticker := time.NewTicker(10 * time.Millisecond)
-					defer ticker.Stop()
-					for !bootstrapReady() {
-						select {
-						case <-ticker.C:
-						case <-ctx.Done():
-							t.Fatalf("bootstrap did not validate the first discv4 node: %v", ctx.Err())
-						}
-					}
-				}
-			}
-
-			receiveTip := func(index int) announcement {
-				select {
-				case tip := <-tips[index]:
-					return tip
-				case <-ctx.Done():
-					t.Fatalf("node %d did not receive a tip through discovered peer: %v", index, ctx.Err())
-					return announcement{}
-				}
-			}
-			var peerIDs [2]uint64
-			for index, service := range services {
-				hello := receiveTip(index)
-				remote := stacks[1-index].Server().Self()
-				peer, err := service.peerForSend(hello.source)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if peer.ID() != remote.ID() || hello.tip.Hash() != headers[1-index].Hash() {
-					t.Fatalf("node %d admitted an unexpected peer or HELLO tip", index)
-				}
-				peerIDs[index] = hello.source
-				blocks, err := service.SendGetRootBlocks(ctx, hello.source, []common.Hash{want.Hash()})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(blocks) != 1 || blocks[0].Hash() != want.Hash() {
-					t.Fatalf("node %d received unexpected root blocks: %v", index, blocks)
-				}
-			}
-			announced := &qkctypes.RootBlockHeader{Number: 20}
-			announced.TotalDifficulty.SetUint64(20)
-			if err := services[0].BroadcastNewTip(announced); err != nil {
+			t.Cleanup(func() { service.Close() })
+			stack.RegisterProtocols(service.Protocols())
+			if err := stack.Start(); err != nil {
 				t.Fatal(err)
 			}
-			if got := receiveTip(1); got.source != peerIDs[1] || got.tip.Hash() != announced.Hash() {
-				t.Fatalf("unexpected broadcast from discovered peer: %+v", got)
+			stacks[index], services[index] = stack, service
+		}
+		// Ask the bootstrap for node 0's distance until it has validated the node.
+		// Geth's dialer can then find it in node 1's table on any random lookup.
+		firstID := stacks[0].Server().Self().ID()
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for stacks[1].Server().DiscoveryV5().ResolveNodeId(firstID) == nil {
+			select {
+			case <-ticker.C:
+			case <-ctx.Done():
+				t.Fatalf("node 1 did not discover node 0 through bootstrap: %v", ctx.Err())
 			}
-		})
-	}
+		}
+
+		receiveTip := func(index int) announcement {
+			select {
+			case tip := <-tips[index]:
+				return tip
+			case <-ctx.Done():
+				t.Fatalf("node %d did not receive a tip through discovered peer: %v", index, ctx.Err())
+				return announcement{}
+			}
+		}
+		var peerIDs [2]uint64
+		for index, service := range services {
+			hello := receiveTip(index)
+			remote := stacks[1-index].Server().Self()
+			peer, err := service.peerForSend(hello.source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if peer.ID() != remote.ID() || hello.tip.Hash() != headers[1-index].Hash() {
+				t.Fatalf("node %d admitted an unexpected peer or HELLO tip", index)
+			}
+			peerIDs[index] = hello.source
+			blocks, err := service.SendGetRootBlocks(ctx, hello.source, []common.Hash{want.Hash()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(blocks) != 1 || blocks[0].Hash() != want.Hash() {
+				t.Fatalf("node %d received unexpected root blocks: %v", index, blocks)
+			}
+		}
+		announced := &qkctypes.RootBlockHeader{Number: 20}
+		announced.TotalDifficulty.SetUint64(20)
+		if err := services[0].BroadcastNewTip(announced); err != nil {
+			t.Fatal(err)
+		}
+		if got := receiveTip(1); got.source != peerIDs[1] || got.tip.Hash() != announced.Hash() {
+			t.Fatalf("unexpected broadcast from discovered peer: %+v", got)
+		}
+		admin := stacks[1].Attach()
+		defer admin.Close()
+		var peers []p2p.PeerInfo
+		require.NoError(t, admin.CallContext(ctx, &peers, "admin_peers"))
+		require.Len(t, peers, 1)
+		info, _ := peers[0].Protocols["qkc"].(map[string]any)
+		require.Equal(t, map[string]any{"status": "ready"}, info)
+	})
 }
 
 func TestServiceRootRPCOverGeth(t *testing.T) {
@@ -1213,14 +1299,11 @@ func TestServiceRootRPCOverGeth(t *testing.T) {
 		service, err := NewService(ServiceConfig{
 			NetworkID:   42,
 			GenesisHash: common.Hash{1},
-		})
+		}, backend)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { service.Close() })
-		if err := service.BindBackend(backend); err != nil {
-			t.Fatal(err)
-		}
 		stack.RegisterProtocols(service.Protocols())
 		if err := stack.Start(); err != nil {
 			t.Fatal(err)

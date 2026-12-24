@@ -25,6 +25,7 @@ import (
 	"math/big"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -40,12 +42,37 @@ import (
 )
 
 type masterTestHandler struct {
-	roots  chan *types.RootBlock
-	addErr error
-	pool   *XshardConnManager
+	testutil.MasterHandlerAdapter
+	roots    chan *types.RootBlock
+	addErr   error
+	syncErr  error
+	addCalls atomic.Int32
+}
+
+func (h *masterTestHandler) SyncShardBlocks([]common.Hash, uint64) error {
+	return h.syncErr
+}
+
+func TestHandleSyncShardBlocksErrors(t *testing.T) {
+	localErr := errors.New("local sync failure")
+	for _, handlerErr := range []error{nil, &wire.RemoteError{Code: 17}, localErr} {
+		mc, _, _ := masterTestPair(t, &masterTestHandler{syncErr: handlerErr}, 0, big.NewInt(1))
+		response, err := mc.handleSyncShardBlocks(&wire.SyncShardBlocksRequest{ClusterPeerID: 42})
+		if handlerErr == localErr {
+			if !errors.Is(err, localErr) || response != nil {
+				t.Fatalf("expected fatal local error, got %v, %v", response, err)
+			}
+			continue
+		}
+		code, _ := wire.ErrorCode(handlerErr)
+		if err != nil || response.(*wire.SyncShardBlocksResponse).ErrorCode != code {
+			t.Fatalf("expected response code %d, got %v, %v", code, response, err)
+		}
+	}
 }
 
 type testMasterCommHandler struct {
+	testutil.MasterCommHandlerAdapter
 	dialToSlave func(context.Context, qkcnet.SlaveInfo) error
 }
 
@@ -53,14 +80,19 @@ func (handler testMasterCommHandler) DialToSlave(ctx context.Context, info qkcne
 	if handler.dialToSlave != nil {
 		return handler.dialToSlave(ctx, info)
 	}
+	return handler.MasterCommHandlerAdapter.DialToSlave(ctx, info)
+}
+
+func (h *masterTestHandler) CreateShards(root *types.RootBlock) error {
+	if h.roots == nil {
+		return h.MasterHandlerAdapter.CreateShards(root)
+	}
+	h.roots <- root
 	return nil
 }
 
-func (testMasterCommHandler) CreateVirtualConn(uint64) error { return nil }
-func (testMasterCommHandler) DestroyVirtualConn(uint64)      {}
-
-func (h *masterTestHandler) CreateShards(root *types.RootBlock) error { h.roots <- root; return nil }
 func (h *masterTestHandler) AddRootBlock(req *types.RootBlock) error {
+	h.addCalls.Add(1)
 	if h.addErr != nil {
 		return h.addErr
 	}
@@ -79,7 +111,6 @@ func masterTestPair(t *testing.T, h *masterTestHandler, headerCode uint32, chain
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.pool = pool
 	a, b := net.Pipe()
 	mc, err := NewMasterConn(MasterConnConfig{
 		Conn: a, LocalChainID: chainID, Handler: h,
@@ -93,7 +124,7 @@ func masterTestPair(t *testing.T, h *masterTestHandler, headerCode uint32, chain
 		t.Fatal(err)
 	}
 	remote := conn.NewBaseConn(conn.Config{Transport: transport,
-		Serializers: conn.ClusterSerializers(), Handlers: map[byte]conn.TypedHandler{byte(wire.ClusterOpAddShardBlockHeaderRequest): func(wire.SSZMessage) (wire.SSZMessage, error) {
+		Serializers: conn.ClusterSerializers(), NonRPCOps: conn.ClusterNonRPCOps(), Handlers: map[byte]conn.TypedHandler{byte(wire.ClusterOpAddShardBlockHeaderRequest): func(wire.SSZMessage) (wire.SSZMessage, error) {
 			return &wire.AddShardBlockHeaderResponse{ErrorCode: headerCode}, nil
 		}}})
 	mc.Start()
@@ -219,15 +250,19 @@ func TestMasterConnRPC(t *testing.T) {
 }
 
 func TestMasterConnHandlerErrorClosesConnection(t *testing.T) {
-	mc, remote, _ := masterTestPair(t, &masterTestHandler{addErr: errors.New("failure")}, 0, big.NewInt(1))
+	handler := &masterTestHandler{addErr: errors.New("failure")}
+	mc, remote, _ := masterTestPair(t, handler, 0, big.NewInt(1))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	rootData, marshalErr := types.NewRootBlockWithHeader(&types.RootBlockHeader{}).MarshalSSZ()
 	if marshalErr != nil {
 		t.Fatal(marshalErr)
 	}
-	if _, err := remote.SendRPC(ctx, byte(wire.ClusterOpAddRootBlockRequest), &wire.AddRootBlockRequest{RootBlock: rootData}); err == nil {
-		t.Fatal("expected handler error")
+	if _, err := remote.SendRPC(ctx, byte(wire.ClusterOpAddRootBlockRequest), &wire.AddRootBlockRequest{RootBlock: rootData}); !errors.Is(err, conn.ErrConnectionClosed) {
+		t.Fatalf("expected connection closure, got %v", err)
+	}
+	if got := handler.addCalls.Load(); got != 1 {
+		t.Fatalf("AddRootBlock called %d times, want 1", got)
 	}
 	select {
 	case <-mc.WaitUntilClosed():

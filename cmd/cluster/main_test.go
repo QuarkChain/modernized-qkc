@@ -23,12 +23,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -45,32 +43,9 @@ import (
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/qkc/config"
 	"github.com/ethereum/go-ethereum/qkc/rawdb"
+	clustertest "github.com/ethereum/go-ethereum/qkc/test"
 	"github.com/ethereum/go-ethereum/rpc"
 )
-
-func init() {
-	reexec.Register("cluster-test-watchdog", func() {
-		// The watchdog leads the cluster's process group. Keep it alive when
-		// the test sends Ctrl-C to that group.
-		signal.Ignore(os.Interrupt)
-		_, _ = os.Stdout.Write([]byte{1})
-		_, _ = io.Copy(io.Discard, os.Stdin)
-		// EOF means the test finished or died. Kill any remaining processes,
-		// including this watchdog, while the group still belongs to us.
-		_ = syscall.Kill(-os.Getpid(), syscall.SIGKILL)
-	})
-	reexec.Register("cluster-test-launcher", func() {
-		// The group is joined before this check. If the test died while this
-		// process was being started, the watchdog may have already signaled it.
-		if strconv.Itoa(os.Getppid()) != os.Args[1] {
-			os.Exit(1)
-		}
-		if err := syscall.Exec(os.Args[2], os.Args[2:], os.Environ()); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	})
-}
 
 func TestMain(m *testing.M) {
 	if !reexec.Init() {
@@ -121,65 +96,15 @@ Private Keys
 	}
 }
 
-// startTestCluster starts cmd in a group that is cleaned up even if the test
-// process dies before its defers can run. Call the returned function to close
-// the lifetime pipe and wait for the watchdog.
-func startTestCluster(t *testing.T, cmd *exec.Cmd) func() {
-	t.Helper()
-	readEnd, writeEnd, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer readEnd.Close()
-	watchdog := exec.Command(reexec.Self())
-	watchdog.Args[0] = "cluster-test-watchdog"
-	watchdog.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	watchdog.Stdin = readEnd
-	ready, err := watchdog.StdoutPipe()
-	if err != nil {
-		writeEnd.Close()
-		t.Fatal(err)
-	}
-	if err := watchdog.Start(); err != nil {
-		writeEnd.Close()
-		t.Fatal(err)
-	}
-	stop := func() {
-		writeEnd.Close()
-		_ = watchdog.Wait()
-	}
-	var ack [1]byte
-	if _, err := io.ReadFull(ready, ack[:]); err != nil {
-		stop()
-		t.Fatalf("start cluster watchdog: %v", err)
-	}
-	group := watchdog.Process.Pid
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
-	cmd.Args = append([]string{"cluster-test-launcher", strconv.Itoa(os.Getpid()), cmd.Path}, cmd.Args[1:]...)
-	cmd.Path = reexec.Self()
-	if cmd.Cancel != nil {
-		cmd.Cancel = func() error {
-			return syscall.Kill(-group, syscall.SIGKILL)
-		}
-	}
-	if err := cmd.Start(); err != nil {
-		stop()
-		t.Fatal(err)
-	}
-	return stop
-}
-
-func TestClusterDevnetRestart(t *testing.T) {
+func TestClusterRestart(t *testing.T) {
 	t.Setenv("GETH_NETWORKID", "99")
 	binDir := t.TempDir()
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binDir+string(os.PathSeparator), "./cmd/cluster", "./cmd/geth")
-	build.Dir = filepath.Join("..", "..")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build cluster and geth: %v\n%s", err, output)
+	executable, err := clustertest.Build(t.Context(), "../..", binDir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	executable := filepath.Join(binDir, "cluster")
 	dir := t.TempDir()
-	configDir := filepath.Join("qkc", "config", "devnet")
+	devDir := filepath.Join("qkc", "config", "dev")
 	type nodeConfig struct {
 		file, ipc            string
 		privatePort, rpcPort int
@@ -189,20 +114,20 @@ func TestClusterDevnetRestart(t *testing.T) {
 		{"slave-110001.toml", "qkc-shard-110001.ipc", 38000, 18545},
 		{"slave-110002.toml", "qkc-shard-110002.ipc", 38001, 18546},
 	}
-	ports := reserveClusterPorts(t, 2*len(configs)+1)
+	ports := clustertest.ReservePorts(t, 2*len(configs)+1)
 	endpoints := make([]string, len(configs))
 	for i := range configs {
 		endpoints[i] = fmt.Sprintf("http://127.0.0.1:%d", ports[2*i+1])
 	}
 	shortIntervals := strings.NewReplacer("SimulatedBlockTime = 10", "SimulatedBlockTime = 2", "SimulatedBlockTime = 3", "SimulatedBlockTime = 1")
-	for _, preset := range []string{"devnet", "dev"} {
-		path := filepath.Join("qkc", "config", preset)
-		dest := filepath.Join(dir, path)
+	writeConfigs := func(t *testing.T, configDir string, localMining bool) string {
+		t.Helper()
+		dest := filepath.Join(dir, configDir)
 		if err := os.MkdirAll(dest, 0700); err != nil {
 			t.Fatal(err)
 		}
 		for i, cfg := range configs {
-			original, err := os.ReadFile(filepath.Join("..", "..", path, cfg.file))
+			original, err := os.ReadFile(filepath.Join("..", "..", devDir, cfg.file))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -212,55 +137,55 @@ func TestClusterDevnetRestart(t *testing.T) {
 				fmt.Sprintf("IPCPath = %q", cfg.ipc), "IPCPath = \"\"",
 			)
 			contents := replacer.Replace(string(original))
-			if preset == "devnet" {
-				contents = strings.Replace(contents, "ListenAddr = \":30303\"", "ListenAddr = \"\"\nNoDial = true", 1)
-			} else {
+			if configDir == devDir {
 				contents = strings.Replace(contents, "HTTPModules = [", "HTTPModules = [\"admin\", ", 1)
+			} else {
+				nodeDir := filepath.Join(configDir, strings.TrimSuffix(cfg.file, ".toml"))
+				contents = strings.Replace(contents, `DataDir = ""`, fmt.Sprintf("DataDir = %q", nodeDir), 1)
+			}
+			if localMining {
 				contents = shortIntervals.Replace(contents)
+			} else {
+				contents = strings.Replace(contents, "StartLocalMining = true", "StartLocalMining = false", 1)
+				if cfg.file == "slave-110001.toml" {
+					contents = strings.Replace(contents, "POW_SIMULATE", "POW_ETHASH", 1)
+				}
 			}
 			if err := os.WriteFile(filepath.Join(dest, cfg.file), []byte(contents), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
+		return filepath.Join(configDir, "master.toml")
 	}
-	masterPath := filepath.Join(dir, configDir, "master.toml")
+	stop := func(p *os.Process, _ []int) error { return p.Signal(syscall.SIGTERM) }
 	t.Run("dev", func(t *testing.T) {
-		stop := func(p *os.Process, _ []int) error { return p.Signal(syscall.SIGTERM) }
+		writeConfigs(t, devDir, true)
 		checkCluster(t, executable, dir, endpoints, 0, stop, "--dev")
-
-		devConfigDir := filepath.Join("qkc", "config", "dev")
-		for _, cfg := range configs {
-			path := filepath.Join(dir, devConfigDir, cfg.file)
-			contents, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			dataDir := filepath.Join("qkc-data", "dev", strings.TrimSuffix(cfg.file, ".toml"))
-			updated := strings.Replace(string(contents), `DataDir = ""`, fmt.Sprintf("DataDir = %q", dataDir), 1)
-			if err := os.WriteFile(path, []byte(updated), 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		devMasterPath := filepath.Join(devConfigDir, "master.toml")
+	})
+	t.Run("restart with local mining", func(t *testing.T) {
+		path := writeConfigs(t, "local", true)
 		checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
 			waitForDevConfirmations(t, endpoints[0])
 			return p.Signal(syscall.SIGTERM)
-		}, "--config", devMasterPath)
-		omitRootGenesis(t, filepath.Join(dir, devMasterPath))
-		checkCluster(t, executable, dir, endpoints, 0, stop, "--config", devMasterPath)
+		}, "--config", path)
+		omitRootGenesis(t, filepath.Join(dir, path))
+		checkCluster(t, executable, dir, endpoints, 0, stop, "--config", path)
 	})
+	relativePath := writeConfigs(t, "manual", false)
+	masterPath := filepath.Join(dir, relativePath)
 	shardHashes := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
+		t.Run("mine", func(t *testing.T) {
+			checkMine(t, masterPath, endpoints[1])
+		})
 		group, err := syscall.Getpgid(p.Pid)
 		if err != nil {
 			return err
 		}
 		return syscall.Kill(-group, syscall.SIGINT) // Terminal Ctrl-C targets the foreground group.
-	}, "--config", filepath.Join(configDir, "master.toml"))
+	}, "--config", relativePath)
 	genesis := checkStoredGenesis(t, dir, masterPath, shardHashes)
 	omitRootGenesis(t, masterPath)
-	shardHashes = checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
-		return p.Signal(syscall.SIGTERM)
-	}, "--config", masterPath)
+	shardHashes = checkCluster(t, executable, dir, endpoints, 0, stop, "--config", masterPath)
 	if restarted := checkStoredGenesis(t, dir, masterPath, shardHashes); restarted != genesis {
 		t.Fatalf("root genesis changed across restart: %s -> %s", genesis, restarted)
 	}
@@ -278,9 +203,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 			}, "--config", masterPath)
 		})
 		t.Run("restart after failures", func(t *testing.T) {
-			shardHashes := checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
-				return p.Signal(syscall.SIGTERM)
-			}, "--config", masterPath)
+			shardHashes := checkCluster(t, executable, dir, endpoints, 0, stop, "--config", masterPath)
 			if restarted := checkStoredGenesis(t, dir, masterPath, shardHashes); restarted != genesis {
 				t.Fatalf("root genesis changed after failures: %s -> %s", genesis, restarted)
 			}
@@ -299,7 +222,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 		cmd.Dir = dir
 		var output bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &output, &output
-		defer startTestCluster(t, cmd)()
+		defer clustertest.Start(t, cmd)()
 		if err := cmd.Wait(); err == nil || ctx.Err() != nil || !strings.Contains(output.String(), "address already in use") {
 			t.Fatalf("expected a slave bind failure: %v\n%s", err, &output)
 		}
@@ -332,7 +255,7 @@ func TestClusterDevnetRestart(t *testing.T) {
 		cmd.Dir = dir
 		var output bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &output, &output
-		defer startTestCluster(t, cmd)()
+		defer clustertest.Start(t, cmd)()
 		var exitErr *exec.ExitError
 		if err := cmd.Wait(); !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || ctx.Err() != nil {
 			t.Fatalf("expected launcher to exit on slave startup failure: %v\n%s", err, &output)
@@ -380,7 +303,7 @@ exec "$QKC_TEST_GETH" "$@"
 		defer cancel()
 		cmd := exec.CommandContext(ctx, filepath.Join(bin, "cluster"), "--config", masterPath)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = dir, logfile, logfile
-		defer startTestCluster(t, cmd)()
+		defer clustertest.Start(t, cmd)()
 		defer func() {
 			if cmd.ProcessState == nil {
 				cmd.Process.Kill()
@@ -494,30 +417,8 @@ exec "$QKC_TEST_GETH" "$@"
 	})
 	t.Run("launcher killed before master connects", func(t *testing.T) {
 		shutdownWhileWaiting(t, syscall.SIGKILL, 110001)
-		checkCluster(t, executable, dir, endpoints, 0, func(p *os.Process, _ []int) error {
-			return p.Signal(syscall.SIGTERM)
-		}, "--config", masterPath)
+		checkCluster(t, executable, dir, endpoints, 0, stop, "--config", masterPath)
 	})
-}
-
-func reserveClusterPorts(t *testing.T, count int) []int {
-	t.Helper()
-	var listeners []net.Listener
-	defer func() {
-		for _, l := range listeners {
-			l.Close()
-		}
-	}()
-	var ports []int
-	for range count {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		listeners = append(listeners, l)
-		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
-	}
-	return ports
 }
 
 func checkCluster(t *testing.T, executable, dir string, endpoints []string, wantExit int, stop func(*os.Process, []int) error, flags ...string) []common.Hash {
@@ -538,7 +439,7 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 	}
 	cmd := exec.Command(executable, flags...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, output, output
-	defer startTestCluster(t, cmd)()
+	defer clustertest.Start(t, cmd)()
 	done := make(chan struct{})
 	var runErr error
 	go func() {
@@ -670,7 +571,7 @@ func checkCluster(t *testing.T, executable, dir string, endpoints []string, want
 		shardHashes = append(shardHashes, genesis.Hash)
 		// The slave rejects work until it has received its root checkpoint.
 		var work struct{ SealHash common.Hash }
-		call(endpoint, "qkc_getWork", &work, common.Address{19: byte(i + 1)})
+		call(endpoint, "shard_getWork", &work, common.Address{19: byte(i + 1)})
 		if work.SealHash == (common.Hash{}) {
 			t.Fatalf("slave %d returned empty mining work", chainID)
 		}
@@ -690,14 +591,14 @@ func omitRootGenesis(t *testing.T, masterPath string) {
 	}
 	withoutGenesis, _, found := strings.Cut(string(contents), "[Root.Genesis]")
 	if !found {
-		t.Fatal("devnet master TOML has no genesis section")
+		t.Fatal("master TOML has no genesis section")
 	}
 	if err := os.WriteFile(masterPath, []byte(withoutGenesis), 0600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// Walk canonical roots until they confirm a mined block from each devnet shard.
+// Walk canonical roots until they confirm a mined block from each dev shard.
 func waitForDevConfirmations(t *testing.T, endpoint string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
@@ -742,8 +643,8 @@ func waitForSlaveDatadirs(t *testing.T, dir string) error {
 	defer cancel()
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
-	for _, slave := range []string{"shard-110001", "shard-110002"} {
-		cfg := &node.Config{Name: "geth", DataDir: filepath.Join(dir, "qkc-data", "devnet", slave)}
+	for _, slave := range []string{"slave-110001", "slave-110002"} {
+		cfg := &node.Config{Name: "geth", DataDir: filepath.Join(dir, "manual", slave)}
 		for {
 			stack, err := node.New(cfg)
 			if err == nil {

@@ -1,20 +1,21 @@
 # QKC deployment configuration
 
-Each preset has a master TOML for the root chain and one geth TOML per shard.
+A cluster uses a master TOML for the root chain and one geth TOML per shard.
 For launch commands and RPC checks, see the
 [single-node cluster test guide](../docs/single-node-cluster-test-guide.md).
 
-## Presets
+## Dev preset
 
-| Master TOML | Shard 110001 | Shard 110002 | Automatic local mining | Chain state |
-| --- | --- | --- | --- | --- |
-| [dev/master.toml](dev/master.toml) | [POW_SIMULATE](dev/slave-110001.toml) | [POW_SIMULATE](dev/slave-110002.toml) | On | In memory |
-| [devnet/master.toml](devnet/master.toml) | [POW_ETHASH](devnet/slave-110001.toml) | [POW_SIMULATE](devnet/slave-110002.toml) | Off | Under `./qkc-data/devnet` |
+`cluster --dev` loads [the master](dev/master.toml) and shards
+[110001](dev/slave-110001.toml) and [110002](dev/slave-110002.toml).
+All three nodes mine locally with `POW_SIMULATE`, keep chain state in memory
+and disable external P2P listening, dialing and discovery. Both shards fund
+the [test accounts](#test-accounts).
 
-Both presets use `POW_SIMULATE` for the root and fund the same
-[test accounts](#test-accounts). `cluster --dev` selects
-[dev/master.toml](dev/master.toml). The dev preset disables external P2P
-listening, dialing and discovery.
+To customize the cluster, copy the three TOMLs and run
+`cluster --config <path-to-master.toml>`. See the guide for
+[persistent storage](../docs/single-node-cluster-test-guide.md#restart-with-persistent-storage)
+and [external Ethash mining](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-shard-110001).
 
 Each node has its own IPC filename. Relative `Node.DataDir` values resolve from
 the working directory. An empty value keeps chain state in memory. Set a
@@ -33,6 +34,62 @@ block's timestamp. An omitted or zero value defaults to 10 seconds for the root
 and 3 seconds for a shard. You can change both settings on restart with the
 same data directory.
 
+## External mining
+
+Mining RPCs are disabled by default. To enable them on the master or a shard,
+set `EnableMiningRPC = true` under `[Node]` in that node's TOML. The dev preset
+enables them on the master and both shards. This setting is independent of
+`StartLocalMining`.
+
+For HTTP access, include `root` in the master's `HTTPModules` or `shard` in
+the shard's `HTTPModules` under `[Node]`, as the dev preset does. For WebSocket
+access, use the same namespaces in `WSModules`.
+
+Anyone with access to the mining RPCs can choose a reward address and submit work.
+Fetch and submit work on the same node because it caches candidates in memory.
+Both `getWork` methods use `CoinbaseAddress` under `[Node]` when you omit
+`coinbase` or pass `null`. An explicit address overrides it for that request.
+The node returns JSON-RPC error `-32020` when the chain is not ready, the
+work is stale or unknown, or the candidate timestamp is too far in the future.
+Wait briefly, then request fresh work.
+
+### Root mining RPC
+
+The master opens its `root` RPC endpoint after cluster initialization.
+
+| RPC | Parameters and result |
+| --- | --- |
+| `root_getWork` | `[coinbase?]` returns `sealHash`, `number`, base `difficulty`, `time`, and `diffDivider` when a PoSW discount is available. Numbers are hex quantities. |
+| `root_submitWork` | `[sealHash, nonce, mixHash, signature?]` takes 32-byte hashes, an 8-byte nonce, and an optional 65-byte signature as hex strings. Returns `true` after local import and acknowledgements from all configured shards. |
+
+Unsigned work uses the base difficulty. An authorized signer can sign the raw
+`sealHash` and use `max(1, difficulty / diffDivider)` when a divider is present.
+
+### Shard mining RPC
+
+When upgrading, switch miners from `qkc_getWork` and `qkc_submitWork` to
+`shard_getWork` and `shard_submitWork`. Nodes no longer accept the old method
+names. Include `shard` in any custom HTTP or WebSocket module lists used for mining.
+
+| RPC | Parameters and result |
+| --- | --- |
+| `shard_getWork` | `[coinbase?]` returns `sealHash`, `number`, `difficulty`, and `time`. The difficulty already includes any PoSW discount. |
+| `shard_submitWork` | `[sealHash, nonce, mixHash]` returns `true` when the shard imports the block. Check root confirmation separately. |
+
+### CPU test client
+
+The CPU test client `cluster mine` requires `--rpc <url>`. Build the URL
+from `HTTPHost` and `HTTPPort` under `[Node]` in the target node's TOML.
+Use `--coinbase <address>` to override the node's reward address. Add
+`--loop` to keep mining until you press Ctrl-C.
+
+- To [mine a shard block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-shard-110001),
+  use the shard's RPC endpoint.
+- To [mine a root block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-the-root-chain),
+  add `--root` and use the master's RPC endpoint.
+
+For staking and signing instructions, see [Test root PoSW mining](../docs/single-node-cluster-test-guide.md#test-root-posw-mining).
+
 ## Master configuration
 
 ### Shard connections
@@ -42,14 +99,14 @@ from the master TOML's directory. Each slave's network ID must match
 `Root.NetworkID`. If `Eth.NetworkId` is zero or omitted and the shard's chain ID
 fits in a `uint64`, the loader uses that chain ID, following geth's default.
 For larger shard chain IDs, set `Eth.NetworkId` explicitly to `Root.NetworkID`.
-Both presets set `Root.NetworkID` and `Eth.NetworkId` to `110000`. The shard
+The dev preset sets `Root.NetworkID` and `Eth.NetworkId` to `110000`. The shard
 chain IDs are `110001` and `110002`.
 All shards must agree on the ordered `ChainIDs`, `RewardTaxRate` and
 `MaxBlocksPerRootBlock`.
 
 The master dials each slave at its `Node.PrivateHost` and `Node.PrivatePort`.
-Slave endpoints must be distinct and use concrete hosts. Both master presets
-enable the `root` and `web3` RPC namespaces over HTTP.
+Slave endpoints must be distinct and use concrete hosts. The dev master
+enables the `root` and `web3` RPC namespaces over HTTP.
 
 ### Root genesis
 
@@ -91,13 +148,20 @@ first startup, the slave writes its genesis block, state and chain configuration
 Keep the original TOMLs for initializing other nodes because `geth dumpconfig`
 omits genesis.
 
-`Eth.Genesis.Alloc` sets the initial account balances. Changing a genesis
-balance changes both the shard genesis hash and the R0 hash. Use fresh data directories for a cluster
-with the new allocation.
+`Eth.Genesis.Alloc` sets the initial account balances and contract code.
+Both dev shards predeploy the [EIP-2935 history contract](https://eips.ethereum.org/EIPS/eip-2935).
+Starting with block 1, each shard stores its parent block hash in the history
+contract before executing transactions.
+
+To do the same on a custom shard, copy the contract's allocation from a dev
+TOML and set `PragueTime = 0`.
+The fork setting enables the system call but does not deploy the contract.
+
+Changing the allocation changes both the shard genesis hash and the R0 hash.
 
 #### Test accounts
 
-Both presets preallocate 1,000,000 QKC (`1000000000000000000000000` base
+The dev preset preallocates 1,000,000 QKC (`1000000000000000000000000` base
 units) to each account on both shards. These private keys are public and for
 local development only. Run `build/bin/cluster dev-accounts` from the repository
 root to display the dev preset's genesis balances on each shard and the matching
@@ -119,8 +183,8 @@ genesis hash. An omitted value and an explicit `"POW_ETHASH"` are distinct
 stored configurations.
 
 QKC stores shard genesis PoW difficulty in `Mixhash` under `[Eth.Genesis]`
-as a 32-byte hex value. The separate `Difficulty` field must be zero. Devnet
-shard 110001 starts at its minimum difficulty of 1024, so its initial
+as a 32-byte hex value. The separate `Difficulty` field must be zero. In the dev
+preset, shard 110001 starts at its minimum difficulty of 1024, so its initial
 adjustment step (`parentDifficulty / 512`) is 2.
 
 ## Genesis requirements
@@ -152,10 +216,14 @@ All nodes in the same network must share `Root.NetworkID` and the root genesis h
 
 ### 1. Start a bootnode
 
-Use a QKC node as the initial discovery contact for a new network:
+To use a copy of the dev master as a bootnode, update its P2P settings.
+Set a persistent `Node.DataDir` such as `"./qkc-data/local/root"` to retain the node key.
 
 ```toml
 [Node.P2P]
+ListenAddr = ":30303"
+MaxPeers = 25
+NoDial = false
 NoDiscovery = false
 BootstrapNodesV5 = []
 NAT = "extip:<bootnode-ip>"
@@ -173,7 +241,7 @@ Once the master is running, retrieve its ENR through IPC:
 
 ```sh
 build/bin/geth attach --exec 'admin.nodeInfo.enr' \
-  ./qkc-data/devnet/root/qkc-master.ipc
+  ./qkc-data/local/root/qkc-master.ipc
 ```
 
 Adjust the IPC path to match the master configuration.
@@ -186,6 +254,9 @@ Add the bootnode ENR to the master TOML of other nodes:
 
 ```toml
 [Node.P2P]
+ListenAddr = ":30303"
+MaxPeers = 25
+NoDial = false
 NoDiscovery = false
 BootstrapNodesV5 = ["enr:<bootnode-record>"]
 ```

@@ -189,7 +189,7 @@ func TestGetCoinbaseAmount(t *testing.T) {
 					}
 					receipts := chain.GetReceiptsByHash(block.Hash())
 					for j, kind := range cases[i].kinds {
-						wantStatus := uint64(types.ReceiptStatusSuccessful)
+						wantStatus := types.ReceiptStatusSuccessful
 						if kind == "failed" {
 							wantStatus = types.ReceiptStatusFailed
 							if receipts[j].GasUsed%2 != 1 {

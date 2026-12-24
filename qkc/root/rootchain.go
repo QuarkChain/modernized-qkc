@@ -45,9 +45,6 @@ import (
 const (
 	// Match pyquarkchain's RootDb block cache.
 	blockCacheLimit = 4096
-	// MaxStaleRootBlockHeightDiff bounds both root admission and synchronization
-	// ancestry searches, matching pyquarkchain's MAX_STALE_ROOT_BLOCK_HEIGHT_DIFF.
-	MaxStaleRootBlockHeightDiff uint32 = 22500
 	// Default timeout for RootChain cluster RPCs.
 	rpcTimeout = 30 * time.Second
 )
@@ -66,8 +63,7 @@ var (
 // RootChain manages root-chain data and recovery using a caller-provided database,
 // client and consensus engine. The backend owns their lifetimes and cancels
 // backendCtx before calling Close. Configuration must match the engine and stay
-// unchanged after New. The caller must drain in-flight operations before closing
-// shared resources.
+// unchanged after New.
 // master.Backend calls Init after cluster connections are ready. Root block
 // construction and import require successful initialization.
 //
@@ -325,8 +321,8 @@ func (c *RootChain) InsertBlock(block *types.RootBlock) error {
 	}
 	// Reject stale blocks before loading, verifying or broadcasting them, even
 	// if already stored. Compare heights first to avoid unsigned underflow.
-	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > MaxStaleRootBlockHeightDiff {
-		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, MaxStaleRootBlockHeightDiff)
+	if tip := c.tip.Load().Number; tip > block.Number() && tip-block.Number() > qkc.MaxStaleRootBlockHeightDiff {
+		return fmt.Errorf("root block is too old: height %d, tip %d, maximum difference %d", block.Number(), tip, qkc.MaxStaleRootBlockHeightDiff)
 	}
 	hash := block.Hash()
 	stored, err := c.GetRootBlock(hash)
@@ -491,15 +487,13 @@ func (c *RootChain) rewriteCanonical(batch ethdb.KeyValueWriter, header *types.R
 	}
 }
 
-// Close marks the chain as stopping, then waits for Init/InsertBlock to finish and
-// prevents further calls to them. Ready becomes false immediately; initialization stays
-// recorded. It is safe to call repeatedly or concurrently.
-// The backend must cancel backendCtx and stop new requests, cancel other RPC
-// contexts and wait for masternet.Service.Stop before calling Close.
-// Stop closes cluster connections and waits for calls to finish.
-// Close waits only for Init and InsertBlock; the owner must also wait for request
-// handlers and other readers before closing the shared engine and database.
-// Context cancellation belongs to the backend; Close does not request shutdown.
+// Close makes Ready return false without clearing the initialization state.
+// It rejects new Init and InsertBlock calls and waits for any in progress.
+// Close is safe to call repeatedly or concurrently.
+//
+// The backend cancels backendCtx, stops new requests and waits for
+// masternet.Service.Stop before calling Close. Queries and work construction
+// can outlive Close, so their database reads must tolerate a closed database.
 func (c *RootChain) Close() {
 	c.closeOnce.Do(func() {
 		c.stopping.Store(true)

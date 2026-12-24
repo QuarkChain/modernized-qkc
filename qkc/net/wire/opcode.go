@@ -59,6 +59,10 @@ const (
 	ClusterOpAddXshardTxListRequest  ClusterOp = 19 + ClusterOpBase // 0x93
 	ClusterOpAddXshardTxListResponse ClusterOp = 20 + ClusterOpBase // 0x94
 
+	// Master-to-slave shard block sync.
+	ClusterOpSyncShardBlocksRequest  ClusterOp = 21 + ClusterOpBase // 0x95
+	ClusterOpSyncShardBlocksResponse ClusterOp = 22 + ClusterOpBase // 0x96
+
 	// Master-to-slave p2p virtual connection.
 	ClusterOpCreateVirtualConnRequest   ClusterOp = 25 + ClusterOpBase // 0x99
 	ClusterOpCreateVirtualConnResponse  ClusterOp = 26 + ClusterOpBase // 0x9a
@@ -68,6 +72,9 @@ const (
 	// Master-to-slave staking query.
 	ClusterOpGetRootChainStakesRequest  ClusterOp = 65 + ClusterOpBase // 0xc1
 	ClusterOpGetRootChainStakesResponse ClusterOp = 66 + ClusterOpBase // 0xc2
+
+	// Slave-to-master command requesting disconnection of the peer in its payload.
+	ClusterOpClosePeerCommand ClusterOp = 69 + ClusterOpBase // 0xc5
 )
 
 // CommandOp identifies peer command operations. They are carried in P2PFrame

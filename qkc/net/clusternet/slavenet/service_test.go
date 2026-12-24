@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -33,9 +34,11 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/params"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -49,41 +52,73 @@ var (
 )
 
 type serviceBackend struct {
-	inits    atomic.Int32
-	initErr  error
-	rootErr  error
-	roots    atomic.Int32
-	deposits chan common.Hash
-	entered  chan struct{}
-	release  chan struct{}
+	testutil.SlaveBackendAdapter
+	inits      atomic.Int32
+	initErr    error
+	rootErr    error
+	roots      atomic.Int32
+	deposits   chan common.Hash
+	entered    chan struct{}
+	release    chan struct{}
+	closed     func(uint64)
+	syncBlocks func(context.Context, []common.Hash, uint64) error
+}
+
+func (b *serviceBackend) SyncShardBlocks(ctx context.Context, hashes []common.Hash, peerID uint64) error {
+	return b.syncBlocks(ctx, hashes, peerID)
+}
+
+func TestServiceSyncShardBlocksCancelsOnMasterClose(t *testing.T) {
+	entered := make(chan struct{})
+	finished := make(chan struct{})
+	backend := &serviceBackend{syncBlocks: func(ctx context.Context, _ []common.Hash, _ uint64) error {
+		close(entered)
+		<-ctx.Done()
+		close(finished)
+		return ctx.Err()
+	}}
+	s := newTestService(t, 1, backend, func() {})
+	master := serviceMaster(t, s, nil)
+	go master.SendRPC(t.Context(), byte(wire.ClusterOpSyncShardBlocksRequest), &wire.SyncShardBlocksRequest{ClusterPeerID: 42})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sync handler did not start")
+	}
+	master.Close()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("master close did not cancel sync handler")
+	}
 }
 
 type serviceShardBackend struct {
-	*shard.Shard
+	testutil.SlaveBackendAdapter
+	shard *shard.Shard
 }
 
-func (*serviceShardBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
-	return errors.New("unexpected HandleNewTip")
+func (b *serviceShardBackend) Init(root *qkctypes.RootBlock) error {
+	return b.shard.Init(root)
 }
 
-func (*serviceShardBackend) HandleNewTransactions(uint64, types.Transactions) error {
-	return errors.New("unexpected HandleNewTransactions")
+func (b *serviceShardBackend) GetUnconfirmedHeaderList() ([]*types.Header, error) {
+	return b.shard.GetUnconfirmedHeaderList()
 }
 
-func (*serviceBackend) HandleNewTip(uint64, *qkctypes.RootBlockHeader, *types.Header) error {
-	return errors.New("unexpected HandleNewTip")
+func (b *serviceBackend) HandlePeerClosed(peerID uint64) {
+	if b.closed != nil {
+		b.closed(peerID)
+	}
 }
 
-func (*serviceBackend) HandleNewTransactions(uint64, types.Transactions) error {
-	return errors.New("unexpected HandleNewTransactions")
-}
-
-func (*serviceBackend) GetShardHeaders(common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
-	return nil, errors.New("unexpected GetShardHeaders")
-}
-
-func (*serviceBackend) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
-	return nil, errors.New("unexpected GetShardBlocks")
+func (b *serviceBackend) GetShardBlocks([]common.Hash) ([]*types.Block, error) {
+	if b.entered == nil {
+		return nil, errors.New("unexpected GetShardBlocks")
+	}
+	close(b.entered)
+	<-b.release
+	return nil, nil
 }
 
 func (b *serviceBackend) Init(*qkctypes.RootBlock) error { b.inits.Add(1); return b.initErr }
@@ -98,7 +133,9 @@ func (b *serviceBackend) AddRootBlock(*qkctypes.RootBlock) (bool, error) {
 func (b *serviceBackend) GetRootChainStakes(common.Address, common.Hash) (*uint256.Int, common.Address, error) {
 	return uint256.NewInt(42), common.Address{1}, nil
 }
-func (b *serviceBackend) GetUnconfirmedHeaderList() ([]*types.Header, error) { return nil, nil }
+
+func (*serviceBackend) GetUnconfirmedHeaderList() ([]*types.Header, error) { return nil, nil }
+
 func (b *serviceBackend) AddXshardTxList(hash common.Hash, _ []*types.DepositTx) error {
 	if b.entered != nil {
 		close(b.entered)
@@ -143,6 +180,7 @@ func serviceMaster(t *testing.T, s *Service, handler conn.TypedHandler) *conn.Ba
 	remote := conn.NewBaseConn(conn.Config{
 		Transport:   transport,
 		Serializers: conn.ClusterSerializers(),
+		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers:    map[byte]conn.TypedHandler{byte(wire.ClusterOpAddShardBlockHeaderRequest): handler},
 	})
 	remote.Start()
@@ -175,7 +213,14 @@ func initializeService(t *testing.T, remote *conn.BaseConn) []byte {
 }
 
 func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
-	service := newTestService(t, 1, &serviceBackend{}, noopShutdown)
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	closed := make(chan uint64, 1)
+	backend := &serviceBackend{
+		entered: entered, release: release,
+		closed: func(peerID uint64) { closed <- peerID },
+	}
+	service := newTestService(t, 1, backend, noopShutdown)
 	master := serviceMaster(t, service, nil)
 	const peerID = 7
 	request := &wire.CreateVirtualConnRequest{ClusterPeerID: peerID}
@@ -184,7 +229,18 @@ func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
 	if old == nil {
 		t.Fatal("create response arrived before the route was registered")
 	}
+	payload, err := (&wire.GetShardBlocksRequest{Hashes: []common.Hash{{1}}}).MarshalSSZ()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.HandleFrame(&wire.ClusterFrame{ClusterPeerID: peerID, Opcode: byte(wire.CommandOpGetShardBlocksRequest), RPCID: 1, Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+	virtualAwait(t, entered)
 	serviceRPC(t, master, wire.ClusterOpDestroyVirtualConnRequest, &wire.DestroyVirtualConnRequest{ClusterPeerID: peerID})
+	if virtualAwait(t, closed) != peerID || !master.IsActive() {
+		t.Fatal("destroy lost the peer callback or closed the shared master connection")
+	}
 	if service.virtualManager.Lookup(peerID) != nil || !old.IsClosed() {
 		t.Fatal("destroy response arrived before the route was removed and closed")
 	}
@@ -194,9 +250,87 @@ func TestServiceRecreatesVirtualConnAfterDestroyResponse(t *testing.T) {
 	}
 }
 
+func TestVirtualConnCloseReports(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local, remote := net.Pipe()
+		defer remote.Close()
+		manager := NewVirtualConnManager()
+		service := &Service{virtualManager: manager, backend: &serviceBackend{}}
+		master, err := NewMasterConn(MasterConnConfig{
+			Conn: local, LocalChainID: big.NewInt(1), Handler: service,
+			CommHandler: service, VirtualConnResolver: manager,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.master = master
+		master.Start()
+		defer master.Close()
+		defer manager.Close()
+		const peerID = 7
+		if err := master.SendClosePeer(0); err == nil {
+			t.Fatal("accepted zero peer ID")
+		}
+		if err := service.CreateVirtualConn(peerID); err != nil {
+			t.Fatal(err)
+		}
+		// An invalid RPC ID closes the virtual connection and reports its peer.
+		virtualSend(t, remote, peerID, byte(wire.CommandOpGetShardBlocksRequest), 0, &wire.GetShardBlocksRequest{})
+		synctest.Wait()
+		if manager.Lookup(peerID) != nil {
+			t.Fatal("failed route still registered")
+		}
+		frame := virtualRead(t, remote)
+		var command wire.ClosePeerCommand
+		if frame.ClusterPeerID != 0 || frame.RPCID != 0 || frame.Opcode != byte(wire.ClusterOpClosePeerCommand) || command.UnmarshalSSZ(frame.Payload) != nil || command.ClusterPeerID != peerID {
+			t.Fatalf("invalid close report: %+v", frame)
+		}
+		destroy := &wire.DestroyVirtualConnRequest{ClusterPeerID: peerID}
+		virtualSend(t, remote, 0, byte(wire.ClusterOpDestroyVirtualConnRequest), 1, destroy)
+		if ack := virtualRead(t, remote); ack.Opcode != byte(wire.ClusterOpDestroyVirtualConnResponse) || ack.RPCID != 1 {
+			t.Fatalf("unexpected destroy ACK: %+v", ack)
+		}
+		// Normal destruction must not send a close command.
+		if err := service.CreateVirtualConn(peerID); err != nil {
+			t.Fatal(err)
+		}
+		virtualSend(t, remote, 0, byte(wire.ClusterOpDestroyVirtualConnRequest), 2, destroy)
+		if ack := virtualRead(t, remote); ack.Opcode != byte(wire.ClusterOpDestroyVirtualConnResponse) || ack.RPCID != 2 {
+			t.Fatalf("unexpected frame on normal destroy: %+v", ack)
+		}
+		if err := service.CreateVirtualConn(peerID); err != nil {
+			t.Fatal(err)
+		}
+		// Closing a registered route directly must report its peer exactly once.
+		peer := manager.Lookup(peerID)
+		peer.Close()
+		peer.Close()
+		synctest.Wait()
+		if manager.Lookup(peerID) != nil {
+			t.Fatal("closed route still registered")
+		}
+		frame = virtualRead(t, remote)
+		if frame.ClusterPeerID != 0 || frame.RPCID != 0 || frame.Opcode != byte(wire.ClusterOpClosePeerCommand) || command.UnmarshalSSZ(frame.Payload) != nil || command.ClusterPeerID != peerID {
+			t.Fatalf("invalid report after local close: %+v", frame)
+		}
+		virtualSend(t, remote, 0, byte(wire.ClusterOpDestroyVirtualConnRequest), 3, destroy)
+		if ack := virtualRead(t, remote); ack.Opcode != byte(wire.ClusterOpDestroyVirtualConnResponse) || ack.RPCID != 3 {
+			t.Fatalf("unexpected frame after local close: %+v", ack)
+		}
+		// Shutdown must not send a close command.
+		if err := service.CreateVirtualConn(peerID); err != nil {
+			t.Fatal(err)
+		}
+		manager.Close()
+		synctest.Wait()
+		virtualPing(t, remote, 4)
+		manager.WaitHandlers()
+	})
+}
+
 func TestServiceBroadcastNewTip(t *testing.T) {
 	master, remote, _ := virtualMaster(t)
-	service := &Service{virtualManager: NewVirtualConnManager()}
+	service := &Service{backend: &serviceBackend{}, virtualManager: NewVirtualConnManager()}
 	t.Cleanup(func() {
 		service.virtualManager.Close()
 		service.virtualManager.WaitHandlers()
@@ -291,9 +425,63 @@ func TestServiceBroadcastNewTip(t *testing.T) {
 	}
 }
 
+// TestServiceBroadcastsTransactionEvents verifies that the slave service
+// forwards pool events as transaction announcements and unsubscribes from
+// the pool on shutdown.
+func TestServiceBroadcastsTransactionEvents(t *testing.T) {
+	master, remote, _ := virtualMaster(t)
+	var events event.Feed
+	chainID := big.NewInt(1)
+	service, err := NewService(ServiceConfig{
+		ListenAddr: "127.0.0.1:0", LocalChainID: chainID,
+		ConfiguredChainIDs: []*big.Int{chainID},
+		Shutdown:           func() {},
+		SubscribeTransactions: func(ch chan<- core.NewTxsEvent, _ bool) event.Subscription {
+			return events.Subscribe(ch)
+		},
+	}, &serviceBackend{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { service.Stop() })
+	if err := service.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.virtualManager.Create(VirtualConnConfig{
+		ClusterPeerID: 7, MasterConn: master, Handler: &virtualConnHandler{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tx := types.NewTx(&types.LegacyTx{Gas: 21000})
+	poolEvent := core.NewTxsEvent{Txs: types.Transactions{tx}}
+	if n := events.Send(poolEvent); n != 1 {
+		t.Fatalf("pool event reached %d subscribers, want 1", n)
+	}
+	frame := virtualRead(t, remote)
+	if frame.ClusterPeerID != 7 || frame.Opcode != byte(wire.CommandOpNewTransactions) || frame.RPCID != 0 {
+		t.Fatalf("unexpected transaction frame: %+v", frame)
+	}
+	var command wire.NewTransactionsCommand
+	if err := command.UnmarshalSSZ(frame.Payload); err != nil {
+		t.Fatal(err)
+	}
+	var txs types.Transactions
+	if err := rlp.DecodeBytes(command.Transactions, &txs); err != nil {
+		t.Fatal(err)
+	}
+	if len(txs) != 1 || txs[0].Hash() != tx.Hash() {
+		t.Fatalf("unexpected transactions: %v", txs)
+	}
+	service.Stop()
+	if n := events.Send(poolEvent); n != 0 {
+		t.Fatalf("pool event reached %d subscribers after shutdown, want 0", n)
+	}
+}
+
 func TestServiceBroadcastTransactions(t *testing.T) {
 	master, remote, _ := virtualMaster(t)
-	service := &Service{virtualManager: NewVirtualConnManager()}
+	service := &Service{backend: &serviceBackend{}, virtualManager: NewVirtualConnManager()}
 	t.Cleanup(func() {
 		service.virtualManager.Close()
 		service.virtualManager.WaitHandlers()
@@ -306,16 +494,20 @@ func TestServiceBroadcastTransactions(t *testing.T) {
 		}
 	}
 	service.DestroyVirtualConn(9)
-	transactions := types.Transactions{types.NewTx(&types.LegacyTx{Gas: 21000})}
-	for _, test := range []struct {
-		exclude []uint64
-		want    map[uint64]bool
+	var transactions types.Transactions
+	for nonce, test := range []struct {
+		knownPeer uint64
+		want      map[uint64]bool
 	}{
-		{exclude: []uint64{7}, want: map[uint64]bool{8: true}},
+		{knownPeer: 7, want: map[uint64]bool{8: true}},
 		{want: map[uint64]bool{7: true, 8: true}},
 	} {
+		transactions = types.Transactions{types.NewTx(&types.LegacyTx{Gas: 21000, Nonce: uint64(nonce)})}
+		if test.knownPeer != 0 {
+			service.virtualManager.Lookup(test.knownPeer).markTransactionsKnown(transactions)
+		}
 		result := make(chan error, 1)
-		go func() { result <- service.BroadcastTransactions(transactions, test.exclude...) }()
+		go func() { result <- service.BroadcastTransactions(transactions) }()
 		if err := virtualAwait(t, result); err != nil {
 			t.Fatal(err)
 		}
@@ -340,11 +532,11 @@ func TestServiceBroadcastTransactions(t *testing.T) {
 func TestVirtualConnManagerBroadcastIgnoresPeerErrors(t *testing.T) {
 	master, _, registry := virtualMaster(t)
 	manager := NewVirtualConnManager()
-	for _, peerID := range []uint64{7, 8, 9, 10} {
+	for _, peerID := range []uint64{7, 8, 9} {
 		manager.conns[peerID] = virtualConn(t, master, registry, peerID, &virtualConnHandler{})
 	}
 	manager.conns[9].Close()
-	started := make(chan uint64, 4)
+	started := make(chan uint64, 3)
 	release := make(chan struct{})
 	defer close(release)
 	result := make(chan error, 1)
@@ -355,7 +547,7 @@ func TestVirtualConnManagerBroadcastIgnoresPeerErrors(t *testing.T) {
 				<-release
 			}
 			return errors.New("broadcast failed")
-		}, []uint64{10})
+		})
 	}()
 	if err := virtualAwait(t, result); err != nil {
 		t.Fatal(err)
@@ -450,8 +642,11 @@ func TestServiceBackendErrorClosesConnection(t *testing.T) {
 	root := initializeService(t, remote)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := remote.SendRPC(ctx, byte(wire.ClusterOpAddRootBlockRequest), &wire.AddRootBlockRequest{RootBlock: root}); err == nil {
-		t.Fatal("backend failure was not returned")
+	if _, err := remote.SendRPC(ctx, byte(wire.ClusterOpAddRootBlockRequest), &wire.AddRootBlockRequest{RootBlock: root}); !errors.Is(err, conn.ErrConnectionClosed) {
+		t.Fatalf("expected connection closure, got %v", err)
+	}
+	if got := backend.roots.Load(); got != 1 {
+		t.Fatalf("AddRootBlock called %d times, want 1", got)
 	}
 	select {
 	case <-remote.WaitUntilClosed():
@@ -925,7 +1120,7 @@ func TestServiceWithShard(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Stop() })
-	handler.Shard = backend
+	handler.shard = backend
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}

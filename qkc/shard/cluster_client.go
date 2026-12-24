@@ -31,6 +31,9 @@ import (
 // or wire-message encoders.
 // Implementations must support concurrent calls and honor context cancellation and deadlines.
 type ClusterClient interface {
+	// ClosePeer closes a virtual route without waiting or calling back synchronously.
+	ClosePeer(peerID uint64)
+
 	// BroadcastXShardTxList delivers depositTxList from shardBlockHash to the
 	// hosts serving chainID. An empty transaction list still advances that
 	// chain's inbox cursor. A send failure, a nonzero remote ErrorCode
@@ -52,13 +55,6 @@ type ClusterClient interface {
 	// must not treat a decreasing tip alone as a protocol violation.
 	// Per-peer encoding and delivery failures are logged, not returned.
 	BroadcastNewTip(rootTip *qkctypes.RootBlockHeader, shardTip *types.Header) error
-
-	// BroadcastTransactions sends accepted transactions to all active peers.
-	// Pass the source peer ID when relaying received transactions to skip it.
-	// Omit exclusions for locally submitted transactions.
-	// Delivery is asynchronous; transactions and the slice must remain immutable
-	// after the call. Per-peer failures are logged, not returned.
-	BroadcastTransactions(transactions types.Transactions, excludePeerIDs ...uint64) error
 
 	SendGetShardHeaders(ctx context.Context, peerID uint64, hash common.Hash, height *big.Int, limit, skip uint32, reverse bool) ([]*types.Header, error)
 	SendGetShardBlocks(ctx context.Context, peerID uint64, hashes []common.Hash) ([]*types.Block, error)

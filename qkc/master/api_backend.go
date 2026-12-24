@@ -18,16 +18,20 @@ package master
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 
 	"github.com/ethereum/go-ethereum/common"
+	coretypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
-// APIBackend adapts Backend's RootChain for read-only API queries.
-// It returns root types and checks query cancellation. API handles RPC JSON.
+var errMiningNotReady = errors.New("root chain is not ready for mining")
+
+// APIBackend adapts Backend's root chain and miner for RPC services.
 // APIBackend itself is not registered as an RPC service.
 // Returned blocks and the latest header are shared and must not be modified.
 type APIBackend struct {
@@ -91,7 +95,35 @@ func (b *APIBackend) BlockByHash(ctx context.Context, hash common.Hash) (*types.
 	return b.backend.chain.GetRootBlock(hash)
 }
 
-// checkContext rejects queries canceled by the caller or backend shutdown.
+// GetWork returns work for coinbase, or for the node's configured recipient if nil.
+func (b *APIBackend) GetWork(ctx context.Context, coinbase *common.Address) (*mining.MiningWork, error) {
+	if err := b.checkMining(ctx); err != nil {
+		return nil, err
+	}
+	miner := b.backend.powMiner
+	return miner.GetWork(ctx, miner.ResolveCoinbase(coinbase))
+}
+
+// SubmitWork imports a served candidate and waits for shard delivery.
+// The import uses the backend lifetime even if the caller disconnects.
+func (b *APIBackend) SubmitWork(ctx context.Context, sealHash common.Hash, nonce coretypes.BlockNonce, mixHash common.Hash, signature *[65]byte) error {
+	if err := b.checkMining(ctx); err != nil {
+		return err
+	}
+	return b.backend.powMiner.SubmitWorkWithSignature(sealHash, nonce, mixHash, signature)
+}
+
+func (b *APIBackend) checkMining(ctx context.Context) error {
+	if err := b.checkContext(ctx); err != nil {
+		return err
+	}
+	if !b.backend.Ready() {
+		return errMiningNotReady
+	}
+	return nil
+}
+
+// checkContext rejects calls canceled by the caller or backend shutdown.
 func (b *APIBackend) checkContext(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err

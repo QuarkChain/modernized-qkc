@@ -21,6 +21,7 @@ import (
 	"errors"
 	"maps"
 	"math/big"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -33,10 +34,15 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
+	"github.com/ethereum/go-ethereum/miner"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc"
 	"github.com/ethereum/go-ethereum/qkc/mining"
+	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
+	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkcrawdb "github.com/ethereum/go-ethereum/qkc/rawdb"
 	"github.com/ethereum/go-ethereum/qkc/shard"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
@@ -83,11 +89,37 @@ func qkcBackendNode(t *testing.T, datadir string) *node.Node {
 	return stack
 }
 
+var errMockClusterNoPeers = errors.New("mock cluster has no peers")
+
+// mockClusterClient acknowledges shard headers without a master connection.
+type mockClusterClient struct {
+	testutil.SlaveClientAdapter
+	Backend slavenet.SlaveBackend
+}
+
+func (*mockClusterClient) Start() error     { return nil }
+func (*mockClusterClient) Stop() error      { return nil }
+func (*mockClusterClient) ClosePeer(uint64) {}
+func (*mockClusterClient) SendGetShardHeaders(context.Context, uint64, common.Hash, *big.Int, uint32, uint32, bool) ([]*types.Header, error) {
+	return nil, errMockClusterNoPeers
+}
+func (*mockClusterClient) SendGetShardBlocks(context.Context, uint64, []common.Hash) ([]*types.Block, error) {
+	return nil, errMockClusterNoPeers
+}
+func (*mockClusterClient) BroadcastNewTip(*qkctypes.RootBlockHeader, *types.Header) error {
+	return nil
+}
+func (*mockClusterClient) SendShardBlockHeaderToMaster(context.Context, *types.Header, *uint256.Int) error {
+	return nil
+}
+
 func startQKCBackend(t *testing.T, stack *node.Node, config *ethconfig.Config) *Ethereum {
 	t.Helper()
 	prepareQKCGenesis(t, stack, config)
 	privateHost := stack.Config().PrivateHost
-	backend, err := NewQKCBackendWithMockClient(stack, config)
+	backend, err := newBackend(stack, config, func(_ slavenet.ServiceConfig, backend slavenet.SlaveBackend) (clusterClient, error) {
+		return &mockClusterClient{Backend: backend}, nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +231,54 @@ func TestQKCBackendIntegration(t *testing.T) {
 	}
 }
 
-// An accepted genesis checkpoint starts dev mining.
+// TestQKCBackendTransactionPoolEvents checks that accepted peer transactions
+// and local submissions publish pool events, and that rejected and duplicate
+// transactions produce no additional events.
+func TestQKCBackendTransactionPoolEvents(t *testing.T) {
+	config := qkcBackendConfig()
+	backend := startQKCBackend(t, qkcBackendNode(t, ""), &config)
+	initQKCBackend(t, backend)
+	events := make(chan core.NewTxsEvent, 4)
+	sub := backend.TxPool().SubscribeTransactions(events, false)
+	defer sub.Unsubscribe()
+
+	signer := types.LatestSigner(config.Genesis.Config)
+	signed := func(nonce uint64) *types.Transaction {
+		return types.MustSignNewTx(key, signer, &types.LegacyTx{
+			Nonce: nonce, Gas: params.TxGas, GasPrice: big.NewInt(2 * params.InitialBaseFee), To: &address,
+		})
+	}
+	remote, local := signed(0), signed(1)
+	rejected := types.NewTx(&types.LegacyTx{Gas: params.TxGas})
+	if err := backend.HandleNewTransactions(7, types.Transactions{rejected, remote}); err != nil {
+		t.Fatal(err)
+	}
+	expectEvent := func(tx *types.Transaction) {
+		t.Helper()
+		select {
+		case event := <-events:
+			txs := event.Txs
+			if len(txs) != 1 || txs[0].Hash() != tx.Hash() {
+				t.Fatalf("unexpected transactions in pool event: %v", txs)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("pool did not publish transaction %s", tx.Hash())
+		}
+	}
+	expectEvent(remote)
+	if !backend.TxPool().Has(remote.Hash()) || backend.TxPool().Has(rejected.Hash()) {
+		t.Fatal("pool accepted the wrong transactions")
+	}
+	if err := backend.HandleNewTransactions(7, types.Transactions{remote}); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.APIBackend.SendTx(t.Context(), local); err != nil {
+		t.Fatal(err)
+	}
+	expectEvent(local)
+}
+
+// An accepted genesis checkpoint starts shard synchronization and dev mining.
 func TestQKCBackendSimulatedMining(t *testing.T) {
 	// Initialize the process-wide sender workers outside the test clock.
 	core.SenderCacher()
@@ -232,7 +311,7 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 	if err := backend.Init(nil); !errors.Is(err, shard.ErrUnknownRootBlock) {
 		t.Fatalf("invalid initial checkpoint: %v", err)
 	}
-	initQKCBackend(t, backend)
+	root := initQKCBackend(t, backend)
 	const miningTimeout = 2 * time.Minute
 	for deadline := time.Now().Add(miningTimeout); chain.CurrentBlock().Number.Uint64() < 3; {
 		if time.Now().After(deadline) {
@@ -241,6 +320,19 @@ func testQKCBackendSimulatedMining(t *testing.T) {
 		time.Sleep(time.Second)
 	}
 	backend.PoWMiner().StopLocalMining()
+	// The synchronizer must consume peer targets even when local mining is enabled.
+	// The mock client fails downloads, so processing this target cannot import a block.
+	target, _, err := backend.Shard().CreateBlockToMine(t.Context(), coinbase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.HandleNewTip(42, root.Header(), target.Header()); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Wait()
+	if backend.IsSyncing() {
+		t.Fatal("local mining left the shard synchronizer's queue unprocessed")
+	}
 	head := chain.CurrentBlock()
 	parent := chain.Genesis()
 	for n := uint64(1); n <= head.Number.Uint64(); n++ {
@@ -392,6 +484,317 @@ func TestQKCBackendConstructionErrors(t *testing.T) {
 		config.VMTrace = "missing-qkc-test-tracer"
 		if backend, err := New(stack, &config); err == nil || backend != nil {
 			t.Fatalf("invalid tracer accepted: %v", err)
+		}
+	})
+}
+
+// qkcSyncClusterClient keeps the mock lifecycle and exposes sync RPC results.
+type qkcSyncClusterClient struct {
+	mockClusterClient
+	broadcast func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error
+	report    func(context.Context, *types.Header, *uint256.Int) error
+	tip       func(*qkctypes.RootBlockHeader, *types.Header) error
+	download  func(context.Context, uint64, []common.Hash) ([]*types.Block, error)
+}
+
+func (c *qkcSyncClusterClient) BroadcastXShardTxList(ctx context.Context, chainID *big.Int, hash common.Hash, list []*types.DepositTx) error {
+	if c.broadcast != nil {
+		return c.broadcast(ctx, chainID, hash, list)
+	}
+	return nil
+}
+
+func (c *qkcSyncClusterClient) SendShardBlockHeaderToMaster(ctx context.Context, header *types.Header, amount *uint256.Int) error {
+	if c.report != nil {
+		return c.report(ctx, header, amount)
+	}
+	return nil
+}
+
+func (c *qkcSyncClusterClient) BroadcastNewTip(root *qkctypes.RootBlockHeader, head *types.Header) error {
+	if c.tip != nil {
+		return c.tip(root, head)
+	}
+	return nil
+}
+
+func (c *qkcSyncClusterClient) SendGetShardBlocks(ctx context.Context, peer uint64, hashes []common.Hash) ([]*types.Block, error) {
+	if c.download != nil {
+		return c.download(ctx, peer, hashes)
+	}
+	return nil, errMockClusterNoPeers
+}
+
+func newQKCSyncBackend(t *testing.T) *Ethereum {
+	t.Helper()
+	config := qkcBackendConfig()
+	config.Genesis.Config.QuarkChain.ConsensusType = params.ConsensusSimulate
+	config.Genesis.Config.QuarkChain.ChainIDs = append(config.Genesis.Config.QuarkChain.ChainIDs, big.NewInt(10002))
+	stack := qkcBackendNode(t, "")
+	prepareQKCGenesis(t, stack, &config)
+	client := new(qkcSyncClusterClient)
+	backend, err := newBackend(stack, &config, func(_ slavenet.ServiceConfig, backend slavenet.SlaveBackend) (clusterClient, error) {
+		client.Backend = backend
+		return client, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stack.Start(); err != nil {
+		t.Fatal(err)
+	}
+	initQKCBackend(t, backend)
+	return backend
+}
+
+// qkcSyncBlocks builds parent-first blocks on a separate backend with the same
+// genesis and root checkpoint, using the real builder and import pipeline.
+func qkcSyncBlocks(t *testing.T, count int) []*types.Block {
+	t.Helper()
+	source := newQKCSyncBackend(t)
+	parent := source.BlockChain().Genesis()
+	blocks := make([]*types.Block, 0, count)
+	for range count {
+		block, err := source.Miner().BuildQKCBlock(t.Context(), miner.QKCBlockArgs{
+			Parent: parent.Hash(), PrevRootBlock: source.Shard().RootTip(),
+			Timestamp: parent.Time() + 1, FeeRecipient: common.Address{1}, NoTxs: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := source.Shard().AddShardBlockForRootSync(t.Context(), block); err != nil {
+			t.Fatal(err)
+		}
+		blocks = append(blocks, block)
+		parent = block
+	}
+	return blocks
+}
+
+// TestSyncShardBlocksRecovery checks local-body reuse and skips the committed
+// first block. Partial and reversed replies are restored to import order, and
+// each remaining block is reported only after its deposits are acknowledged.
+// Root-driven backfill must not broadcast shard tips, even when the head changes.
+func TestSyncShardBlocksRecovery(t *testing.T) {
+	backend := newQKCSyncBackend(t)
+	blocks := qkcSyncBlocks(t, qkc.ShardBlockBatchSize+2)
+	if err := backend.Shard().AddShardBlockForRootSync(t.Context(), blocks[0]); err != nil {
+		t.Fatal(err)
+	}
+	hashes := make([]common.Hash, len(blocks))
+	byHash := make(map[common.Hash]*types.Block)
+	for i, block := range blocks {
+		hashes[i], byHash[block.Hash()] = block.Hash(), block
+	}
+	var requests [][]common.Hash
+	var reported []common.Hash
+	delivered := make(map[common.Hash]bool)
+	client := &qkcSyncClusterClient{
+		tip: func(*qkctypes.RootBlockHeader, *types.Header) error {
+			t.Fatal("root-driven backfill broadcast a shard tip")
+			return nil
+		},
+		download: func(ctx context.Context, peer uint64, missing []common.Hash) ([]*types.Block, error) {
+			if peer != 42 || len(missing) > qkc.ShardBlockBatchSize || slices.Contains(missing, blocks[0].Hash()) {
+				t.Fatal("wrong peer, oversized request or redownloaded local block")
+			}
+			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > qkc.SyncTimeout {
+				t.Fatal("download request is not independently bounded")
+			}
+			requests = append(requests, slices.Clone(missing))
+			var reply []*types.Block
+			for i := len(missing) - 1; i >= 0; i-- {
+				if len(requests) != 1 || i%2 == 0 {
+					reply = append(reply, byHash[missing[i]])
+				}
+			}
+			return reply, nil
+		},
+		broadcast: func(_ context.Context, _ *big.Int, hash common.Hash, _ []*types.DepositTx) error {
+			if committed, err := qkcrawdb.IsShardBlockCommitted(backend.ChainDb(), hash); err != nil || committed {
+				t.Fatalf("committed block must not be redelivered: %t, %v", committed, err)
+			}
+			delivered[hash] = true
+			return nil
+		},
+		report: func(_ context.Context, header *types.Header, _ *uint256.Int) error {
+			if !delivered[header.Hash()] {
+				t.Fatal("reported before delivering deposits")
+			}
+			reported = append(reported, header.Hash())
+			return nil
+		},
+	}
+	*backend.clusterClient.(*qkcSyncClusterClient) = *client
+	if err := backend.SyncShardBlocks(t.Context(), hashes, 42); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reported, hashes[1:]) || len(requests) != 3 {
+		t.Fatalf("wrong report order or request count: %d reports, %d requests", len(reported), len(requests))
+	}
+	for _, hash := range hashes {
+		if committed, err := qkcrawdb.IsShardBlockCommitted(backend.ChainDb(), hash); err != nil || !committed {
+			t.Fatalf("block %x not committed: %v", hash, err)
+		}
+	}
+	if backend.Shard().CurrentBlock().Hash() != hashes[len(hashes)-1] {
+		t.Fatal("complete batches were not imported in ancestry order")
+	}
+}
+
+// TestSyncShardBlocksRejectsInvalidReplies checks malformed requests/responses,
+// request budgets and sync error codes without partial imports.
+func TestSyncShardBlocksRejectsInvalidReplies(t *testing.T) {
+	for _, name := range []string{"empty", "nil", "duplicate", "duplicate request", "unrequested", "wrong shard", "request budget", "timeout", "cluster failure"} {
+		t.Run(name, func(t *testing.T) {
+			backend := newQKCSyncBackend(t)
+			blocks := qkcSyncBlocks(t, 4)
+			calls := 0
+			client := &qkcSyncClusterClient{download: func(context.Context, uint64, []common.Hash) ([]*types.Block, error) {
+				calls++
+				switch name {
+				case "empty":
+					return nil, nil
+				case "nil":
+					return []*types.Block{nil}, nil
+				case "duplicate":
+					return []*types.Block{blocks[0], blocks[0]}, nil
+				case "duplicate request":
+					return []*types.Block{blocks[0]}, nil
+				case "unrequested":
+					h := blocks[0].Header()
+					h.Time++
+					return []*types.Block{blocks[0].WithSeal(h)}, nil
+				case "wrong shard":
+					h := blocks[0].Header()
+					extra, _ := h.QKCExtra()
+					extra.ChainID = big.NewInt(10002)
+					h.Extra = extra.Encode()
+					return []*types.Block{blocks[0].WithSeal(h)}, nil
+				case "request budget":
+					return []*types.Block{blocks[calls-1]}, nil
+				case "cluster failure":
+					return nil, errMockClusterNoPeers
+				default:
+					return nil, context.DeadlineExceeded
+				}
+			}}
+			*backend.clusterClient.(*qkcSyncClusterClient) = *client
+			hashes := []common.Hash{blocks[0].Hash(), blocks[1].Hash(), blocks[2].Hash(), blocks[3].Hash()}
+			if name == "duplicate request" {
+				hashes = []common.Hash{blocks[0].Hash(), blocks[0].Hash()}
+			}
+			err := backend.SyncShardBlocks(t.Context(), hashes, 42)
+			var remoteErr *wire.RemoteError
+			if !errors.As(err, &remoteErr) || remoteErr.Code != wire.SyncShardBlocksErrorCode {
+				t.Fatalf("expected sync error code, got %v", err)
+			}
+			if calls > 3 || backend.Shard().CurrentBlock().Hash() != backend.BlockChain().Genesis().Hash() {
+				t.Fatal("exceeded request budget or imported an incomplete/invalid batch")
+			}
+			if name == "duplicate request" && calls != 0 {
+				t.Fatal("duplicate missing hashes must fail before downloading")
+			}
+		})
+	}
+}
+
+// TestSyncShardBlocksPreservesProgress checks that failed or canceled reporting
+// retains imports and earlier commits, and retries reuse the stored bodies.
+func TestSyncShardBlocksPreservesProgress(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "report failure", true: "canceled"}[canceled], func(t *testing.T) {
+			backend := newQKCSyncBackend(t)
+			blocks := qkcSyncBlocks(t, 2)
+			failure := errors.New("master report failed")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fail, downloads := true, 0
+			client := backend.clusterClient.(*qkcSyncClusterClient)
+			*client = qkcSyncClusterClient{
+				download: func(context.Context, uint64, []common.Hash) ([]*types.Block, error) {
+					downloads++
+					return blocks, nil
+				},
+				broadcast: func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error { return nil },
+				report: func(_ context.Context, h *types.Header, _ *uint256.Int) error {
+					if fail && h.Hash() == blocks[1].Hash() {
+						if canceled {
+							cancel()
+							return ctx.Err()
+						}
+						return failure
+					}
+					return nil
+				},
+			}
+			hashes := []common.Hash{blocks[0].Hash(), blocks[1].Hash()}
+			err := backend.SyncShardBlocks(ctx, hashes, 42)
+			var remoteErr *wire.RemoteError
+			if !errors.As(err, &remoteErr) || remoteErr.Code != wire.SyncShardBlocksErrorCode {
+				t.Fatalf("expected sync error code, got %v", err)
+			}
+			for i, block := range blocks {
+				committed, err := qkcrawdb.IsShardBlockCommitted(backend.ChainDb(), block.Hash())
+				if err != nil || committed != (i == 0) || !backend.BlockChain().HasBlockAndState(block.Hash(), block.NumberU64()) {
+					t.Fatal("failed request lost completed progress or committed unfinished delivery")
+				}
+			}
+			fail = false
+			if err := backend.SyncShardBlocks(t.Context(), hashes, 42); err != nil {
+				t.Fatal(err)
+			}
+			if downloads != 1 {
+				t.Fatal("retry downloaded already stored blocks")
+			}
+		})
+	}
+}
+
+// TestSyncShardBlocksCancelsDownload checks in-flight cancellation and gives it
+// precedence over a response delivered at the same time.
+func TestSyncShardBlocksCancelsDownload(t *testing.T) {
+	backend := newQKCSyncBackend(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered := make(chan struct{})
+	client := backend.clusterClient.(*qkcSyncClusterClient)
+	*client = qkcSyncClusterClient{
+		download: func(ctx context.Context, _ uint64, _ []common.Hash) ([]*types.Block, error) {
+			close(entered)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+	result := make(chan error, 1)
+	go func() { result <- backend.SyncShardBlocks(ctx, []common.Hash{{1}}, 42) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not start")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		var remoteErr *wire.RemoteError
+		if !errors.As(err, &remoteErr) || remoteErr.Code != wire.SyncShardBlocksErrorCode {
+			t.Fatalf("expected sync error code, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("download ignored cancellation")
+	}
+	t.Run("response returned with cancellation", func(t *testing.T) {
+		replyCtx, cancelReply := context.WithCancel(t.Context())
+		defer cancelReply()
+		*client = qkcSyncClusterClient{
+			download: func(context.Context, uint64, []common.Hash) ([]*types.Block, error) {
+				cancelReply()
+				return []*types.Block{nil}, nil
+			},
+		}
+		var remoteErr *wire.RemoteError
+		if err := backend.SyncShardBlocks(replyCtx, []common.Hash{{1}}, 42); !errors.As(err, &remoteErr) || remoteErr.Code != wire.SyncShardBlocksErrorCode {
+			t.Fatalf("expected sync error code, got %v", err)
 		}
 	})
 }

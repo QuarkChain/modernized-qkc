@@ -68,6 +68,10 @@ type SSZMessage interface {
 // sides to allocate the concrete type before decoding a frame payload.
 func NewClusterMessage(op ClusterOp) (SSZMessage, error) {
 	switch op {
+	case ClusterOpSyncShardBlocksRequest:
+		return &SyncShardBlocksRequest{}, nil
+	case ClusterOpSyncShardBlocksResponse:
+		return &SyncShardBlocksResponse{}, nil
 	case ClusterOpPing:
 		return &PingRequest{}, nil
 	case ClusterOpPong:
@@ -84,6 +88,8 @@ func NewClusterMessage(op ClusterOp) (SSZMessage, error) {
 		return &DestroyVirtualConnRequest{}, nil
 	case ClusterOpDestroyVirtualConnResponse:
 		return &DestroyVirtualConnResponse{}, nil
+	case ClusterOpClosePeerCommand:
+		return &ClosePeerCommand{}, nil
 	case ClusterOpAddRootBlockRequest:
 		return &AddRootBlockRequest{}, nil
 	case ClusterOpAddRootBlockResponse:

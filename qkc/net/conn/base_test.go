@@ -378,7 +378,16 @@ func serializerMissingCallback(missing string) *OpSerializer {
 // The registry itself does not carry request/response pairing information.
 func TestOpSerializerFor_WireRegistry(t *testing.T) {
 	covered := make(map[wire.ClusterOp]bool)
+	nonRPCOps := ClusterNonRPCOps()
 	for requestOp, ser := range ClusterSerializers() {
+		if _, nonRPC := nonRPCOps[requestOp]; nonRPC {
+			registered, err := wire.NewClusterMessage(wire.ClusterOp(requestOp))
+			if err != nil || reflect.TypeOf(ser.NewRequest()) != reflect.TypeOf(registered) {
+				t.Fatalf("invalid command serializer for 0x%x", requestOp)
+			}
+			covered[wire.ClusterOp(requestOp)] = true
+			continue
+		}
 		for _, tc := range []struct {
 			op      wire.ClusterOp
 			message any
@@ -412,7 +421,6 @@ func TestOpSerializerFor_WireRegistry(t *testing.T) {
 
 func TestP2POpSerializerFor_WireRegistry(t *testing.T) {
 	covered := make(map[wire.CommandOp]bool)
-	nonRPCOps := P2PNonRPCOps()
 	check := func(opcode byte, message wire.SSZMessage) {
 		registered, err := wire.NewCommandMessage(wire.CommandOp(opcode))
 		if err != nil {
@@ -423,10 +431,18 @@ func TestP2POpSerializerFor_WireRegistry(t *testing.T) {
 		}
 		covered[wire.CommandOp(opcode)] = true
 	}
-	for requestOp, serializer := range P2PSerializers() {
-		check(requestOp, serializer.NewRequest())
-		if _, nonRPC := nonRPCOps[requestOp]; !nonRPC {
-			check(serializer.ResponseOpCode, serializer.NewResponse())
+	for _, registry := range []struct {
+		serializers map[byte]*OpSerializer
+		nonRPCOps   map[byte]struct{}
+	}{
+		{RootP2PSerializers(), RootP2PNonRPCOps()},
+		{ShardP2PSerializers(), ShardP2PNonRPCOps()},
+	} {
+		for requestOp, serializer := range registry.serializers {
+			check(requestOp, serializer.NewRequest())
+			if _, nonRPC := registry.nonRPCOps[requestOp]; !nonRPC {
+				check(serializer.ResponseOpCode, serializer.NewResponse())
+			}
 		}
 	}
 	for opcode := 0; opcode < int(wire.ClusterOpBase); opcode++ {
@@ -3038,6 +3054,60 @@ func TestBaseConnWaitHandlers(t *testing.T) {
 			case <-waited:
 			case <-time.After(time.Second):
 				t.Fatal("handler wait did not finish")
+			}
+		})
+	}
+}
+
+func TestBaseConnWaitForwarder(t *testing.T) {
+	for _, outcome := range []string{"consumed", "fallthrough", "panic"} {
+		t.Run(outcome, func(t *testing.T) {
+			tr := newFakeFrameTransport()
+			entered, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			defer unblock()
+			var calls atomic.Int32
+			var connection *BaseConn
+			connection = NewBaseConn(Config{
+				Transport:   tr,
+				Serializers: pingSerializers,
+				Handlers:    map[byte]TypedHandler{byte(wire.ClusterOpPing): pongHandler()},
+				Forwarder: func(wire.Frame) bool {
+					calls.Add(1)
+					connection.Close()
+					close(entered)
+					<-release
+					if outcome == "panic" {
+						panic("forwarder failure")
+					}
+					return outcome == "consumed"
+				},
+			})
+			connection.Start()
+			defer connection.Close()
+			tr.frames <- &wire.ClusterFrame{Opcode: byte(wire.ClusterOpPing), RPCID: 1, Payload: validPingPayload(t)}
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				t.Fatal("forwarder could not close its connection")
+			}
+			waited := make(chan struct{})
+			go func() { connection.WaitHandlers(); close(waited) }()
+			connection.handleFrame(&wire.ClusterFrame{Opcode: byte(wire.ClusterOpPing), RPCID: 2})
+			select {
+			case <-waited:
+				t.Fatal("wait returned before forwarder finished")
+			case <-time.After(20 * time.Millisecond):
+			}
+			unblock()
+			select {
+			case <-waited:
+			case <-time.After(time.Second):
+				t.Fatal("forwarder wait did not finish")
+			}
+			if calls.Load() != 1 {
+				t.Fatal("closed connection admitted another forwarder")
 			}
 		})
 	}

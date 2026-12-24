@@ -22,6 +22,7 @@ import (
 	"math/big"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,22 +31,12 @@ import (
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
 	"github.com/ethereum/go-ethereum/qkc/net/clusternet/slavenet"
 	"github.com/ethereum/go-ethereum/qkc/net/conn"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/net/wire"
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/holiman/uint256"
 )
-
-type slaveHandlerFunc struct {
-	addShardBlockHeader func(*big.Int, *types.Header, *uint256.Int) error
-}
-
-func (handler slaveHandlerFunc) AddShardBlockHeader(source *big.Int, header *types.Header, amount *uint256.Int) error {
-	if handler.addShardBlockHeader == nil {
-		return nil
-	}
-	return handler.addShardBlockHeader(source, header, amount)
-}
 
 func testRoot(number uint32) *qkctypes.RootBlock {
 	return qkctypes.NewRootBlockWithHeader(&qkctypes.RootBlockHeader{Number: number})
@@ -64,11 +55,11 @@ func headerRequest(t *testing.T) *wire.AddShardBlockHeaderRequest {
 	return &wire.AddShardBlockHeaderRequest{ShardBlockHeader: encoded, CoinbaseAmount: uint256.Int{9}}
 }
 
-func newSlaveTestPair(t *testing.T, chainID *big.Int, handler SlaveRequestHandler, peerHandlers map[byte]conn.TypedHandler) (*SlaveConn, *conn.BaseConn) {
+func newSlaveTestPair(t *testing.T, chainID *big.Int, handler SlaveHandler, peerHandlers map[byte]conn.TypedHandler) (*SlaveConn, *conn.BaseConn) {
 	t.Helper()
 	local, remote := net.Pipe()
 	if handler == nil {
-		handler = slaveHandlerFunc{}
+		handler = testutil.SlaveHandlerAdapter{}
 	}
 	sc, err := NewSlaveConn(SlaveConnConfig{Conn: local, RemoteChainID: chainID, Handler: handler})
 	if err != nil {
@@ -83,6 +74,7 @@ func newSlaveTestPair(t *testing.T, chainID *big.Int, handler SlaveRequestHandle
 	peer := conn.NewBaseConn(conn.Config{
 		Transport:   transport,
 		Serializers: conn.ClusterSerializers(),
+		NonRPCOps:   conn.ClusterNonRPCOps(),
 		Handlers:    peerHandlers,
 	})
 	t.Cleanup(func() { sc.Close(); peer.Close() })
@@ -116,7 +108,7 @@ func TestSlaveConnConfig(t *testing.T) {
 			defer remote.Close()
 			cfg := SlaveConnConfig{
 				Conn: local, RemoteChainID: big.NewInt(1),
-				Handler: slaveHandlerFunc{},
+				Handler: testutil.SlaveHandlerAdapter{},
 			}
 			test.change(&cfg)
 			if connection, err := NewSlaveConn(cfg); err == nil {
@@ -129,9 +121,15 @@ func TestSlaveConnConfig(t *testing.T) {
 
 // The peer is a real slave-side MasterConn so both sides' codecs are exercised.
 type businessHandler struct {
-	roots     chan *qkctypes.RootBlock
-	address   common.Address
-	blockHash common.Hash
+	testutil.MasterHandlerAdapter
+	syncBlocks func([]common.Hash, uint64) error
+	roots      chan *qkctypes.RootBlock
+	address    common.Address
+	blockHash  common.Hash
+}
+
+func (h *businessHandler) SyncShardBlocks(hashes []common.Hash, peerID uint64) error {
+	return h.syncBlocks(hashes, peerID)
 }
 
 func (h *businessHandler) CreateShards(root *qkctypes.RootBlock) error { h.roots <- root; return nil }
@@ -146,27 +144,33 @@ func (h *businessHandler) GetUnconfirmedHeaders() ([]*types.Header, error) {
 	return []*types.Header{testHeader()}, nil
 }
 
-type slaveDialerFunc func(context.Context, qkcnet.SlaveInfo) error
-
-func (f slaveDialerFunc) DialToSlave(ctx context.Context, info qkcnet.SlaveInfo) error {
-	return f(ctx, info)
+type slaveDialer struct {
+	testutil.MasterCommHandlerAdapter
+	targets chan qkcnet.SlaveInfo
 }
 
-func (slaveDialerFunc) CreateVirtualConn(uint64) error { return nil }
-func (slaveDialerFunc) DestroyVirtualConn(uint64)      {}
-
-type testVirtualConnResolver struct{}
-
-func (testVirtualConnResolver) Lookup(uint64) *slavenet.VirtualConn { return nil }
+func (dialer slaveDialer) DialToSlave(_ context.Context, info qkcnet.SlaveInfo) error {
+	dialer.targets <- info
+	return nil
+}
 
 func TestSlaveConnRPC(t *testing.T) {
 	chainID := new(big.Int).Lsh(big.NewInt(1), 100)
 	wantID := new(big.Int).Set(chainID)
 	local, remote := net.Pipe()
 	h := &businessHandler{roots: make(chan *qkctypes.RootBlock, 2), address: common.Address{5}, blockHash: common.Hash{6}}
+	h.syncBlocks = func(hashes []common.Hash, peerID uint64) error {
+		if len(hashes) != 2 || hashes[0] != (common.Hash{1}) || hashes[1] != (common.Hash{2}) {
+			t.Error("incorrect sync request")
+		}
+		if peerID == 42 {
+			return nil
+		}
+		return &wire.RemoteError{Code: 17}
+	}
 	receivedHeader := make(chan *types.Header, 1)
 	sc, err := NewSlaveConn(SlaveConnConfig{Conn: local, RemoteChainID: chainID,
-		Handler: slaveHandlerFunc{addShardBlockHeader: func(source *big.Int, header *types.Header, amount *uint256.Int) error {
+		Handler: &serviceBackend{report: func(source *big.Int, header *types.Header, amount *uint256.Int) error {
 			if source.Cmp(wantID) != 0 || amount.Cmp(uint256.NewInt(0x10203)) != 0 {
 				t.Error("incorrect decoded header notification")
 			}
@@ -179,8 +183,8 @@ func TestSlaveConnRPC(t *testing.T) {
 	}
 	targets := make(chan qkcnet.SlaveInfo, 1)
 	mc, err := slavenet.NewMasterConn(slavenet.MasterConnConfig{Conn: remote, LocalChainID: wantID, Handler: h,
-		CommHandler:         slaveDialerFunc(func(_ context.Context, info qkcnet.SlaveInfo) error { targets <- info; return nil }),
-		VirtualConnResolver: testVirtualConnResolver{},
+		CommHandler:         slaveDialer{targets: targets},
+		VirtualConnResolver: slavenet.NewVirtualConnManager(),
 	})
 	if err != nil {
 		sc.Close()
@@ -193,6 +197,17 @@ func TestSlaveConnRPC(t *testing.T) {
 	chainID.SetInt64(0)
 	sc.RemoteChainID().SetInt64(0)
 	ctx := slaveTestContext(t)
+	for _, peerID := range []uint64{42, 43, 42} {
+		err := sc.SendSyncShardBlocks(ctx, []common.Hash{{1}, {2}}, peerID)
+		if peerID == 43 {
+			var remoteErr *wire.RemoteError
+			if !errors.As(err, &remoteErr) || remoteErr.Code != 17 {
+				t.Fatalf("expected sync rejection, got %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := sc.SendPing(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -338,12 +353,17 @@ func TestSlaveConnRemoteErrorsKeepConnection(t *testing.T) {
 }
 
 func TestSlaveConnHandlerFailureClosesConnection(t *testing.T) {
-	sc, peer := newSlaveTestPair(t, big.NewInt(1), slaveHandlerFunc{addShardBlockHeader: func(*big.Int, *types.Header, *uint256.Int) error {
+	var called atomic.Bool
+	sc, peer := newSlaveTestPair(t, big.NewInt(1), &serviceBackend{report: func(*big.Int, *types.Header, *uint256.Int) error {
+		called.Store(true)
 		return errors.New("backend unavailable")
 	}}, nil)
 	_, err := peer.SendRPC(slaveTestContext(t), byte(wire.ClusterOpAddShardBlockHeaderRequest), headerRequest(t))
 	if !errors.Is(err, conn.ErrConnectionClosed) {
 		t.Fatalf("expected connection closed, got %v", err)
+	}
+	if !called.Load() {
+		t.Fatal("connection closed before AddShardBlockHeader reached the failing handler")
 	}
 	if !sc.IsClosed() {
 		t.Fatal("handler failure left master connection open")
@@ -401,12 +421,91 @@ func TestSlaveConnContextErrorsKeepConnection(t *testing.T) {
 	}
 }
 
+func TestSlaveConnClosePeerDoesNotBlockRPC(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	backend := &closePeerBackend{
+		closed: make(chan uint64, 1),
+		beforeClose: func() {
+			close(entered)
+			<-release
+		},
+	}
+	sc, remote := newSlaveTestPair(t, big.NewInt(1), backend, map[byte]conn.TypedHandler{
+		byte(wire.ClusterOpDestroyVirtualConnRequest): func(wire.SSZMessage) (wire.SSZMessage, error) {
+			return &wire.DestroyVirtualConnResponse{}, nil
+		},
+	})
+	defer func() {
+		close(release)
+		sc.Close()
+		sc.WaitHandlers()
+	}()
+	if err := remote.SendCommand(byte(wire.ClusterOpClosePeerCommand), &wire.ClosePeerCommand{ClusterPeerID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := slaveTestContext(t)
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("ClosePeer handler did not start")
+	}
+	// Peer destruction can finish while a close handler is still pending.
+	if err := sc.SendDestroyVirtualConn(ctx, 7); err != nil {
+		t.Fatalf("destroy RPC blocked by ClosePeer handler: %v", err)
+	}
+}
+
+func TestSlaveConnRejectsInvalidClosePeer(t *testing.T) {
+	payload, err := (&wire.ClosePeerCommand{ClusterPeerID: 7}).MarshalSSZ()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		rpcID   uint64
+		payload []byte
+	}{
+		{"nonzero RPC ID", 1, payload},
+		{"truncated payload", 0, payload[:7]},
+		{"zero peer ID", 0, make([]byte, len(payload))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &closePeerBackend{closed: make(chan uint64, 1)}
+			sc, remote := newSlaveTestPair(t, big.NewInt(1), backend, nil)
+			if err := remote.WriteFrame(&wire.ClusterFrame{
+				Opcode: byte(wire.ClusterOpClosePeerCommand), RPCID: tc.rpcID, Payload: tc.payload,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-sc.WaitUntilClosed():
+				sc.WaitHandlers()
+			case <-slaveTestContext(t).Done():
+				t.Fatal("invalid ClosePeer command accepted")
+			}
+			if len(backend.closed) != 0 {
+				t.Fatal("invalid command reached backend")
+			}
+		})
+	}
+}
+
 func TestSlaveConnPeerFramesDoNotReachLocalDispatch(t *testing.T) {
 	received := make(chan *types.Header, 2)
-	sc, peer := newSlaveTestPair(t, big.NewInt(1), slaveHandlerFunc{addShardBlockHeader: func(_ *big.Int, header *types.Header, _ *uint256.Int) error {
-		received <- header
-		return nil
-	}}, nil)
+	routed := make(chan *wire.P2PFrame, 3)
+	sc, peer := newSlaveTestPair(t, big.NewInt(1), &serviceBackend{
+		report: func(_ *big.Int, header *types.Header, _ *uint256.Int) error {
+			received <- header
+			return nil
+		},
+		forward: func(peerID uint64, frame *wire.P2PFrame) error {
+			if peerID != 42 || frame.ChainID.Cmp(big.NewInt(1)) != 0 {
+				t.Errorf("incorrect routing: peer %v, chain %v", peerID, frame.ChainID)
+			}
+			routed <- frame
+			return errors.New("peer disconnected")
+		},
+	}, nil)
 	forwarded := &wire.AddShardBlockHeaderRequest{ShardBlockHeader: wire.Data{1}}
 	payload, err := forwarded.MarshalSSZ()
 	if err != nil {
@@ -419,6 +518,14 @@ func TestSlaveConnPeerFramesDoNotReachLocalDispatch(t *testing.T) {
 	} {
 		if err := peer.WriteFrame(frame); err != nil {
 			t.Fatal(err)
+		}
+		select {
+		case got := <-routed:
+			if got.Opcode != frame.Opcode || got.RPCID != frame.RPCID || string(got.Payload) != string(frame.Payload) {
+				t.Fatalf("altered forwarded frame: %+v", got)
+			}
+		case <-slaveTestContext(t).Done():
+			t.Fatal("peer frame was not forwarded")
 		}
 	}
 	local := headerRequest(t)
@@ -464,7 +571,7 @@ func TestSlaveConnUnconfirmedHeadersResponse(t *testing.T) {
 
 func TestSlaveConnMalformedHeaderClosesConnection(t *testing.T) {
 	called := make(chan struct{}, 1)
-	sc, peer := newSlaveTestPair(t, big.NewInt(1), slaveHandlerFunc{addShardBlockHeader: func(*big.Int, *types.Header, *uint256.Int) error { called <- struct{}{}; return nil }}, nil)
+	sc, peer := newSlaveTestPair(t, big.NewInt(1), &serviceBackend{report: func(*big.Int, *types.Header, *uint256.Int) error { called <- struct{}{}; return nil }}, nil)
 	_, err := peer.SendRPC(slaveTestContext(t), byte(wire.ClusterOpAddShardBlockHeaderRequest), &wire.AddShardBlockHeaderRequest{ShardBlockHeader: wire.Data{1}})
 	if !errors.Is(err, conn.ErrConnectionClosed) || !sc.IsClosed() {
 		t.Fatalf("expected connection closure, got %v", err)

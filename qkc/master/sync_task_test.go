@@ -31,7 +31,9 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	coretypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/qkc"
 	qkcnet "github.com/ethereum/go-ethereum/qkc/net"
+	"github.com/ethereum/go-ethereum/qkc/net/testutil"
 	"github.com/ethereum/go-ethereum/qkc/root"
 	"github.com/ethereum/go-ethereum/qkc/types"
 	"github.com/holiman/uint256"
@@ -105,6 +107,7 @@ func (c *syncTestChain) InsertBlock(block *types.RootBlock) error {
 }
 
 type syncTestPeer struct {
+	testutil.P2PClientAdapter
 	remote      []*types.RootBlock
 	byHash      map[common.Hash]*types.RootBlock
 	headerCalls int
@@ -116,11 +119,6 @@ type syncTestPeer struct {
 
 func (p *syncTestPeer) ClosePeer(peerID uint64) {
 	p.closed = append(p.closed, peerID)
-}
-
-// BroadcastNewTip rejects announcements because task execution must not broadcast.
-func (*syncTestPeer) BroadcastNewTip(*types.RootBlockHeader) error {
-	return errors.New("task must not broadcast tips")
 }
 
 // SendGetRootHeaders checks request routing and lets tests inject peer responses.
@@ -749,7 +747,7 @@ func TestSyncTaskAncestorBounds(t *testing.T) {
 			case "different genesis":
 				chain.blocks = make(map[common.Hash]*types.RootBlock)
 			case "stale":
-				chain.tip.Number = root.MaxStaleRootBlockHeightDiff + 10
+				chain.tip.Number = qkc.MaxStaleRootBlockHeightDiff + 10
 			case "maximum height":
 				// Only the final two blocks are needed; this also exercises the
 				// parent fast path without allocating billions of ancestors.
