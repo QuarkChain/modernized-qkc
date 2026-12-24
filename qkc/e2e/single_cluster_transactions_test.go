@@ -42,10 +42,18 @@ var (
 // TestSameShardTransactions checks transaction admission and settlement
 // on shard A through the public RPC.
 //
-//  1. Reject three transfers without consuming nonce zero.
-//  2. Reject a pending duplicate and mine the valid transfer once.
+//  1. Shard A rejects transfers with an invalid signature, shard B's chain
+//     ID, or a zero tip cap. The sender's pending nonce stays at zero.
+//  2. The sender submits a valid 42-wei transfer at nonce zero. A's pool
+//     reports a second copy as already known. A1, the first block on A,
+//     contains exactly one transaction and its receipt records success.
 //  3. Check both balances and the gas fee paid by the sender.
-//  4. Resubmit the mined transfer and check historical and cross-shard nonces.
+//  4. A rejects the original transfer again after it is mined. In A2 the
+//     sender transfers to itself at nonce one, so its balance falls only
+//     by the fee. Its nonces at genesis, A1 and A2 are 0, 1 and 2.
+//     Each shard tracks the account independently. After B mines its first
+//     block without transactions, the same address still has nonce zero
+//     and its genesis balance on B.
 //
 // Closest scenarios in pyquarkchain's test_cluster.py
 //
