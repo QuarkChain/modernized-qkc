@@ -481,6 +481,11 @@ func doTest(cmdline []string) {
 			if len(names) == 0 {
 				log.Fatalf("SkipBeforeMerge lists no tests for %s", pkg)
 			}
+			if err := checkPostMergeTests(gotest, pkg, names); err != nil {
+				log.Printf("post-merge tests for %s: %v", pkg, err)
+				failed = true
+				continue
+			}
 			if pkg == "./tests" && fetchSpecFixtures {
 				downloadSpecTestFixtures(csdb, *cachedir)
 			}
@@ -514,6 +519,35 @@ func doTest(cmdline []string) {
 		test.Dir = mod
 		build.MustRun(&test)
 	}
+}
+
+// checkPostMergeTests catches stale selectors that go test -run would silently ignore.
+func checkPostMergeTests(gotest *exec.Cmd, pkg string, names []string) error {
+	const testName = `^(Test|Fuzz|Example)[\pL\p{Nd}_]*$`
+	list := *gotest
+	list.Args = append(slices.Clone(gotest.Args), "-json=false", "-list="+testName, pkg)
+	if *build.DryRunFlag {
+		return build.Run(&list)
+	}
+	fmt.Printf("Listing post-merge tests in %s\n", pkg)
+	list.Stderr = os.Stderr
+	out, err := list.Output()
+	if err != nil {
+		fmt.Print(string(out))
+		return fmt.Errorf("go test -list: %w", err)
+	}
+	listed := regexp.MustCompile("(?m)"+testName).FindAllString(strings.ReplaceAll(string(out), "\r\n", "\n"), -1)
+	var missing []string
+	for _, name := range names {
+		pattern := regexp.MustCompile(ciTestPattern(name))
+		if !slices.ContainsFunc(listed, pattern.MatchString) {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("SkipBeforeMerge entries matched no top-level tests: %q", missing)
+	}
+	return nil
 }
 
 // testSkipFlags reads the CI exclusions and post-merge test selection.
