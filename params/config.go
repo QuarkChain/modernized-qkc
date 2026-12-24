@@ -540,6 +540,14 @@ func (c *ChainConfig) Description() string {
 
 	// Create a list of forks post-merge
 	banner += "Post-Merge hard forks (timestamp based):\n"
+	if c.QuarkChain != nil {
+		for f, last := forks.Shanghai, c.LatestFork(math.MaxUint64); f <= last; f++ {
+			if ts := c.Timestamp(f); ts != nil {
+				banner += fmt.Sprintf(" - %-29s@%-10v\n", f.String()+":", *ts)
+			}
+		}
+		return banner
+	}
 	if c.ShanghaiTime != nil {
 		banner += fmt.Sprintf(" - Shanghai:                    @%-10v\n", *c.ShanghaiTime)
 	}
@@ -883,6 +891,10 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		}
 	}
 
+	// CheckQuarkChain already rejects blob schedules on QKC shards.
+	if c.QuarkChain != nil {
+		return nil
+	}
 	// Check that all forks with blobs explicitly define the blob schedule configuration.
 	bsc := c.BlobScheduleConfig
 	if bsc == nil {
@@ -1101,6 +1113,13 @@ func (c *ChainConfig) BlobConfig(fork forks.Fork) *BlobConfig {
 func (c *ChainConfig) ActiveSystemContracts(time uint64) map[string]common.Address {
 	fork := c.LatestFork(time)
 	active := make(map[string]common.Address)
+	if fork >= forks.Prague {
+		active["HISTORY_STORAGE_ADDRESS"] = HistoryStorageAddress
+	}
+	// QKC shards use block history but have no Ethereum beacon chain or validators.
+	if c.QuarkChain != nil {
+		return active
+	}
 	if fork >= forks.Amsterdam {
 		// EIP-8282 - Builder Execution Requests
 		active["BUILDER_DEPOSIT_CONTRACT_ADDRESS"] = BuilderDepositAddress
@@ -1112,7 +1131,6 @@ func (c *ChainConfig) ActiveSystemContracts(time uint64) map[string]common.Addre
 	if fork >= forks.Prague {
 		active["CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS"] = ConsolidationQueueAddress
 		active["DEPOSIT_CONTRACT_ADDRESS"] = c.DepositContractAddress
-		active["HISTORY_STORAGE_ADDRESS"] = HistoryStorageAddress
 		active["WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS"] = WithdrawalQueueAddress
 	}
 	if fork >= forks.Cancun {

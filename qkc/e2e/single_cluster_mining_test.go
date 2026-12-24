@@ -19,15 +19,18 @@
 package e2e
 
 import (
+	"context"
 	"math/big"
 	"os/exec"
 	"testing"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	posw "github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/qkc/mining"
 	"github.com/stretchr/testify/require"
@@ -276,36 +279,232 @@ func TestMiningAndPoSW(t *testing.T) {
 	require.Equal(t, full, a5.Difficulty.ToInt())
 }
 
-// TestShardWorkAfterRootAdvance checks when an outstanding shard candidate
-// becomes stale and which deposits its root reference allows it to include.
+// sendStakeTx calls a staking contract on A from the funded test account.
+// An empty method deposits the call value through the contract's fallback.
+func sendStakeTx(t *testing.T, ctx context.Context, a *ethclient.Client, nonce uint64, contract common.Address, value int64, method string) *types.Transaction {
+	t.Helper()
+	var data []byte
+	if method != "" {
+		data = crypto.Keccak256([]byte(method))[:4]
+	}
+	tx := signTx(t, shardA, &types.DynamicFeeTx{
+		Nonce: nonce, To: &contract, Data: data, Value: big.NewInt(value), Gas: 120_000,
+		GasFeeCap: big.NewInt(3 * params.GWei), GasTipCap: big.NewInt(params.GWei),
+	})
+	sendTx(t, ctx, a, tx)
+	return tx
+}
+
+// checkLockedStake reads the first return word of getLockedStakes at the
+// exact shard block. The second word identifies the mining signer.
+func checkLockedStake(t *testing.T, ctx context.Context, a *ethclient.Client, contract common.Address, block *e2eBlock, want int64) {
+	t.Helper()
+	data := append(crypto.Keccak256([]byte("getLockedStakes(address)"))[:4], common.LeftPadBytes(sender[:], 32)...)
+	result, err := a.CallContractAtHash(ctx, ethereum.CallMsg{To: &contract, Data: data}, block.Hash)
+	require.NoError(t, err)
+	require.Len(t, result, 64)
+	got := new(big.Int).SetBytes(result[:32])
+	require.Zerof(t, got.Cmp(big.NewInt(want)), "locked stake at block %d = %s, want %d", block.Number, got, want)
+}
+
+// TestRootStakeUnlock checks when unlocking or relocking stake on shard A
+// changes the difficulty offered to the staker on the root chain. Each root
+// block uses the shard state confirmed by its parent. A separate miner
+// produces every root block, so the staker's mining slot stays unused.
 //
-//  1. Request work on B before and after a root confirms a transfer from A.
-//  2. Submit the earlier work and verify that B has not paid the deposit.
-//  3. Reject the competing candidate after B advances.
-//  4. Pay the deposit once on the new shard head.
+// A1 and R1 are the first blocks on shard A and the root chain, respectively.
 //
-// Like test_submit_work in pyquarkchain's test_miner.py, this rejects work
-// on an old parent. Here a new root alone keeps the shard parent valid.
+//  1. In A1 the staker locks 1 QKC in the root staking contract, enough for
+//     one slot. R1 uses the genesis state, so it offers no discount. R1 then
+//     confirms A1.
+//  2. In A2 the staker unlocks the deposit. An immediate withdrawal reverts
+//     during the waiting period. The contract reports zero locked in A2.
+//     R2 still uses A1 and offers the staker one tenth of the base difficulty.
+//  3. R2 confirms A2. R3 now sees the unlocked balance, so the staker's
+//     divider drops to zero (full difficulty).
+//  4. In A3 the staker relocks the same 1 QKC without sending more funds.
+//     R3 still offers full difficulty. Once R3 confirms A3, R4 again offers
+//     the staker a divider of 10.
+//
+// Like test_get_root_chain_stakes in pyquarkchain's test_shard_state.py,
+// this checks locked stakes through the staking contract.
+func TestRootStakeUnlock(t *testing.T) {
+	ctx, cluster := startSingleCluster(t, func(id uint64, _, rules map[string]any) {
+		if id == 0 {
+			rules["PoSW"].(map[string]any)["StakingEnabled"] = true
+		}
+	})
+	a := cluster.shardClient(ctx, t, shardA)
+	contract := params.RootStakingContractAddress
+	// A separate miner produces every root, so the staker never uses a slot.
+	miner := common.Address{0xaa}
+	checkWork := func(height, divider uint64) {
+		t.Helper()
+		work := cluster.getWork(ctx, t, 0, sender)
+		require.Equal(t, hexutil.Uint64(height), work.Number)
+		require.Equal(t, hexutil.Uint64(divider), work.DiffDivider)
+	}
+
+	// 1. The first shard block (A1) locks one QKC. The first root (R1)
+	// still uses the genesis state, then confirms A1 for the next root.
+	stake := sendStakeTx(t, ctx, a, 0, contract, params.Ether, "")
+	a1 := cluster.mineBlock(ctx, t, nil, shardA, 1)
+	waitForReceipt(ctx, t, a, stake.Hash(), a1.Hash)
+	checkLockedStake(t, ctx, a, contract, a1, params.Ether)
+	checkWork(1, 0)
+	cluster.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{a1}, miner)
+
+	// 2. Unlocking in A2 immediately removes the locked stake on A.
+	// Withdrawal is still in its waiting period. R2 uses A1, the state
+	// confirmed by its parent R1, so the staker still gets a discount.
+	unlock := sendStakeTx(t, ctx, a, 1, contract, 0, "unlock()")
+	withdraw := sendStakeTx(t, ctx, a, 2, contract, 0, "withdrawAll()")
+	a2 := cluster.mineBlock(ctx, t, nil, shardA, 2)
+	waitForReceipt(ctx, t, a, unlock.Hash(), a2.Hash)
+	failed, err := a.TransactionReceipt(ctx, withdraw.Hash())
+	require.NoError(t, err)
+	require.Equal(t, a2.Hash, failed.BlockHash)
+	require.Equal(t, types.ReceiptStatusFailed, failed.Status)
+	checkLockedStake(t, ctx, a, contract, a2, 0)
+	checkWork(2, 10)
+
+	// 3. Once R2 confirms the unlock in A2, R3 offers full difficulty.
+	cluster.mineAndCheckRootBlock(ctx, t, nil, 2, []*e2eBlock{a2}, miner)
+	checkWork(3, 0)
+
+	// 4. Relocking sends no new value. R3 confirms the restored stake
+	// in A3, so the discount returns for R4.
+	lock := sendStakeTx(t, ctx, a, 3, contract, 0, "lock()")
+	a3 := cluster.mineBlock(ctx, t, nil, shardA, 3)
+	waitForReceipt(ctx, t, a, lock.Hash(), a3.Hash)
+	checkLockedStake(t, ctx, a, contract, a3, params.Ether)
+	checkWork(3, 0)
+	cluster.mineAndCheckRootBlock(ctx, t, nil, 3, []*e2eBlock{a3}, miner)
+	checkWork(4, 10)
+}
+
+// TestEpochRewardsAndStake checks how the first epoch boundary changes block
+// rewards and the stake needed for a mining slot. At height 3 both the root
+// and shard subsidies halve. The shard also halves its stake requirement,
+// while the root chain keeps its requirement at 1 QKC.
+//
+// A1 and R1 are the first blocks on shard A and the root chain, respectively.
+// Shard A pays each root reward to the root miner when it processes that root.
+//
+//  1. In A1 the staker locks 0.5 QKC in each of the shard and root staking
+//     contracts. R1 confirms A1, making the root deposit visible for R2.
+//  2. Each deposit is below the initial 1 QKC requirement, so A2 offers the
+//     staker difficulty 40 and R2 offers no discount. A separate miner mines
+//     A2 and receives 61 wei after the 50% tax on its 123 wei subsidy. R2
+//     confirms A2 and awards its miner 123 + 61 = 184 wei including that tax.
+//  3. At height 3 the same 0.5 QKC qualifies the staker to mine A3 at
+//     difficulty 4. R3 still offers no discount. Both subsidies round down
+//     to 61 wei. The staker earns 30 wei for A3, which also pays R2's miner
+//     184 wei. R3 confirms A3 and awards its miner 61 + 30 = 91 wei.
+//  4. A4 pays the same root miner R3's reward, bringing its balance gain
+//     from the two roots to 184 + 91 = 275 wei.
+//
+// This combines test_root_coinbase_decay in pyquarkchain's test_root_state.py
+// with test_shard_coinbase_decay and test_posw_stake_by_block_decay_by_epoch
+// in test_shard_state.py.
+func TestEpochRewardsAndStake(t *testing.T) {
+	ctx, cluster := startSingleCluster(t, func(id uint64, genesis, rules map[string]any) {
+		if id == shardB {
+			return
+		}
+		staking := rules["PoSW"].(map[string]any)
+		staking["EpochInterval"] = 3
+		staking["DecayFactor"] = "0.5"
+		staking["StakingEnabled"] = true
+		if id == shardA {
+			staking["PoSWStakingDecayEnabled"] = true
+			// Below the adjustment factor of 512, the base stays at 40.
+			staking["MinimumDifficulty"] = "40"
+			genesis["Mixhash"] = common.BigToHash(big.NewInt(40)).Hex()
+		}
+	})
+	a := cluster.shardClient(ctx, t, shardA)
+	rootMiner, shardMiner := common.Address{0xaa}, common.Address{0xbb}
+
+	// 1. Both contracts require one QKC per slot in the first epoch.
+	// Shard A's first block (A1) records both stakes. The first root (R1)
+	// confirms A1, making the root stake visible to later candidates.
+	const stake = params.Ether / 2
+	sendStakeTx(t, ctx, a, 0, params.ShardStakingContractAddress, stake, "")
+	sendStakeTx(t, ctx, a, 1, params.RootStakingContractAddress, stake, "")
+	a1 := cluster.mineBlock(ctx, t, nil, shardA, 1)
+	checkLockedStake(t, ctx, a, params.ShardStakingContractAddress, a1, stake)
+	checkLockedStake(t, ctx, a, params.RootStakingContractAddress, a1, stake)
+	cluster.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{a1})
+
+	// 2. A2 credits the miner floor(123 / 2) = 61 wei. R2 gets the other
+	// rounded share plus its own 123 wei. The R1 reward pays no gas fee.
+	require.Equal(t, big.NewInt(40), cluster.getWork(ctx, t, shardA, sender).Difficulty.ToInt())
+	require.Zero(t, cluster.getWork(ctx, t, 0, sender).DiffDivider)
+	a2 := cluster.mineBlock(ctx, t, nil, shardA, 2, shardMiner)
+	require.Equal(t, big.NewInt(61), balanceChange(ctx, t, a, shardMiner, a2.Hash))
+	r2 := cluster.mineAndCheckRootBlock(ctx, t, nil, 2, []*e2eBlock{a2}, rootMiner)
+	require.Equal(t, big.NewInt(184), r2.CoinbaseAmount.ToInt())
+
+	// 3. At height three, half a QKC buys a shard slot but still falls
+	// short on the root chain. Both subsidies drop to floor(123 / 2) = 61
+	// before the shard tax splits that subsidy into two 30-wei shares.
+	require.Equal(t, big.NewInt(4), cluster.getWork(ctx, t, shardA, sender).Difficulty.ToInt())
+	a3 := cluster.mineBlock(ctx, t, nil, shardA, 3, sender)
+	before, err := a.BalanceAtHash(ctx, sender, a2.Hash)
+	require.NoError(t, err)
+	after, err := a.BalanceAtHash(ctx, sender, a3.Hash)
+	require.NoError(t, err)
+	require.Equal(t, big.NewInt(30), new(big.Int).Sub(after, before))
+	require.Equal(t, big.NewInt(184), balanceChange(ctx, t, a, rootMiner, a3.Hash))
+	require.Zero(t, cluster.getWork(ctx, t, 0, sender).DiffDivider)
+	r3 := cluster.mineAndCheckRootBlock(ctx, t, nil, 3, []*e2eBlock{a3}, rootMiner)
+	require.Equal(t, big.NewInt(91), r3.CoinbaseAmount.ToInt())
+
+	// 4. A4 pays R3's 91 wei on top of the 184 wei paid for R2 in A3.
+	a4 := cluster.mineBlock(ctx, t, nil, shardA, 4)
+	require.Equal(t, big.NewInt(275), balanceChange(ctx, t, a, rootMiner, a4.Hash))
+}
+
+// TestShardWorkAfterRootAdvance checks what happens to a miner's candidate
+// block when the root chain advances while the miner is working on shard B.
+// The candidate's shard parent determines whether B still accepts it. Its
+// root reference determines which confirmed transfers it can credit.
+//
+// Block names give the chain (R for root, A or B for a shard) and height.
+// R0 and B0 are the genesis blocks on the root chain and shard B.
+//
+//  1. A miner requests a candidate for B1 while the root is at R0. Shard A
+//     then records a 42-wei transfer to B in A1, and R1 confirms A1. The
+//     miner requests another B1 candidate. Both extend B0, but the new
+//     candidate reflects R1 and has a different hash to seal.
+//  2. The miner submits the earlier candidate first. B0 is still the shard
+//     tip and R0 is still on the root chain, so B accepts it as B1. B1
+//     references R0, before the confirmation, so the recipient gets nothing.
+//  3. The miner submits the second candidate. B now expects a block that
+//     extends B1, so it rejects the candidate built on B0 as stale.
+//  4. B2 builds on B1, references R1 and credits the 42 wei. B3 contains
+//     no deposit, and the recipient's balance stays at 42 wei.
+//
+// pyquarkchain's test_submit_work in test_miner.py also checks that a
+// miner cannot submit work after the shard parent changes.
 func TestShardWorkAfterRootAdvance(t *testing.T) {
 	ctx, cluster := startSingleCluster(t)
 	recipient := common.Address{0xbe}
 
-	// 1. The first root (R1) confirms A's transfer. Both candidates for
-	// B's first block (B1) still extend B's genesis, but only the new
-	// candidate can see the deposit.
+	// 1. Request work on B on either side of R1's confirmation of A1.
 	r0, err := cluster.blockByNumber(ctx, 0, "0x0")
 	require.NoError(t, err)
 	require.NotNil(t, r0)
 	before := cluster.getWork(ctx, t, shardB)
-	a1, deposits := cluster.mineBlockWithCrossShardTransfers(ctx, t, shardA, 1, senderKey,
+	a1, deposits := cluster.mineBlockWithCrossShardTransfers(ctx, t, nil, shardA, 1, senderKey,
 		[]crossShardTransfer{{shardB, recipient, 42, 1}})
 	r1 := cluster.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{a1})
 	after := cluster.getWork(ctx, t, shardB)
 	require.Equal(t, before.Number, after.Number)
 	require.NotEqual(t, before.SealHash, after.SealHash)
 
-	// 2. The original root (R0) remains canonical, so B accepts the
-	// earlier candidate with its original reference and no deposit.
+	// 2. Submit the earlier candidate and check B1's deposit list and root reference.
 	var accepted bool
 	err = cluster.miningRPC(ctx, shardB, &accepted, "submitWork", before.SealHash, types.BlockNonce{}, common.Hash{})
 	require.NoError(t, err)
@@ -316,14 +515,12 @@ func TestShardWorkAfterRootAdvance(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, r0.Hash, extra.PrevRootBlock)
 
-	// 3. Although the second candidate references R1, its parent is
-	// no longer B's head. Submitting it must leave B1 in place.
+	// 3. The competing candidate also extends B0. B1 must stay at the tip.
 	err = cluster.miningRPC(ctx, shardB, nil, "submitWork", after.SealHash, types.BlockNonce{}, common.Hash{})
 	require.ErrorContains(t, err, mining.ErrStaleWork.Error())
 	cluster.requireTip(ctx, t, shardB, 1, b1.Hash)
 
-	// 4. B's second block references R1 and credits the transfer. A
-	// further block must leave the recipient's balance unchanged.
+	// 4. Check the R1 reference and the credit in B2, then rule out a second credit in B3.
 	b2 := cluster.mineBlock(ctx, t, nil, shardB, 2)
 	paid := cluster.checkBlockDeposits(ctx, t, shardB, b2, recipient, 42, deposits[0])
 	extra, err = paid.Header().QKCExtra()

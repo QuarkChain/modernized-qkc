@@ -76,6 +76,7 @@ type PeerConn struct {
 	clusterPeerID uint64
 	handler       PeerHandler
 
+	// tipMu protects the advertised tip.
 	tipMu   sync.RWMutex
 	lastTip *qkctypes.RootBlockHeader
 }

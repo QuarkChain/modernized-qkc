@@ -78,13 +78,16 @@ func testDepositExecution(t *testing.T, amsterdam bool) {
 	config.QuarkChain = params.NewTestQuarkChainConfig(10002, 10001, 10002).QuarkChain
 	config.TerminalTotalDifficulty = nil
 	config.MergeNetsplitBlock = nil
+	config.BlobScheduleConfig = nil
 	gspec := quarkChainGenesis(&config, params.GenesisGasLimit)
-	gspec.Alloc = withSystemContracts(types.GenesisAlloc{
+	// Match the dev shards. Predeploying Ethereum's validator and builder
+	// queues would hide unintended calls to them during block execution.
+	gspec.Alloc[params.HistoryStorageAddress] = SystemContractAllocs()[params.HistoryStorageAddress]
+	maps.Copy(gspec.Alloc, types.GenesisAlloc{
 		sender:   {Balance: big.NewInt(params.Ether)},
 		storer:   {Code: program.New().Op(vm.CALLVALUE).Push(0).Op(vm.SSTORE).Bytes()},
 		reverter: {Code: program.New().Push(0).Push(0).Op(vm.REVERT).Bytes()},
 	})
-	maps.Copy(gspec.Alloc, PoSWStakingContractAllocs(&config))
 	deposits := []*types.DepositTx{
 		// A move to an EOA.
 		xShardTestMove(0, common.HexToAddress("0xa1"), eoa, 1000, 7*params.GWei),
@@ -127,6 +130,9 @@ func testDepositExecution(t *testing.T, amsterdam bool) {
 		coinbaseFee = new(big.Int)
 		received    = make(map[common.Address]*big.Int)
 	)
+	if got := block.RequestsHash(); got == nil || *got != types.EmptyRequestsHash {
+		t.Errorf("requests hash %v, want %v", got, types.EmptyRequestsHash)
+	}
 	for i, d := range deposits {
 		r := receipts[0][i]
 		if r.Type != types.DepositTxType || r.Status != types.ReceiptStatusSuccessful || len(r.Logs) != 0 {

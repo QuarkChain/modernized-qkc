@@ -46,7 +46,9 @@ import (
 //  3. The shards mine A3 and B3 before R2. With a per-shard limit of one,
 //     R2 confirms A2 and B2. R3 then confirms A3 and B3 without further
 //     shard mining. With a limit of two, R2 confirms A2, A3, B2 and B3 in order.
-//  4. Look up the first root by hash and height after the tip advances.
+//  4. After the tip advances, look up R1 by height one and by its original
+//     hash. Both queries must return R1 with the same two shard headers,
+//     A1 followed by B1.
 //
 // The closest scenario in pyquarkchain's test_cluster.py is
 // test_create_shard_at_different_height. It checks header inclusion and
