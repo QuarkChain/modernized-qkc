@@ -92,7 +92,7 @@ jobs:
 
       - name: Run tests
         # Limit CPU contention on 386 for tests with short RPC deadlines.
-        run: go run build/ci.go test -arch 386 -short -p 4 -skipfile .github/ci-tests.json
+        run: python3 .github/scripts/test_summary.py "Linux 386" -arch 386 -short -p 4 -skipfile .github/ci-tests.json
 
   test:
     name: Test
@@ -118,13 +118,12 @@ jobs:
             cmd/keeper/go.sum
 
       - name: Run tests
-        # Run the remaining long tests on the first Go version only.
         run: >-
-          go run build/ci.go test -p 8 -skipfile .github/ci-tests.json
+          python3 .github/scripts/test_summary.py "Linux amd64 Go ${{ matrix.go }}" -p 4 -skipfile .github/ci-tests.json
           -short=${{ strategy.job-index != 0 }}
 
-  execution-spec-tests:
-    name: Execution spec tests
+  post-merge-tests:
+    name: Post-merge tests
     if: github.event_name == 'push' && github.ref == 'refs/heads/qkc'
     needs: lint
     runs-on: ubuntu-latest
@@ -142,8 +141,9 @@ jobs:
             go.sum
             cmd/keeper/go.sum
 
-      - name: Run tests
-        run: go run build/ci.go test -p 8 ./tests
+      - name: Run heavy tests
+        # Run the tests excluded from regular CI on their own runner.
+        run: go run build/ci.go test -post-merge -p 1 -skipfile .github/ci-tests.json
 
   windows:
     name: Windows ${{ matrix.arch }}
@@ -199,7 +199,7 @@ jobs:
         shell: cmd
         run: |
           set PATH=%GETH_MINGW%\bin;%PATH%
-          go run build/ci.go test -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 8 -skipfile .github/ci-tests.json
+          python .github/scripts/test_summary.py "Windows ${{ matrix.arch }}" -arch ${{ matrix.arch }} -cc %GETH_CC% -short -p 4 -skipfile .github/ci-tests.json
           if errorlevel 1 exit /b 1
           rem Only rawdb's TestRandom is slow. Keep the other two on Windows.
-          go run build/ci.go test -cc %GETH_CC% -short -p 8 ./core/vm ./trie -run "^TestRandom$"
+          python .github/scripts/test_summary.py "Windows TestRandom" -cc %GETH_CC% -short -p 4 ./core/vm ./trie -run "^TestRandom$"

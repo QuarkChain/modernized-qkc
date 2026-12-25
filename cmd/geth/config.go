@@ -290,8 +290,6 @@ func makeFullNode(ctx *cli.Context) *node.Node {
 	}
 
 	// QKC uses PoSW; skip native sync overrides, Engine API and beacon clients.
-	// TODO(M2): When enabling QKC P2P and sync, move this check below
-	// utils.RegisterSyncOverrideService. Keep Engine API and beacon clients disabled.
 	if eth.BlockChain().Config().QuarkChain != nil {
 		return stack
 	}
