@@ -22,6 +22,7 @@ import (
 	"context"
 	"math/big"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -576,7 +577,7 @@ func TestCrossShardDepositRestart(t *testing.T) {
 	// 2. A restarting shard selects its last root-confirmed block. The
 	// second root (R2) must confirm B1 before we stop the cluster.
 	r2 := cluster.mineAndCheckRootBlock(ctx, t, nil, 2, []*e2eBlock{b1})
-	stop()
+	require.NoError(t, stop(syscall.SIGTERM))
 	cluster.start(t)
 
 	// 3. R2 is the restored root tip, but B1's cursor still points into R1.

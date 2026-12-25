@@ -564,7 +564,6 @@ func (s *Ethereum) isQKC() bool { return s.blockchain.Config().QuarkChain != nil
 // network protocols to start.
 func (s *Ethereum) Protocols() []p2p.Protocol {
 	if s.isQKC() {
-		// TODO(M2): Enable QKC protocols after sync imports go through Shard/ShardChain.
 		return nil
 	}
 	protos := eth.MakeProtocols((*ethHandler)(s.handler), s.networkID, s.discmix)
@@ -740,8 +739,6 @@ func (s *Ethereum) Stop() error {
 	} else {
 		// QKC skips handler.Start/dropper.Start, so their Stop methods are not used.
 		// newHandler already started downloader goroutines; terminate them directly.
-		// TODO(M2): Restore matching handler/dropper Start and Stop calls
-		// when enabling geth P2P components for QKC.
 		s.handler.downloader.Terminate()
 		// Cancel local mining and wait for the mining loop to exit, including any
 		// block build, seal search or block import already in progress.

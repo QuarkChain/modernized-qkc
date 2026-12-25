@@ -75,8 +75,6 @@ type QuarkChainConfig struct {
 	// RewardTaxRate is the fraction of the decayed subsidy and each miner fee
 	// shared with root. Check requires a finite decimal in (0, 1) with a reduced
 	// denominator no greater than 100. AfterTax returns the retained share.
-	// TODO: Defer decimal JSON support to the upcoming config work; the config file
-	// format and how QuarkChainConfig is constructed are not yet decided.
 	RewardTaxRate *big.Rat `json:"rewardTaxRate"`
 	// MaxBlocksPerRootBlock caps the number of blocks of this shard a root
 	// block can confirm, as max_blocks_per_shard_in_one_root_block in
@@ -95,10 +93,6 @@ func (c *QuarkChainConfig) Equal(other *QuarkChainConfig) bool {
 
 // EqualNetworkRules compares the ordered chain IDs, reward tax rate, and
 // confirmation limit that the root and all shards currently share.
-//
-// TODO: Revisit the MaxBlocksPerRootBlock comparison. In PyQuarkChain each
-// shard's limit is floor(root target block time / shard target block time)
-// plus EXTRA_SHARD_BLOCKS_IN_ROOT_BLOCK (default 3), so limits can differ.
 func (c *QuarkChainConfig) EqualNetworkRules(other *QuarkChainConfig) bool {
 	if c == nil || other == nil {
 		return c == other
