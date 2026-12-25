@@ -53,3 +53,4 @@ StakingEnabled = true
 WindowSize = 512
 StakePerBlock = "1000000000000000000000000"
 DiffDivider = 10000
+PoSWStakingDecayEnabled = false

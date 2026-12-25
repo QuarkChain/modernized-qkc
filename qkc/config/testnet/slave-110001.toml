@@ -75,6 +75,7 @@ StakingEnabled = false
 WindowSize = 256
 StakePerBlock = "0"
 DiffDivider = 20
+PoSWStakingDecayEnabled = false
 
 # Root PoSW staking contract, deployed only on the first chain.
 [Eth.Genesis.Alloc."0x514b430000000000000000000000000000000001"]
