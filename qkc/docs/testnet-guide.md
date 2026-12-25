@@ -186,10 +186,14 @@ discounted difficulty (`difficulty / DiffDivider`) while the coinbase has
 mined fewer blocks than its quota among the previous `WindowSize - 1` blocks.
 Blocks mined before the stake count too.
 
-Use the key for [account 1](#accounts) in the same shell for both examples.
+On a fresh testnet, use [account 2](#accounts) as the staker for both
+examples. Account 1 remains the default miner. On an existing network, use
+the key of a fresh account funded with 5,120,000 QKC on shard 110002 for
+shard PoSW and 20,000,000 QKC on shard 110001 for root PoSW, plus gas on
+each shard.
 
 ```sh
-STAKER_KEY=<account-1-private-key>
+STAKER_KEY='<account-2-private-key>'
 STAKER=$(cast wallet address --private-key "$STAKER_KEY")
 ```
 
@@ -206,14 +210,15 @@ cast send 0x514b430000000000000000000000000000000002 --value 5120000ether \
 ```
 
 The stake applies from the next block. To see its effect, compare the mining
-difficulty of the staking account with that of account 2, which has no stake.
+difficulty of the staking account with that of an unstaked address, such as
+account 1 on a fresh testnet.
 
 ```sh
 # Staking account: discounted difficulty
 cast rpc shard_getWork "$STAKER" --rpc-url "$SHARD_RPC" \
   | jq -r '.difficulty' | cast to-dec
-# Account 2, no stake: base difficulty
-cast rpc shard_getWork 0x6BA347c11A7E3499C06f6fDF612e247c2Dab9d61 \
+# Account 1, no stake: base difficulty
+cast rpc shard_getWork 0xea0A5a608751937FfA5371756c6526bbA1d3a203 \
   --rpc-url "$SHARD_RPC" | jq -r '.difficulty' | cast to-dec
 ```
 
@@ -222,21 +227,11 @@ and 1,688. Shard miners use the discounted difficulty automatically.
 
 ### Root PoSW
 
-Each root block reads the stakes from the shard 110001 block its parent confirmed.
-Sign discounted [root blocks](../config/README.md#root-mining-rpc) with the
-staking account's key by default. If the account designates another signer
-with `setSigner`, use that signer's key.
-
-Before staking, stop the [root miner](#mine-blocks) in its original shell
-(`kill %1` if it is job 1). Restart it with the staking key. Its default dev
-key would cause `invalid Ethash proof of work` once the discount applies.
-
-```sh
-build/bin/cluster mine --root --loop --rpc http://127.0.0.1:18391 \
-  --privateKey "$STAKER_KEY" < /dev/null > qkc-data/testnet/miners/root.log 2>&1 &
-```
-
-Stake 20,000,000 QKC to cover 20 root blocks per window.
+Send 20,000,000 QKC from `$STAKER` (account 2 on a fresh testnet) to the
+root staking contract on shard 110001. Leave the shard miners running to
+include the deposit, and account 1's root miner running to confirm the shard
+block. Since the staker has mined none of the last 511 root blocks, all
+20 discounted blocks are available once the deposit is confirmed.
 
 ```sh
 cast send 0x514b430000000000000000000000000000000001 --value 20000000ether \
@@ -252,9 +247,18 @@ cast rpc root_getWork "$STAKER" --rpc-url http://127.0.0.1:18391 \
   | jq '{number, difficulty, diffDivider}'
 ```
 
-While quota remains, the miner logs the discounted difficulty (for example
-`difficulty=1`) and signs its blocks. Check the latest header for the
-staking address and a nonzero signature.
+Once the divider appears, [stop account 1's root miner](#stop-the-miners)
+in its original shell. Mine one root block with the staking account.
+If the account has already designated a signer with `setSigner`, use that
+signer's key for `--privateKey`.
+
+```sh
+build/bin/cluster mine --root --rpc http://127.0.0.1:18391 \
+  --coinbase "$STAKER" --privateKey "$STAKER_KEY"
+```
+
+With a single root miner, check the latest header for the staking address
+and a nonzero signature before restarting account 1's [root miner](#mine-blocks).
 
 ```sh
 cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
@@ -342,8 +346,8 @@ The testnet operator holds their private keys.
 
 | Account | Address | Use in this guide |
 | --- | --- | --- |
-| Account 1 | `0xea0A5a608751937FfA5371756c6526bbA1d3a203` | Default mining recipient and [PoSW staker](#test-posw-staking) |
-| Account 2 | `0x6BA347c11A7E3499C06f6fDF612e247c2Dab9d61` | Optional sender for the operator's [transfer tests](#send-transactions) |
+| Account 1 | `0xea0A5a608751937FfA5371756c6526bbA1d3a203` | Default mining recipient and unstaked comparison for [shard PoSW](#shard-posw) |
+| Account 2 | `0x6BA347c11A7E3499C06f6fDF612e247c2Dab9d61` | Dedicated staker for the operator's [shard and root PoSW tests](#test-posw-staking) |
 
 To change the default reward address, set `CoinbaseAddress` under `[Node]`
 in the master and each shard TOML before launch.
