@@ -175,12 +175,11 @@ func (p *PoSW) verifyHeader(chain consensus.ChainHeaderReader, header, parent *t
 	if p.CalcDifficulty(chain, header.Time, parent).Cmp(header.QKCDifficulty()) != 0 {
 		return errInvalidDifficulty
 	}
-	// TODO: BaseFee support follows ChainConfig's London setting for now;
-	// revisit this check if QKC needs a different BaseFee policy.
+	// QKC follows London's EIP-1559 base fee rules but keeps the shard's
+	// genesis gas limit fixed, including at London activation.
+	// Verify the base fee separately to skip Ethereum's gas limit adjustment.
 	config := chain.Config()
 	if config.IsLondon(header.Number) {
-		// Check BaseFee separately: Ethereum's gas-limit adjustment, including
-		// the London activation increase, does not apply to QKC's fixed limit.
 		if header.BaseFee == nil {
 			return errors.New("header is missing baseFee")
 		}
@@ -311,10 +310,10 @@ func (p *PoSW) SealHash(header *types.Header) common.Hash {
 	return hash
 }
 
-// Seal is reserved for the shard mining implementation.
+// Seal implements consensus.Engine. QKC handles shard mining through
+// qkc/mining.PoWMiner instead of the generic sealing interface.
 func (p *PoSW) Seal(chain consensus.ChainHeaderReader, block *types.Block, results chan<- *types.Block, stop <-chan struct{}) error {
-	// TODO(Lun): Implement shard mining and sealing.
-	return errors.New("posw: sealing not implemented")
+	return errors.New("posw: sealing not supported")
 }
 
 // Close releases cached verification data. In-flight verification retains its
