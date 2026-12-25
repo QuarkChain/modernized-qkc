@@ -28,6 +28,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -109,8 +110,12 @@ func Start(t *testing.T, cmd *exec.Cmd) func() {
 }
 
 // Build builds cluster and geth into binDir and returns the cluster path.
-func Build(ctx context.Context, repoRoot, binDir string) (string, error) {
-	build := exec.CommandContext(ctx, "go", "build", "-o", binDir+string(os.PathSeparator), "./cmd/cluster", "./cmd/geth")
+func Build(ctx context.Context, repoRoot, binDir string, tags ...string) (string, error) {
+	args := []string{"build", "-o", binDir + string(os.PathSeparator)}
+	if len(tags) > 0 {
+		args = append(args, "-tags", strings.Join(tags, ","))
+	}
+	build := exec.CommandContext(ctx, "go", append(args, "./cmd/cluster", "./cmd/geth")...)
 	build.Dir = repoRoot
 	if output, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build cluster and geth: %w\n%s", err, output)
