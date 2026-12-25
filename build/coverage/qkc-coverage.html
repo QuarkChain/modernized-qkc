@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Modernized-qkc Code Coverage</title>
+<style>
+:root{color-scheme:light;--ink:#182c35;--muted:#506772;--line:#d8e2e5;--green:#136b5c;--amber:#93601d;--red:#ac403d;--cols:3}
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f6;color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:40px clamp(14px,4vw,52px) 64px}
+h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.04em;margin:0}
+header,.toolbar,.cards,.heading,.row{display:flex}
+header{align-items:center;justify-content:space-between;gap:16px}
+a{color:var(--green);text-underline-offset:3px}
+.cards{gap:10px;margin:24px 0;flex-wrap:wrap}
+.card{background:white;border:1px solid var(--line);border-radius:8px;padding:13px 18px;min-width:135px;flex:1}
+.card strong{display:block;font-size:26px;font-variant-numeric:tabular-nums}
+small,label,.note{color:var(--muted)}
+.toolbar{gap:12px;align-items:flex-end;margin:16px 0;flex-wrap:wrap}
+label{display:grid;gap:4px;font-size:13px}
+label:first-child{flex:1;min-width:210px}
+input,select{background:white;color:var(--ink);font:inherit;font-size:14px;border:1px solid #a9bdc3;border-radius:5px;padding:8px}
+:focus-visible{outline:3px solid #257d96;outline-offset:2px}
+.viewport{background:white;border:1px solid var(--line);border-radius:8px;overflow:auto}
+.tree{min-width:calc(245px + var(--cols) * 126px)}
+.heading,.row{display:grid;grid-template-columns:minmax(230px,1fr) repeat(var(--cols),minmax(120px,.39fr));align-items:center;gap:9px;padding:8px 14px}
+.heading{background:#e8efef;color:#34535d;font-size:13px;font-weight:650;padding-block:10px}
+.heading span:not(:first-child),.metric{text-align:right}
+.row{border-top:1px solid var(--line)}
+summary.row{cursor:pointer;list-style:none}
+summary.row::-webkit-details-marker{display:none}
+summary.row:hover{background:#eef6f3}
+.name{font-family:ui-monospace,monospace;font-size:13px;overflow-wrap:anywhere}
+summary .name:before{content:'▸';display:inline-block;width:15px;color:var(--green)}
+details[open]>summary .name:before{content:'▾'}
+.pkg>summary .name{font-weight:700}.file>summary .name{padding-left:16px}
+.method .name{padding-left:49px}.method{background:#fafcfc}
+.method small{font-size:11px;white-space:nowrap}.metric{font:600 13px/1.4 ui-monospace,monospace;color:var(--green)}
+a.metric{text-decoration:none}a.metric:hover,a.metric:focus-visible{text-decoration:underline}
+.metric small{display:block;font-size:11px;font-weight:400}
+.low{color:var(--amber)}.zero{color:var(--red)}
+.source{margin:6px 0 6px 55px;font-size:12px}.note{font-size:13px}
+.file-origin{margin-left:12px;font-size:12px}
+[hidden]{display:none!important}
+</style>
+<main>
+  <header><h1>Modernized-qkc Code Coverage</h1><a href="summary.tsv" download>Download TSV</a></header>
+  <div id="cards" class="cards"></div>
+  <div class="toolbar">
+    <label>Search packages, files, or methods<input id="search" type="search" placeholder="e.g. PeerConn or qkc/root"></label>
+    <label>Test group<select id="cohort"></select></label>
+    <label>Method coverage<select id="threshold"><option value="all">All</option><option value="zero">Uncovered (0%)</option><option value="low">Below 50%</option><option value="partial">Below 100%</option></select></label>
+  </div>
+  <div class="viewport"><div id="tree" class="tree"></div></div>
+  <p id="empty" class="note" role="status" hidden>No matching methods.</p>
+  <p class="note">Counts show covered statements / instrumented statements. A dash (—) means there are no statements to measure. Click a file or method percentage to see line coverage for that test group.</p>
+  <noscript>Enable JavaScript to explore this report, or open summary.tsv for coverage by package.</noscript>
+</main>
+<script type="application/json" id="coverage">{{COVERAGE_DATA}}</script>
+<script>
+const data = JSON.parse(document.getElementById('coverage').textContent);
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const tree = document.getElementById('tree'), cohort = document.getElementById('cohort');
+const search = document.getElementById('search'), threshold = document.getElementById('threshold');
+const columns = data.columns;
+document.documentElement.style.setProperty('--cols', columns.length);
+const percent = (hit, total) => total ? (100 * hit / total).toFixed(2) + '%' : '—';
+columns.forEach((name, i) => {
+  const card = el('div','card'), hit = data.counts[i+1], total = data.counts[0];
+  card.append(el('span','',name), el('strong','',percent(hit,total)), el('small','',hit+' / '+total));
+  document.getElementById('cards').append(card);
+  cohort.add(new Option(name,i+1));
+});
+cohort.selectedIndex = columns.length-1;
+const heading = el('div','heading');
+for (const label of ['Package / File / Method', ...columns]) heading.append(el('span','',label));
+tree.append(heading);
+
+function sourceURL(group, file, line) {
+  const id = 'file'+file.source;
+  return data.sources[group] + (line ? '?at='+id+'-L'+line : '') + '#'+id;
+}
+const sourceLinks = [];
+function selectedSource(file, fn) {
+  const link = el('a',fn ? '' : 'source',fn?.name);
+  sourceLinks.push({link,file,fn});
+  return link;
+}
+function updateSourceLinks() {
+  const group = columns[cohort.selectedIndex];
+  const label = group === 'profile' ? 'View line coverage' : 'View '+group+' line coverage';
+  for (const {link,file,fn} of sourceLinks) {
+    link.href = sourceURL(group,file,fn?.line);
+    if (fn) link.title = label;
+    else link.textContent = label;
+  }
+}
+function row(tag, item, file = item) {
+  const line = el(tag,'row'), name = el('span','name'), total = item.counts[0];
+  const hasSource = file.source !== undefined && total > 0;
+  if (item.line && file.github) {
+    const link = el('a','',item.name);
+    link.href = file.github+'#L'+item.line;
+    link.title = 'View method on GitHub';
+    name.append(link);
+  } else if (item.line) {
+    name.append(selectedSource(file,item));
+  } else {
+    name.textContent = item.name;
+  }
+  if (item.line) name.append(el('small','',' · L'+item.line));
+  line.append(name);
+  item.counts.slice(1).forEach((hit,i) => {
+    const metric = el(hasSource ? 'a' : 'span','metric',percent(hit,total));
+    if (hasSource) {
+      metric.href = sourceURL(columns[i],file,item.line);
+      metric.title = 'View '+columns[i]+' line coverage';
+    }
+    if (total && hit*2 < total) metric.classList.add(hit ? 'low' : 'zero');
+    metric.append(el('small','', hit+' / '+total));
+    metric.setAttribute('aria-label', columns[i]+' '+percent(hit,total)+' ('+hit+' / '+total+')');
+    line.append(metric);
+  });
+  return line;
+}
+const groups = data.packages.map(pkg => {
+  const group = el('details','pkg');
+  group.append(row('summary',pkg));
+  tree.append(group);
+  const files = pkg.files.map(file => {
+    const detail = el('details','file');
+    detail.append(row('summary',file));
+    detail.append(selectedSource(file));
+    if (file.github) {
+      const github = el('a','file-origin','View on GitHub');
+      github.href = file.github;
+      detail.append(github);
+    } else {
+      detail.append(el('small','file-origin','Local source snapshot'));
+    }
+    group.append(detail);
+    const methods = file.functions.map(fn => {
+      const line = row('div',fn,file);
+      line.classList.add('method');
+      detail.append(line);
+      return {line, counts:fn.counts, text:(pkg.name+'/'+file.name+' '+fn.name).toLowerCase()};
+    });
+    return {detail, methods, text:(pkg.name+'/'+file.name).toLowerCase()};
+  });
+  return {group, files, text:pkg.name.toLowerCase()};
+});
+const coverageMatches = {
+  all: () => true,
+  zero: (hit, total) => total > 0 && hit === 0,
+  low: (hit, total) => 2 * hit < total,
+  partial: (hit, total) => hit < total
+};
+function filter() {
+  const term = search.value.trim().toLowerCase(), mode = threshold.value, column = Number(cohort.value);
+  const filtering = !!term || mode !== 'all';
+  let any = false;
+  for (const {group,files,text} of groups) {
+    let showGroup = !filtering || (mode === 'all' && text.includes(term));
+    for (const {detail,methods,text:fileName} of files) {
+      let showFile = mode === 'all' && fileName.includes(term);
+      for (const {line,counts,text:method} of methods) {
+        const total = counts[0], hit = counts[column];
+        line.hidden = !(coverageMatches[mode](hit, total) && method.includes(term));
+        if (!line.hidden) showFile = true;
+      }
+      detail.hidden = !showFile;
+      // Expand matching files and their packages so a method search shows the actual rows.
+      detail.open = filtering && showFile;
+      if (showFile) showGroup = true;
+    }
+    group.hidden = !showGroup;
+    group.open = filtering && showGroup;
+    any ||= showGroup;
+  }
+  document.getElementById('empty').hidden = any;
+}
+search.addEventListener('input', filter);
+threshold.addEventListener('change', filter);
+updateSourceLinks();
+cohort.addEventListener('change', () => {
+  updateSourceLinks();
+  if (threshold.value !== 'all') filter();
+});
+</script>
+</html>
