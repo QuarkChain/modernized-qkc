@@ -53,9 +53,23 @@ import (
 //
 //	A ──dial──▶ hub ◀──dial── B
 
-// TestP2PConnectionLifecycle checks that removing A stops block delivery to A,
-// adding A back restores delivery, and shutting A down stops its slaves.
-// B must keep its original connection and continue exchanging blocks with hub.
+// TestP2PConnectionLifecycle checks that removing hub from A's static peers
+// stops shard block delivery to A, adding hub back restores it, and a clean
+// shutdown of A's master stops its slaves. B keeps its connection to hub.
+//
+//  1. Start hub, A, and B disconnected. Hub mines root block 1, then A and B
+//     add hub as a static peer. Check the peer lists and save B's TCP connection
+//     addresses. Once the root reaches A's and B's slaves, hub mines block 1
+//     on shard 110002. Check that both receive it.
+//  2. Remove hub from A's static peers. Check that A has no peers and hub
+//     lists only B. Hub mines shard block 2. B receives it and A's tip stays
+//     at block 1.
+//  3. Hub mines root block 2 while A is disconnected. Add hub back on A and
+//     wait for the root to reach A's and B's slaves. Check that both receive
+//     hub's shard block 3.
+//  4. Send SIGTERM to A's master. Check that it exits cleanly, its slaves stop,
+//     and hub drops A. B mines shard block 4 and hub receives it. Compare B's
+//     TCP addresses after removal, reconnection, and shutdown.
 func TestP2PConnectionLifecycle(t *testing.T) {
 	ctx, hub, a, b, signalA := startDisconnectedClusters(t)
 	hubID, aID, bID := hub.nodeID(ctx, t), a.nodeID(ctx, t), b.nodeID(ctx, t)
@@ -134,8 +148,18 @@ func TestP2PConnectionLifecycle(t *testing.T) {
 	require.Equal(t, originalBConnection, peers[bID].Network)
 }
 
-// TestRemoteMasterFailure kills A's master without letting it clean up.
-// A's slaves must stop on their own, and B must still exchange blocks with hub.
+// TestRemoteMasterFailure checks that A's slaves stop on their own after A's
+// master is killed and that hub drops A while keeping its connection to B.
+//
+//  1. Start hub, A, and B disconnected. Hub mines root block 1, then A and B
+//     add hub as a static peer. Check the peer lists and save B's TCP connection
+//     addresses. Once the root reaches A's and B's slaves, hub mines block 1
+//     on shard 110002. Check that both receive it.
+//  2. Send SIGKILL only to A's master and verify its exit signal. Before test
+//     cleanup, check that A's slaves release their datadir locks and their
+//     RPC ports refuse connections.
+//  3. Check that hub lists only B and B still lists hub. B mines shard block 2
+//     and hub receives it. Check that B's TCP connection addresses still match.
 func TestRemoteMasterFailure(t *testing.T) {
 	ctx, hub, a, b, signalA := startDisconnectedClusters(t)
 	hubID, aID, bID := hub.nodeID(ctx, t), a.nodeID(ctx, t), b.nodeID(ctx, t)
@@ -179,10 +203,22 @@ func TestRemoteMasterFailure(t *testing.T) {
 	require.Equal(t, originalBConnection, peers[bID].Network)
 }
 
-// TestVirtualConnFailureDisconnectsPeer breaks one hub slave's connection to A.
-// hub must then disconnect A and remove A's connections from both slaves.
-// Requests to B and requests between hub's own slaves must still work.
-// The clusters run in this process over TCP; shard handlers return test data.
+// TestVirtualConnFailureDisconnectsPeer checks that closing one hub slave's
+// virtual connection to A drops A's P2P session and removes A's routes from
+// both hub slaves. Routes to B and between hub's own slaves keep working.
+// The three clusters run in one process using real TCP connections and stubbed
+// shard handlers.
+//
+//  1. Use one-shot dials from A and B to hub to prevent automatic redials.
+//     Each hub slave fetches the probe block for its shard from both peers.
+//     Save B's peer connection to hub.
+//  2. Close the virtual connection from hub's shard 110001 to A. Check that
+//     hub lists only B and A has no peers.
+//  3. Check that both hub slaves record A's peer removal and that requests to
+//     A fail with "no virtual connection". Both slaves still fetch B's probe
+//     blocks and keep B's routes. Check that B retains the same peer connection.
+//  4. Send an empty cross-shard deposit list from hub's shard 110001 to 110002
+//     and check that the receiving slave records it.
 func TestVirtualConnFailureDisconnectsPeer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
