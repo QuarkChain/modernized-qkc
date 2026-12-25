@@ -465,7 +465,7 @@ func signShardTx(t *testing.T, key *ecdsa.PrivateKey, chainID uint64, tx types.D
 	return signed
 }
 
-// waitForPendingTx waits until the peer knows the hash and the pool has
+// waitForPendingTx waits until the shard knows the hash and the pool has
 // promoted the sender's nonce, so the next mining request can include the tx.
 func waitForPendingTx(ctx context.Context, t *testing.T, client *ethclient.Client, tx *types.Transaction) {
 	t.Helper()
@@ -733,6 +733,7 @@ func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
 // e2eBlock holds the RPC fields used to check canonical blocks and confirmations.
 type e2eBlock struct {
 	Hash              common.Hash
+	Transactions      []common.Hash
 	Miner             common.Address
 	CoinbaseAmount    *hexutil.Big
 	BaseFeePerGas     hexutil.Big
