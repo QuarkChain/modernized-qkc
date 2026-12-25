@@ -17,14 +17,16 @@ Peers check the network ID and the hash of the first root block (R0).
 
 ### Install the release
 
-Download the `.tar.gz` archive for the operator's tag from
-[QKC releases](https://github.com/QuarkChain/modernized-qkc/releases).
-Choose `linux-amd64` for x86-64 Linux. On macOS 15 or later, choose
-`darwin-arm64` for Apple silicon or `darwin-amd64` for Intel.
+Set `tag` to the operator's [release](https://github.com/QuarkChain/modernized-qkc/releases).
+The example downloads the x86-64 Linux package. On macOS 15 or later, set
+`platform` to `darwin-arm64` for Apple silicon or `darwin-amd64` for Intel.
 For optional verification, use the release's `SHA256SUMS` or GitHub build attestation.
 
 ```sh
-bundle='<release-tag>-<platform>'
+tag=qkc-v0.1.0-rc.2
+platform=linux-amd64
+bundle="$tag-$platform"
+curl -fLO "https://github.com/QuarkChain/modernized-qkc/releases/download/$tag/$bundle.tar.gz"
 tar -xzf "$bundle.tar.gz"
 cd "$bundle"
 ```
