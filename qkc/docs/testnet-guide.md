@@ -10,14 +10,30 @@ for chain IDs, RPC ports and mining parameters.
 
 ## Join an existing testnet
 
-Check out the Git tag or commit provided by the testnet operator. Use
-[`qkc/config/testnet/`](../config/testnet/) from that revision. It includes the
-bootnode's Ethereum Node Record (ENR) and the matching genesis settings for
-every chain. Peers check the network ID and the hash of the first root block (R0).
+Use the release or commit provided by the testnet operator. Its
+[`qkc/config/testnet/`](../config/testnet/) directory includes the bootnode's
+Ethereum Node Record (ENR) and the matching genesis settings for every chain.
+Peers check the network ID and the hash of the first root block (R0).
+
+### Install the Linux amd64 release
+
+Download the `.tar.gz` archive for the operator's tag from
+[QKC releases](https://github.com/QuarkChain/modernized-qkc/releases).
+For optional verification, use the release's `SHA256SUMS` or GitHub build attestation.
+
+```sh
+tag='<release-tag>'
+tar -xzf "$tag-linux-amd64.tar.gz"
+cd "$tag-linux-amd64"
+```
+
+Run the rest of the guide from this directory. The testnet stores node data
+under `./qkc-data/testnet/` by default, so keep that data directory when upgrading.
 
 ### Build
 
-From the repository root on Unix, build `cluster` and `geth`.
+To build from source on Unix, check out the operator's tag or commit and run
+this command from the repository root:
 
 ```sh
 make cluster
@@ -42,7 +58,8 @@ If you're starting a new testnet, [share the bootnode's ENR](#share-the-bootnode
 
 ### Verify the node
 
-Open a second terminal in the repository root to check the master's peers.
+Open a second terminal in the directory where you launched the node to check
+the master's peers.
 
 ```sh
 build/bin/geth attach --exec 'admin.peers.map(p => p.protocols.qkc)' \
@@ -71,7 +88,8 @@ Once your node is in sync, you can [mine blocks](#mine-blocks),
 ## Start a new testnet
 
 Start with a fresh `./qkc-data/testnet/` directory on every node.
-On the bootnode host, [build the binaries](#build) and edit
+On the bootnode host, [install the release](#install-the-linux-amd64-release)
+or [build the binaries](#build), then edit
 `qkc/config/testnet/master.toml`.
 
 Set `Root.Genesis.Timestamp` to the output of `date +%s` for a distinct R0.
@@ -84,7 +102,8 @@ with inbound peering enabled.
 
 ### Share the bootnode ENR
 
-Retrieve the bootnode's ENR in another terminal at the repository root.
+Retrieve the bootnode's ENR in another terminal in the directory where you
+launched the node.
 
 ```sh
 build/bin/geth attach --exec 'admin.nodeInfo.enr' \

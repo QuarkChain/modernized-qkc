@@ -1,0 +1,62 @@
+name: QKC testnet release
+
+on:
+  push:
+    tags:
+      - 'qkc-v*'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      BUNDLE: ${{ github.ref_name }}-linux-amd64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Build the Linux node binaries
+        run: go run build/ci.go install -static ./cmd/cluster ./cmd/geth
+
+      - name: Package the node and its testnet configuration
+        run: |
+          mkdir -p "$BUNDLE/build/bin" "$BUNDLE/qkc/config"
+          cp build/bin/cluster build/bin/geth "$BUNDLE/build/bin/"
+          cp -R qkc/config/testnet "$BUNDLE/qkc/config/"
+          cp COPYING COPYING.LESSER "$BUNDLE/"
+          tar -czf "$BUNDLE.tar.gz" "$BUNDLE"
+          sha256sum "$BUNDLE.tar.gz" > SHA256SUMS
+
+      - name: Verify the archive and run the packaged binaries
+        shell: bash
+        run: |
+          sha256sum -c SHA256SUMS
+          find ./build/bin/{cluster,geth} ./qkc/config/testnet ./COPYING ./COPYING.LESSER -type f -exec sha256sum {} + \
+            | sort > "$RUNNER_TEMP/expected-files"
+          tar -xzf "$BUNDLE.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/$BUNDLE"
+          find . -type f -exec sha256sum {} + | sort | diff -u "$RUNNER_TEMP/expected-files" -
+          build/bin/cluster --version | grep -F "cluster version $GITHUB_REF_NAME (geth "
+          build/bin/geth version | grep -Fx "Git Commit: $GITHUB_SHA"
+
+      - name: Attest the verified archive
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ env.BUNDLE }}.tar.gz
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "${GITHUB_REF_NAME#qkc-v}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "$BUNDLE.tar.gz" SHA256SUMS \
+            --verify-tag --title "$GITHUB_REF_NAME" "${flags[@]}" \
+            --notes "Testnet binaries and configuration built from $GITHUB_SHA. See the [testnet guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/qkc/docs/testnet-guide.md) for installation and startup."

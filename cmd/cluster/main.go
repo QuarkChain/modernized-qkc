@@ -46,6 +46,9 @@ import (
 	"github.com/urfave/cli/v2"
 )
 
+// releaseTag is set by build/ci.go when building a tagged QKC release.
+var releaseTag string
+
 func main() {
 	handler := log.NewTerminalHandlerWithLevel(os.Stderr, log.LevelInfo, false)
 	log.SetDefault(log.NewLogger(handler.WithLabel("ROOT")))
@@ -59,6 +62,9 @@ func newApp() *cli.App {
 	const devConfig = "qkc/config/dev/master.toml"
 	app := flags.NewApp("Start a local QuarkChain master node and its slaves")
 	app.Name = "cluster"
+	if releaseTag != "" {
+		app.Version = releaseTag + " (geth " + app.Version + ")"
+	}
 	app.Flags = []cli.Flag{
 		&cli.BoolFlag{Name: "dev", Usage: "Use " + devConfig},
 		&cli.PathFlag{Name: "config", Usage: "Master TOML configuration file"},
