@@ -46,11 +46,16 @@ import (
 //  3. The shards mine A3 and B3 before R2. With a per-shard limit of one,
 //     R2 confirms A2 and B2. R3 then confirms A3 and B3 without further
 //     shard mining. With a limit of two, R2 confirms A2, A3, B2 and B3 in order.
+//  4. After the tip advances, look up R1 by height one and by its original
+//     hash. Both queries must return R1 with the same two shard headers,
+//     A1 followed by B1.
 //
 // The closest scenario in pyquarkchain's test_cluster.py is
 // test_create_shard_at_different_height. It checks header inclusion and
 // root rewards as shards start at different root heights. Here both shards
 // start at genesis, and the header limit lets us check confirmation order.
+// The final lookup extends test_getRootBlockById and test_getRootBlockByHeight
+// in test_jsonrpc.py to a historical root with two confirmed shard headers.
 func TestRootConfirmationAndRewards(t *testing.T) {
 	t.Run("limit_1", func(t *testing.T) { testRootConfirmationAndRewards(t, 1) })
 	t.Run("limit_2", func(t *testing.T) { testRootConfirmationAndRewards(t, 2) })
@@ -130,12 +135,24 @@ func testRootConfirmationAndRewards(t *testing.T, limit int) {
 	b3 := cluster.mineBlock(ctx, t, nil, shardB, 3)
 	if limit == 2 {
 		confirm(2, rootSubsidy+2*taxPerPair, a2, a3, b2, b3)
-		return
+	} else {
+		// A root block cannot confirm shard blocks newer than itself. Wait until
+		// both pairs are eligible so the per-shard limit keeps A3 and B3 out of R2.
+		waitForShardTimestamps(ctx, t, a3, b3)
+		confirm(2, onePairReward, a2, b2)
+		// R3 must pick up the remaining pair without new shard blocks.
+		confirm(3, onePairReward, a3, b3)
 	}
-	// A root block cannot confirm shard blocks newer than itself. Wait until
-	// both pairs are eligible so the per-shard limit keeps A3 and B3 out of R2.
-	waitForShardTimestamps(ctx, t, a3, b3)
-	confirm(2, onePairReward, a2, b2)
-	// R3 must pick up the remaining pair without new shard blocks.
-	confirm(3, onePairReward, a3, b3)
+
+	// 4. Both queries must still return R1 with the original pair of headers.
+	byHeight, err := cluster.blockByNumber(ctx, 0, "0x1")
+	require.NoError(t, err)
+	require.NotNil(t, byHeight)
+	require.Equal(t, r1, byHeight.Hash)
+	var byHash e2eBlock
+	require.NoError(t, clusterRPCCall(ctx, cluster.rootRPC, &byHash, "root_getBlockByHash", r1))
+	require.Equal(t, *byHeight, byHash)
+	require.Len(t, byHash.ShardBlockHeaders, 2)
+	require.Equal(t, a1.Hash, byHash.ShardBlockHeaders[0].Hash)
+	require.Equal(t, b1.Hash, byHash.ShardBlockHeaders[1].Hash)
 }

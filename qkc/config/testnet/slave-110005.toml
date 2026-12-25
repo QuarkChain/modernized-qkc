@@ -33,7 +33,7 @@ DiscoveryV5 = false
 # Mixhash holds the genesis PoW difficulty (2000), about 11 s per block at 180 H/s.
 [Eth.Genesis]
 Nonce = 0
-Timestamp = 1797811200
+Timestamp = 1798190758
 GasLimit = 12000000
 Difficulty = "0"
 Mixhash = "0x00000000000000000000000000000000000000000000000000000000000007d0"

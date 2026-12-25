@@ -33,7 +33,6 @@ const (
 	ShardBlockBatchSize = 50
 	// DefaultShardMaxStaleness follows Python's configuration formula with a root
 	// staleness window of 22500, 60s root blocks and 10s shard blocks: 22500 * 60 / 10 = 135000.
-	// TODO(sync): Derive this from the actual root and shard configuration.
 	DefaultShardMaxStaleness = uint64(MaxStaleRootBlockHeightDiff) * 60 / 10
 	// SyncTimeout bounds individual synchronization requests, matching SYNC_TIMEOUT.
 	SyncTimeout = 30 * time.Second
