@@ -32,7 +32,7 @@ def collect(lines):
     pending = defaultdict(list)
     failures = defaultdict(list)
     cached = set()
-    # Preserve diagnostics from failed packages, including long timeout stacks.
+    # Preserve package and unfinished test diagnostics, including timeout stacks.
     logs = defaultdict(lambda: tempfile.SpooledTemporaryFile(
         max_size=256 * 1024, mode="w+", encoding="utf-8"
     ))
@@ -53,13 +53,17 @@ def collect(lines):
                 if output.rstrip().endswith("(cached)"):
                     cached.add(pkg)
             elif not output.lstrip().startswith(("=== RUN", "=== PAUSE", "=== CONT", "--- PASS:", "--- SKIP:")):
-                logs[pkg].write(output)
+                logs[pkg, test].write(output)
         elif action in ("pass", "fail", "skip"):
             if action == "fail":
                 failed_tests = failures[pkg]
                 if test and len(failed_tests) < 5:
                     failed_tests.append(test)
             if test:
+                if action in ("pass", "skip"):
+                    log = logs.pop((pkg, test), None)
+                    if log is not None:
+                        log.close()
                 if action != "skip" and "Elapsed" in event:
                     record(pending[pkg], (event["Elapsed"], pkg, test))
                 continue
@@ -69,8 +73,8 @@ def collect(lines):
                 for row in measured:
                     record(slowest, row)
             cached.discard(pkg)
-            log = logs.pop(pkg, None)
-            if log is not None:
+            for key in [key for key in logs if key[0] == pkg]:
+                log = logs.pop(key)
                 if action == "fail":
                     log.seek(0)
                     shutil.copyfileobj(log, sys.stdout)
