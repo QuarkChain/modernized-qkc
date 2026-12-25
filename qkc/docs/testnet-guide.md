@@ -28,8 +28,9 @@ make cluster
 To accept inbound peers, set `NAT = "extip:<public-ip>"` under `[Node.P2P]`
 in `qkc/config/testnet/master.toml`.
 
-The root and shard RPCs listen on all network interfaces. To limit access, use a
-firewall or [make the RPCs local](#serve-public-rpc) before launch.
+The root and shard RPCs listen on all network interfaces without authentication.
+To use them from other computers, allow TCP 18391 (root) and 18545 to 18552
+(shards) in the firewall, preferably only from IP addresses you trust.
 
 ```sh
 build/bin/cluster --config qkc/config/testnet/master.toml
@@ -128,36 +129,6 @@ pkill -P "$$" -f '(^|/)cluster mine( |$)'
 To stop one miner, run `jobs` and use its job number, for example
 `kill %1` for job 1.
 
-## Serve public RPC
-
-The preset sets `HTTPHost = "0.0.0.0"` for the root chain and all eight shards,
-so other computers can reach the node's RPCs. Allow TCP ports 18391 (root) and
-18545 to 18552 (shards) in the host's firewall and any cloud security group.
-If only a few computers need access, allow only their IP addresses.
-
-Wallets use the shard's public URL and [chain ID](#chain-ids-and-ports),
-for example `http://<public-ip>:18545` and `110001`. Remote miners can pass
-the root or shard URL to `--rpc` in the [mining commands](#mine-blocks).
-
-To change who can connect, edit `[Node]` in the master and shard TOMLs before launch.
-
-- `HTTPHost = "127.0.0.1"` accepts connections only from the node's host. With SSH
-  access, you can still use the RPC from your own computer through the
-  [SSH tunnel in the MetaMask example](#transfer-with-metamask).
-- `HTTPVirtualHosts = ["*"]` accepts requests addressed to any domain name.
-  Requests sent directly to an IP address pass the virtual host check automatically.
-- `HTTPCors = ["*"]` lets web pages on any origin call the RPC. Wallets such as
-  MetaMask and tools such as `cast` do not need it.
-
-The RPC server has no built-in TLS, authentication or rate limiting. A `getWork`
-call for a new coinbase can trigger block construction, and each chain keeps only
-its 128 most recently used candidates. A flood of these calls can make other
-miners' submissions fail with `unknown mining work`. For a long-running public
-endpoint, use an HTTPS reverse proxy with rate limiting.
-
-Keep `PrivateHost` at `127.0.0.1`, since the private ports carry trusted traffic
-within the cluster. Do not add `admin` or `debug` to `HTTPModules`.
-
 ## Send transactions
 
 Both examples send 1 QKC from your wallet on shard 110001 to a fresh address.
@@ -168,8 +139,8 @@ address as the coinbase before testing transfers.
 ### Transfer with MetaMask
 
 If MetaMask runs on the node's host, use the local RPC URL below. From
-another computer, use the node's [public RPC URL](#serve-public-rpc) or
-keep this SSH tunnel open on the computer running MetaMask.
+another computer, use `http://<node-ip>:18545`. If the port is not open, keep
+this SSH tunnel open on the computer running MetaMask and use the local URL.
 
 ```sh
 ssh -N -L 18545:127.0.0.1:18545 <user>@<node-host>
@@ -182,7 +153,7 @@ settings and select the network.
 | Field | Value |
 | --- | --- |
 | Network name | `QKC testnet 110001` (suggested) |
-| RPC URL | `http://127.0.0.1:18545` (local or SSH) or the node's public RPC URL |
+| RPC URL | `http://127.0.0.1:18545` (local or SSH) or `http://<node-ip>:18545` |
 | Chain ID | `110001` |
 | Currency symbol | `QKC` |
 

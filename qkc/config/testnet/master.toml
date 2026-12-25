@@ -13,6 +13,8 @@ EnableMiningRPC = true
 HTTPHost = "0.0.0.0"
 HTTPPort = 18391
 HTTPModules = ["web3", "root"]
+HTTPVirtualHosts = ["*"]
+HTTPCors = ["*"]
 
 # External P2P. The bootnode keeps BootstrapNodesV5 empty; other nodes list
 # the bootnode ENR here. Set NAT to "extip:<public-ip>" on a public host.

@@ -16,6 +16,8 @@ IPCPath = "qkc-shard-110005.ipc"
 HTTPHost = "0.0.0.0"
 HTTPPort = 18549
 HTTPModules = ["eth", "net", "web3", "shard"]
+HTTPVirtualHosts = ["*"]
+HTTPCors = ["*"]
 
 # Shards do not use geth P2P. The master carries shard traffic over its own P2P.
 [Node.P2P]
