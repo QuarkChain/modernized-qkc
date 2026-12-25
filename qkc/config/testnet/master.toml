@@ -19,7 +19,7 @@ HTTPCors = ["*"]
 # External P2P. The bootnode keeps BootstrapNodesV5 empty; other nodes list
 # the bootnode ENR here. Set NAT to "extip:<public-ip>" on a public host.
 [Node.P2P]
-ListenAddr = ":30303"
+ListenAddr = ":60606"
 MaxPeers = 25
 NoDial = false
 NoDiscovery = false

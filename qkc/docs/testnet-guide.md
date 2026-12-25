@@ -78,8 +78,8 @@ Set `Root.Genesis.Timestamp` to the output of `date +%s` for a distinct R0.
 Use the same value on all nodes, no earlier than any shard's genesis.
 
 Set `BootstrapNodesV5 = []` under `[Node.P2P]`. If the bootnode is behind
-a firewall or NAT, allow or forward UDP 30303 for peer discovery and
-TCP 30303 for peer connections. Then [launch the cluster](#launch-the-cluster)
+a firewall or NAT, allow or forward UDP 60606 for peer discovery and
+TCP 60606 for peer connections. Then [launch the cluster](#launch-the-cluster)
 with inbound peering enabled.
 
 ### Share the bootnode ENR
