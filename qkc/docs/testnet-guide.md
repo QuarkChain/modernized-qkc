@@ -131,97 +131,51 @@ To stop one miner, run `jobs` and use its job number, for example
 
 ## Send transactions
 
-Both examples send 1 QKC from your wallet on shard 110001 to a fresh address.
+Both examples send 1 QKC from your wallet on shard 110001.
 
 If your wallet needs test QKC, [mine on shard 110001](#mine-blocks) with your
 address as the coinbase before testing transfers.
 
 ### Transfer with MetaMask
 
-If MetaMask runs on the node's host, use the local RPC URL below. From
-another computer, use `http://<node-ip>:18545`. If the port is not open, keep
-this SSH tunnel open on the computer running MetaMask and use the local URL.
-
-```sh
-ssh -N -L 18545:127.0.0.1:18545 <user>@<node-host>
-```
-
 Add a custom network in MetaMask. Each shard has its own
-[chain ID and RPC URL](#chain-ids-and-ports). For shard 110001, enter these
+[chain ID and RPC port](#chain-ids-and-ports). For shard 110001, enter these
 settings and select the network.
 
 | Field | Value |
 | --- | --- |
 | Network name | `QKC testnet 110001` (suggested) |
-| RPC URL | `http://127.0.0.1:18545` (local or SSH) or `http://<node-ip>:18545` |
+| RPC URL | `http://<node-ip>:18545` |
 | Chain ID | `110001` |
 | Currency symbol | `QKC` |
 
-Select your funded wallet as the sender. On the node's host, create a
-recipient address.
-
-```sh
-RECIPIENT=$(cast wallet address --private-key "0x$(openssl rand -hex 32)")
-echo "$RECIPIENT"
-```
-
-Send 1 QKC to that address with the fees MetaMask suggests. The transaction
-is usually included in a block on shard 110001 within 20 seconds.
-Then check the balance, which should be `1.000000000000000000`.
-
-```sh
-cast balance "$RECIPIENT" --ether --rpc-url http://127.0.0.1:18545
-```
-
-The balance may revert if you restart the node before a root block confirms
-the shard block.
-
-After a [reset](#stop-restart-and-reset), MetaMask still holds the account's
-activity and nonce from the old chain. Clear the activity and nonce data in
-MetaMask's advanced settings before sending again.
+Send 1 QKC to another address with the fees MetaMask suggests, then check that
+the recipient's balance on shard 110001 increases by 1 QKC.
 
 ### Cross-shard transfer with cast
 
-In one shell on the node's host, create a recipient on shard 110002 and check
-its starting balance.
+Call the outbox on shard 110001 to send 1 QKC to a new address on shard 110002.
+It refunds any `--value` above the transfer amount and destination gas cost.
+See the [outbox arguments and fee calculation](single-node-cluster-test-guide.md#test-a-cross-shard-transfer).
 
 ```sh
+NODE_IP='<node-ip>'
 XSHARD_KEY='<your-test-wallet-private-key>'
 XSHARD_TO=$(cast wallet address --private-key "0x$(openssl rand -hex 32)")
-cast balance "$XSHARD_TO" --rpc-url http://127.0.0.1:18546
-```
-
-Call the outbox on shard 110001. It refunds any `--value` above the transfer
-amount and destination gas cost. See the [outbox arguments and fee calculation](single-node-cluster-test-guide.md#test-a-cross-shard-transfer).
-
-```sh
-XSHARD_TX=$(cast send 0x000000000000000000000000000000514b430100 \
+cast send 0x000000000000000000000000000000514b430100 \
   'send(uint256,address,uint256,uint64,bool,bytes)' \
   110002 "$XSHARD_TO" 1000000000000000000 9000 true 0x \
-  --rpc-url http://127.0.0.1:18545 --private-key "$XSHARD_KEY" \
+  --rpc-url "http://$NODE_IP:18545" --private-key "$XSHARD_KEY" \
   --gas-limit 120000 --gas-price 2gwei --priority-gas-price 2gwei \
-  --value 1000018000000000000 --async)
-echo "$XSHARD_TX"
-```
-
-Check the receipt on shard 110001 and the recipient's balance on shard 110002.
-
-```sh
-cast receipt "$XSHARD_TX" status --async --rpc-url http://127.0.0.1:18545
-cast balance "$XSHARD_TO" --ether --rpc-url http://127.0.0.1:18546
+  --value 1000018000000000000
 ```
 
 Shard 110002 credits the recipient after a root block confirms the source
-block, usually within one to two minutes. Repeat the queries until the
-receipt shows success and the balance is `1.000000000000000000`.
+block, usually within one to two minutes. The balance should then be 1 QKC.
 
-- If `cast send` reports `replacement transaction underpriced`, your wallet
-  already has a pending transaction with that nonce on shard 110001. To avoid
-  replacing it, wait for that transaction (such as the MetaMask transfer) to
-  confirm before retrying.
-- If `cast receipt` reports `tx not found`, the transaction may still be
-  pending on shard 110001. Check the receipt again after the next block on
-  that shard.
+```sh
+cast balance "$XSHARD_TO" --ether --rpc-url "http://$NODE_IP:18546"
+```
 
 ## Test PoSW staking
 
@@ -241,37 +195,30 @@ STAKER=$(cast wallet address --private-key "$STAKER_KEY")
 
 ### Shard PoSW
 
-To cover the full shard window at genesis, multiply the shard's
-[stake per block](#chain-ids-and-ports) by 256. On shard 110002, deposit
-5,120,000 QKC into the shard staking contract.
+Stake 5,120,000 QKC on shard 110002 to cover its full window of 256 blocks at
+20,000 QKC each. For another shard, use its [stake per block](#chain-ids-and-ports).
 
 ```sh
-SHARD_RPC=http://127.0.0.1:18546
+SHARD_RPC='http://<node-ip>:18546'
 cast send 0x514b430000000000000000000000000000000002 --value 5120000ether \
   --rpc-url "$SHARD_RPC" --private-key "$STAKER_KEY" \
   --gas-limit 100000 --gas-price 2gwei --priority-gas-price 2gwei
 ```
 
-The stake applies from the next block. Check the locked amount, then compare
-the work for the staking account with the work for an account without stake.
+The stake applies from the next block. To see its effect, compare the mining
+difficulty of the staking account with that of account 2, which has no stake.
 
 ```sh
-cast call 0x514b430000000000000000000000000000000002 \
-  'getLockedStakes(address)(uint256,address)' "$STAKER" --rpc-url "$SHARD_RPC"
+# Staking account: discounted difficulty
 cast rpc shard_getWork "$STAKER" --rpc-url "$SHARD_RPC" \
   | jq -r '.difficulty' | cast to-dec
+# Account 2, no stake: base difficulty
 cast rpc shard_getWork 0x6BA347c11A7E3499C06f6fDF612e247c2Dab9d61 \
   --rpc-url "$SHARD_RPC" | jq -r '.difficulty' | cast to-dec
 ```
 
-While the staking account has quota, its miner automatically uses the base
-difficulty divided by 20, rounded down. For example, at a base difficulty
-of 1,688, `shard_getWork` returns 84 for the staking account and 1,688 for
-the unstaked account.
-
-At the same hash rate, finding a valid seal takes about one twentieth as
-long on average with the discount. Shard blocks may arrive sooner, and
-shorter block intervals can raise the base difficulty.
+The first result should be about one twentieth of the second, for example 84
+and 1,688. Shard miners use the discounted difficulty automatically.
 
 ### Root PoSW
 
