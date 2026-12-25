@@ -15,16 +15,18 @@ Use the release or commit provided by the testnet operator. Its
 Ethereum Node Record (ENR) and the matching genesis settings for every chain.
 Peers check the network ID and the hash of the first root block (R0).
 
-### Install the Linux amd64 release
+### Install the release
 
 Download the `.tar.gz` archive for the operator's tag from
 [QKC releases](https://github.com/QuarkChain/modernized-qkc/releases).
+Choose `linux-amd64` for x86-64 Linux, `darwin-arm64` for Apple silicon Macs,
+or `darwin-amd64` for Intel Macs.
 For optional verification, use the release's `SHA256SUMS` or GitHub build attestation.
 
 ```sh
-tag='<release-tag>'
-tar -xzf "$tag-linux-amd64.tar.gz"
-cd "$tag-linux-amd64"
+bundle='<release-tag>-<platform>'
+tar -xzf "$bundle.tar.gz"
+cd "$bundle"
 ```
 
 Run the rest of the guide from this directory. The testnet stores node data
@@ -88,7 +90,7 @@ Once your node is in sync, you can [mine blocks](#mine-blocks),
 ## Start a new testnet
 
 Start with a fresh `./qkc-data/testnet/` directory on every node.
-On the bootnode host, [install the release](#install-the-linux-amd64-release)
+On the bootnode host, [install the release](#install-the-release)
 or [build the binaries](#build), then edit
 `qkc/config/testnet/master.toml`.
 

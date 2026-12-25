@@ -1,6 +1,6 @@
 ## QuarkChain testnet
 
-Download the Linux amd64 node package from [QKC releases](https://github.com/QuarkChain/modernized-qkc/releases).
+Download node packages for Linux amd64 and macOS (Apple silicon or Intel) from [QKC releases](https://github.com/QuarkChain/modernized-qkc/releases).
 The [testnet guide](qkc/docs/testnet-guide.md) covers installation and startup.
 
 ## Go Ethereum
