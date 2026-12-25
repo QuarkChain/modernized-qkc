@@ -35,7 +35,7 @@ ShardConfigs = ["slave-110001.toml", "slave-110002.toml", "slave-110003.toml", "
 
 # At 180 H/s, the genesis difficulty of 10000 gives about 56 s per root block.
 [Root.Genesis]
-Timestamp = 1797811200
+Timestamp = 1798190758
 Difficulty = "10000"
 
 [Root.Genesis.Config]
