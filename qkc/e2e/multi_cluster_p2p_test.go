@@ -284,7 +284,7 @@ func TestVirtualConnFailureDisconnectsPeer(t *testing.T) {
 // startDisconnectedClusters starts three clusters with RPC-controlled simulated mining.
 func startDisconnectedClusters(t *testing.T) (context.Context, *e2eCluster, *e2eCluster, *e2eCluster, func(syscall.Signal) error) {
 	t.Helper()
-	clusters := newE2EClusters(t, 3, []nodeOverride{useSimulatedMining})
+	clusters := newE2EClusters(t, 3, true, []nodeOverride{useSimulatedMining})
 	hub, a, b := clusters[0], clusters[1], clusters[2]
 	hub.start(t)
 	signalA := a.start(t)

@@ -25,6 +25,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -179,7 +180,7 @@ func TestMultiClusterPeerRootSync(t *testing.T) {
 		history = append(history, blocks[0])
 	}
 	blockFetchPeer.stop()
-	stopSourceCluster()
+	require.NoError(t, stopSourceCluster(syscall.SIGTERM))
 
 	for _, tc := range []struct {
 		name               string
@@ -230,7 +231,7 @@ func TestMultiClusterPeerRootSync(t *testing.T) {
 					t.Fatalf("peer serving an out-of-window fork was not disconnected: %v", ctx.Err())
 				}
 				c.requireTip(ctx, t, 0, uint64(tc.local), localHash)
-				stopCluster()
+				require.NoError(t, stopCluster(syscall.SIGTERM))
 				require.Contains(t, c.rootSyncFailure(t), "no common root ancestor within staleness limit")
 			} else {
 				// The canonical block at the target height must match the peer's hash.
@@ -295,7 +296,7 @@ func TestMultiClusterPeerRootSync(t *testing.T) {
 		c.requireTip(ctx, t, 0, parent.NumberU64(), parent.Hash())
 		// Stop the cluster so its log is complete, then check that this block's
 		// seal caused the import failure.
-		stopCluster()
+		require.NoError(t, stopCluster(syscall.SIGTERM))
 		failure := c.rootSyncFailure(t)
 		require.Contains(t, failure, fmt.Sprintf("insert root block %x", invalid.Hash()))
 		require.Contains(t, failure, "invalid Ethash mix hash")
