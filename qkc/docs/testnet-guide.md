@@ -28,8 +28,8 @@ make cluster
 To accept inbound peers, set `NAT = "extip:<public-ip>"` under `[Node.P2P]`
 in `qkc/config/testnet/master.toml`.
 
-If this host will [serve public shard RPC](#serve-public-rpc), configure the
-shard TOMLs before launch.
+The root and shard RPCs listen on all network interfaces. To limit access, use a
+firewall or [make the RPCs local](#serve-public-rpc) before launch.
 
 ```sh
 build/bin/cluster --config qkc/config/testnet/master.toml
@@ -130,28 +130,33 @@ To stop one miner, run `jobs` and use its job number, for example
 
 ## Serve public RPC
 
-By default, shard RPCs listen on `127.0.0.1`. If you have SSH access to
-the node, you can use a shard RPC from your own computer through the
-[SSH tunnel in the MetaMask example](#transfer-with-metamask).
+The preset sets `HTTPHost = "0.0.0.0"` for the root chain and all eight shards,
+so other computers can reach the node's RPCs. Allow TCP ports 18391 (root) and
+18545 to 18552 (shards) in the host's firewall and any cloud security group.
+If only a few computers need access, allow only their IP addresses.
 
-To serve public RPC, edit `[Node]` in each of the eight slave TOMLs before launch.
+Wallets use the shard's public URL and [chain ID](#chain-ids-and-ports),
+for example `http://<public-ip>:18545` and `110001`. Remote miners can pass
+the root or shard URL to `--rpc` in the [mining commands](#mine-blocks).
 
-- Set `HTTPHost = "0.0.0.0"` to listen on all interfaces. Open TCP ports 18545 to
-  18552 in the firewall.
+To change who can connect, edit `[Node]` in the master and shard TOMLs before launch.
+
+- `HTTPHost = "127.0.0.1"` accepts connections only from the node's host. With SSH
+  access, you can still use the RPC from your own computer through the
+  [SSH tunnel in the MetaMask example](#transfer-with-metamask).
 - `HTTPVirtualHosts = ["*"]` accepts requests addressed to any domain name.
   Requests sent directly to an IP address pass the virtual host check automatically.
 - `HTTPCors = ["*"]` lets web pages on any origin call the RPC. Wallets such as
   MetaMask and tools such as `cast` do not need it.
 
-Wallets use the shard's public URL and [chain ID](#chain-ids-and-ports),
-for example `http://<public-ip>:18545` and `110001`. The endpoint also
-accepts [shard mining RPCs](../config/README.md#shard-mining-rpc). Remote
-miners can pass the same URL to `--rpc` in the [shard mining command](#mine-blocks).
+The RPC server has no built-in TLS, authentication or rate limiting. A `getWork`
+call for a new coinbase can trigger block construction, and each chain keeps only
+its 128 most recently used candidates. A flood of these calls can make other
+miners' submissions fail with `unknown mining work`. For a long-running public
+endpoint, use an HTTPS reverse proxy with rate limiting.
 
-Keep the root RPC on 127.0.0.1. Use an HTTPS reverse proxy with rate limiting
-for a long-running public endpoint. The RPC server has no built-in TLS,
-authentication or rate limiting, and a `shard_getWork` call for a new
-coinbase can trigger block construction.
+Keep `PrivateHost` at `127.0.0.1`, since the private ports carry trusted traffic
+within the cluster. Do not add `admin` or `debug` to `HTTPModules`.
 
 ## Send transactions
 

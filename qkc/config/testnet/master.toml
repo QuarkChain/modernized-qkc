@@ -10,7 +10,7 @@ IPCPath = "qkc-master.ipc"
 CoinbaseAddress = "0xea0A5a608751937FfA5371756c6526bbA1d3a203"
 StartLocalMining = false
 EnableMiningRPC = true
-HTTPHost = "127.0.0.1"
+HTTPHost = "0.0.0.0"
 HTTPPort = 18391
 HTTPModules = ["web3", "root"]
 

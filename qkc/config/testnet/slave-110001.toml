@@ -13,7 +13,7 @@ CoinbaseAddress = "0xea0A5a608751937FfA5371756c6526bbA1d3a203"
 StartLocalMining = false
 EnableMiningRPC = true
 IPCPath = "qkc-shard-110001.ipc"
-HTTPHost = "127.0.0.1"
+HTTPHost = "0.0.0.0"
 HTTPPort = 18545
 HTTPModules = ["eth", "net", "web3", "shard"]
 
