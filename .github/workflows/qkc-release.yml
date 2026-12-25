@@ -3,7 +3,7 @@ name: QKC testnet release
 on:
   push:
     tags:
-      - 'qkc-v*'
+      - 'v*'
 
 jobs:
   build:
@@ -88,7 +88,7 @@ jobs:
           cat *.sha256 > SHA256SUMS
           sha256sum -c SHA256SUMS
           flags=()
-          if [[ "${GITHUB_REF_NAME#qkc-v}" == *-* ]]; then
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             flags+=(--prerelease)
           fi
           gh release create "$GITHUB_REF_NAME" *.tar.gz SHA256SUMS --repo "$GITHUB_REPOSITORY" \

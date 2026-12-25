@@ -23,7 +23,7 @@ The example downloads the x86-64 Linux package. On macOS 15 or later, set
 For optional verification, use the release's `SHA256SUMS` or GitHub build attestation.
 
 ```sh
-tag=qkc-v0.1.0-rc.2
+tag=v0.1.0-rc.1
 platform=linux-amd64
 bundle="$tag-$platform"
 curl -fLO "https://github.com/QuarkChain/modernized-qkc/releases/download/$tag/$bundle.tar.gz"

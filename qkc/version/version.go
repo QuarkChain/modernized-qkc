@@ -17,6 +17,5 @@
 // Package version reports the QuarkChain client version.
 package version
 
-// Version defaults to a development build. For releases, build/ci.go sets it
-// to the full Git tag, including the qkc-v prefix.
-var Version = "qkc-v0.0.0-dev"
+// Version identifies the QKC build. For releases, build/ci.go sets it to the Git tag.
+var Version = "v0.0.0-untagged"

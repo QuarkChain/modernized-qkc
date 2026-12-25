@@ -4,12 +4,12 @@ Choose a tested commit that contains the [release workflow](../../.github/workfl
 and the intended [testnet configuration](../config/testnet/), including the bootnode ENR.
 The tag sets the QKC version shown by `cluster --version`.
 
-Use a new tag such as `qkc-v0.1.0-rc.3` for a release candidate or `qkc-v0.1.0` for a stable release.
+Use a new tag such as `v0.1.0-rc.1` for a release candidate or `v0.1.0` for a stable release.
 Set `commit` and `tag` in a clone whose `origin` points to `QuarkChain/modernized-qkc`.
 
 ```sh
 commit='<tested-commit-sha>'
-tag=qkc-v0.1.0-rc.3
+tag=v0.1.0-rc.1
 git tag "$tag" "$commit" && git push origin "refs/tags/$tag"
 ```
 
