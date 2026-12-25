@@ -67,7 +67,7 @@ MaxBlocksPerRootBlock = 18
 [Eth.Genesis.Config.QuarkChain.PoSW]
 AdjustmentCutoff = 7
 AdjustmentFactor = 512
-MinimumDifficulty = "500"
+MinimumDifficulty = "512"
 CoinbaseAmount = "6500000000000000000"
 EpochInterval = 3153600
 DecayFactor = "0.88"

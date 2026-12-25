@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
 	"github.com/ethereum/go-ethereum/node"
@@ -190,6 +191,10 @@ func TestTestnetPreset(t *testing.T) {
 		shard := config.QuarkChain
 		if shard.ConsensusType != params.ConsensusEthash {
 			t.Errorf("chain %v must use POW_ETHASH", slave.Info.ChainID)
+		}
+		minDifficulty := shard.PoSW.MinimumDifficulty
+		if got := poswshard.CalcDifficulty(shard.PoSW, 1, 0, minDifficulty); got.Cmp(minDifficulty) <= 0 {
+			t.Errorf("chain %v: one-second block at minimum difficulty %v got %v, want an increase", slave.Info.ChainID, minDifficulty, got)
 		}
 		if stakePerBlockQKC[i] == 0 {
 			if shard.PoSW.StakingEnabled {

@@ -330,11 +330,11 @@ For the TOML fields, see the [configuration reference](../config/README.md).
 | Chain | Genesis difficulty | `MinimumDifficulty` |
 | --- | --- | --- |
 | Root | 10,000 | 2,500 |
-| Each shard | 2,000 | 500 |
+| Each shard | 2,000 | 512 |
 
-pyquarkchain uses the genesis difficulty as its minimum. The testnet sets
-the minimum to a quarter of the genesis value so difficulty can fall on
-slower machines. For block 1, the node adjusts the genesis difficulty using
+pyquarkchain uses the genesis difficulty as its minimum. The testnet uses
+lower minimums so difficulty can fall on slower machines.
+For block 1, the node adjusts the genesis difficulty using
 the time since genesis. After a long pause, the new block's difficulty can
 fall by up to 99/1024 of its parent's difficulty on the root chain or
 99/512 on a shard.
