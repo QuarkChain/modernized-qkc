@@ -19,8 +19,8 @@ Peers check the network ID and the hash of the first root block (R0).
 
 Download the `.tar.gz` archive for the operator's tag from
 [QKC releases](https://github.com/QuarkChain/modernized-qkc/releases).
-Choose `linux-amd64` for x86-64 Linux, `darwin-arm64` for Apple silicon Macs,
-or `darwin-amd64` for Intel Macs.
+Choose `linux-amd64` for x86-64 Linux. On macOS 15 or later, choose
+`darwin-arm64` for Apple silicon or `darwin-amd64` for Intel.
 For optional verification, use the release's `SHA256SUMS` or GitHub build attestation.
 
 ```sh
