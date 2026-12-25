@@ -656,10 +656,10 @@ func observedTransferDeposit(t *testing.T, deposit *types.DepositTx) transferDep
 	}
 }
 
-// checkBlockDeposits checks a destination block's deposits in order and the
-// recipient's total balance increase since genesis.
+// checkBlockDeposits returns the destination block after checking its deposits
+// in order and the recipient's total balance increase since genesis.
 // The destination shards in these cases do not receive root mining rewards.
-func (c *e2eCluster) checkBlockDeposits(ctx context.Context, t *testing.T, destination uint64, block *e2eBlock, recipient common.Address, credit uint64, want ...transferDeposit) {
+func (c *e2eCluster) checkBlockDeposits(ctx context.Context, t *testing.T, destination uint64, block *e2eBlock, recipient common.Address, credit uint64, want ...transferDeposit) *types.Block {
 	t.Helper()
 	c.waitForBlock(ctx, t, destination, uint64(block.Number), block.Hash)
 	dst := c.shardClient(ctx, t, destination)
@@ -674,6 +674,7 @@ func (c *e2eCluster) checkBlockDeposits(ctx context.Context, t *testing.T, desti
 	require.Equal(t, want, got, "shard %d block %d deposits", destination, block.Number)
 	change := balanceChange(ctx, t, dst, recipient, block.Hash)
 	require.Zerof(t, change.Cmp(new(big.Int).SetUint64(credit)), "shard %d block %d recipient credit: got %s, want %d", destination, block.Number, change, credit)
+	return mined
 }
 
 // balanceChange measures an account's balance change since genesis at an exact block hash.
@@ -738,6 +739,7 @@ func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
 // e2eBlock holds the RPC fields used to check canonical blocks and confirmations.
 type e2eBlock struct {
 	Hash              common.Hash
+	ParentHash        common.Hash
 	Transactions      []common.Hash
 	Miner             common.Address
 	CoinbaseAmount    *hexutil.Big

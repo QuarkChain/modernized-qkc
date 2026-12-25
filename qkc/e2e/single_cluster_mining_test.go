@@ -465,3 +465,67 @@ func TestEpochRewardsAndStake(t *testing.T) {
 	a4 := cluster.mineBlock(ctx, t, nil, shardA, 4)
 	require.Equal(t, big.NewInt(275), balanceChange(ctx, t, a, rootMiner, a4.Hash))
 }
+
+// TestShardWorkAfterRootAdvance checks what happens to a miner's candidate
+// block when the root chain advances while the miner is working on shard B.
+// The candidate's shard parent determines whether B still accepts it. Its
+// root reference determines which confirmed transfers it can credit.
+//
+// Block names give the chain (R for root, A or B for a shard) and height.
+// R0 and B0 are the genesis blocks on the root chain and shard B.
+//
+//  1. A miner requests a candidate for B1 while the root is at R0. Shard A
+//     then records a 42-wei transfer to B in A1, and R1 confirms A1. The
+//     miner requests another B1 candidate. Both extend B0, but the new
+//     candidate reflects R1 and has a different hash to seal.
+//  2. The miner submits the earlier candidate first. B0 is still the shard
+//     tip and R0 is still on the root chain, so B accepts it as B1. B1
+//     references R0, before the confirmation, so the recipient gets nothing.
+//  3. The miner submits the second candidate. B now expects a block that
+//     extends B1, so it rejects the candidate built on B0 as stale.
+//  4. B2 builds on B1, references R1 and credits the 42 wei. B3 contains
+//     no deposit, and the recipient's balance stays at 42 wei.
+//
+// pyquarkchain's test_submit_work in test_miner.py also checks that a
+// miner cannot submit work after the shard parent changes.
+func TestShardWorkAfterRootAdvance(t *testing.T) {
+	ctx, cluster := startSingleCluster(t)
+	recipient := common.Address{0xbe}
+
+	// 1. Request work on B on either side of R1's confirmation of A1.
+	r0, err := cluster.blockByNumber(ctx, 0, "0x0")
+	require.NoError(t, err)
+	require.NotNil(t, r0)
+	before := cluster.getWork(ctx, t, shardB)
+	a1, deposits := cluster.mineBlockWithCrossShardTransfers(ctx, t, nil, shardA, 1, senderKey,
+		[]crossShardTransfer{{shardB, recipient, 42, 1}})
+	r1 := cluster.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{a1})
+	after := cluster.getWork(ctx, t, shardB)
+	require.Equal(t, before.Number, after.Number)
+	require.NotEqual(t, before.SealHash, after.SealHash)
+
+	// 2. Submit the earlier candidate and check B1's deposit list and root reference.
+	var accepted bool
+	err = cluster.miningRPC(ctx, shardB, &accepted, "submitWork", before.SealHash, types.BlockNonce{}, common.Hash{})
+	require.NoError(t, err)
+	require.True(t, accepted)
+	b1 := cluster.waitForBlock(ctx, t, shardB, 1, common.Hash{})
+	unpaid := cluster.checkBlockDeposits(ctx, t, shardB, b1, recipient, 0)
+	extra, err := unpaid.Header().QKCExtra()
+	require.NoError(t, err)
+	require.Equal(t, r0.Hash, extra.PrevRootBlock)
+
+	// 3. The competing candidate also extends B0. B1 must stay at the tip.
+	err = cluster.miningRPC(ctx, shardB, nil, "submitWork", after.SealHash, types.BlockNonce{}, common.Hash{})
+	require.ErrorContains(t, err, mining.ErrStaleWork.Error())
+	cluster.requireTip(ctx, t, shardB, 1, b1.Hash)
+
+	// 4. Check the R1 reference and the credit in B2, then rule out a second credit in B3.
+	b2 := cluster.mineBlock(ctx, t, nil, shardB, 2)
+	paid := cluster.checkBlockDeposits(ctx, t, shardB, b2, recipient, 42, deposits[0])
+	extra, err = paid.Header().QKCExtra()
+	require.NoError(t, err)
+	require.Equal(t, r1.Hash, extra.PrevRootBlock)
+	b3 := cluster.mineBlock(ctx, t, nil, shardB, 3)
+	cluster.checkBlockDeposits(ctx, t, shardB, b3, recipient, 42)
+}
