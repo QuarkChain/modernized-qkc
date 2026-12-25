@@ -302,6 +302,21 @@ directories on all nodes when switching to a new genesis. Resetting the
 bootnode also removes its node key from `./qkc-data/testnet/root/`.
 After restarting the bootnode, [share the new ENR](#share-the-bootnode-enr).
 
+## Publish a release
+
+With `origin` pointing to `QuarkChain/modernized-qkc`, tag a tested commit that
+includes the [current bootnode ENR](#share-the-bootnode-enr). Use a new tag
+for each release candidate (`v0.1.0-rc.1`) or stable release (`v0.1.0`).
+
+```sh
+tag=v0.1.0-rc.1
+git tag "$tag" '<tested-commit-sha>' && git push origin "refs/tags/$tag"
+```
+
+The [release workflow](../../.github/workflows/qkc-release.yml) sets the version
+shown by `cluster --version` to the tag. Check [Releases](https://github.com/QuarkChain/modernized-qkc/releases)
+for all three platform archives and `SHA256SUMS`.
+
 ## Network reference
 
 ### Chain IDs and ports

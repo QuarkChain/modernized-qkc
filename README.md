@@ -1,9 +1,3 @@
-## QuarkChain testnet
-
-Download node packages for Linux amd64 and macOS (Apple silicon or Intel) from [QKC releases](https://github.com/QuarkChain/modernized-qkc/releases).
-The [testnet guide](qkc/docs/testnet-guide.md) covers installation and startup.
-Maintainers can follow the [release guide](qkc/docs/release-guide.md) to publish a new version.
-
 ## Go Ethereum
 
 Golang execution layer implementation of the Ethereum protocol.
