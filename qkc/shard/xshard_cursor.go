@@ -61,11 +61,11 @@ type XShardChain interface {
 
 // RootBlockByNumber reads a root block on the ancestry of tip, including forks.
 func (c *ShardChain) RootBlockByNumber(tip common.Hash, number uint64) *qkctypes.RootBlock {
-	for block := c.RootBlock(tip); block != nil; block = c.RootBlock(block.ParentHash()) {
-		if block.NumberU64() == number {
-			return block
+	for header := c.GetRootHeader(tip); header != nil; header = c.GetRootHeader(header.ParentHash) {
+		if uint64(header.Number) == number {
+			return c.RootBlock(header.Hash())
 		}
-		if block.NumberU64() < number {
+		if uint64(header.Number) < number {
 			return nil
 		}
 	}

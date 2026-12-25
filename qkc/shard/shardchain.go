@@ -35,8 +35,10 @@ import (
 	qkctypes "github.com/ethereum/go-ethereum/qkc/types"
 )
 
-// Each shard keeps its own recent roots, including all confirmed shard headers.
-const rootBlockCacheLimit = 256
+const (
+	rootBlockCacheLimit  = 256
+	rootHeaderCacheLimit = 4096 // An idle shard may need to walk far beyond the recent root bodies.
+)
 
 var (
 	// ErrVerifyShardBlock marks root-reference validation failures, including
@@ -127,10 +129,11 @@ var (
 // canonical hash mappings. Callers must not independently change the head or
 // import canonical headers through core.BlockChain.
 type ShardChain struct {
-	db              ethdb.KeyValueStore // Database of the root blocks seen by the shard
-	rootBlocksCache *lru.Cache[common.Hash, *qkctypes.RootBlock]
-	chain           *core.BlockChain
-	builder         *miner.Miner // The node's shared builder; nil for an import-only shard
+	db               ethdb.KeyValueStore // Database of the root blocks seen by the shard
+	rootBlocksCache  *lru.Cache[common.Hash, *qkctypes.RootBlock]
+	rootHeadersCache *lru.Cache[common.Hash, *qkctypes.RootBlockHeader]
+	chain            *core.BlockChain
+	builder          *miner.Miner // The node's shared builder; nil for an import-only shard
 
 	// NewShardChain creates a shard chain on top of the given chain, reading the
 	// root blocks and incoming deposits from db. For a QuarkChain configuration,
@@ -145,7 +148,8 @@ type ShardChain struct {
 func NewShardChain(db ethdb.KeyValueStore, chain *core.BlockChain, builder *miner.Miner) *ShardChain {
 	c := &ShardChain{
 		db: db, chain: chain, builder: builder,
-		rootBlocksCache: lru.NewCache[common.Hash, *qkctypes.RootBlock](rootBlockCacheLimit),
+		rootBlocksCache:  lru.NewCache[common.Hash, *qkctypes.RootBlock](rootBlockCacheLimit),
+		rootHeadersCache: lru.NewCache[common.Hash, *qkctypes.RootBlockHeader](rootHeaderCacheLimit),
 	}
 	if config := chain.Config(); config.QuarkChain != nil {
 		chain.SetXShardInbox(NewXShardInbox(config, c))
@@ -874,13 +878,25 @@ func (c *ShardChain) RootBlock(hash common.Hash) *qkctypes.RootBlock {
 	return block
 }
 
-// GetRootHeader returns a copy of the header and caches the full root block.
+// GetRootHeader returns a shared, read-only header from any stored root branch.
+// Callers that need to modify it must first use qkctypes.CopyRootBlockHeader.
 func (c *ShardChain) GetRootHeader(hash common.Hash) *qkctypes.RootBlockHeader {
-	block := c.RootBlock(hash)
-	if block == nil {
-		return nil
+	if header, ok := c.rootHeadersCache.Get(hash); ok {
+		return header
 	}
-	return block.Header()
+	// Ancestry walks should neither displace recent bodies nor decode
+	// the shard headers of intermediate roots.
+	var header *qkctypes.RootBlockHeader
+	if block, ok := c.rootBlocksCache.Peek(hash); ok {
+		header = block.Header()
+	} else {
+		header = rawdb.ReadRootBlockHeader(c.db, hash)
+		if header == nil || header.Hash() != hash {
+			return nil
+		}
+	}
+	c.rootHeadersCache.Add(hash, header)
+	return header
 }
 
 // HasRootBlock reports whether the shard has stored this root on any branch.
@@ -888,7 +904,7 @@ func (c *ShardChain) HasRootBlock(hash common.Hash) bool {
 	return c.rootBlocksCache.Contains(hash) || rawdb.HasRootBlock(c.db, hash)
 }
 
-// prevRootBlock returns the header of the root block referenced by a shard block.
+// prevRootBlock returns the read-only root header referenced by a shard block.
 // Callers must handle genesis separately because G0's previous-root hash is empty.
 func (c *ShardChain) prevRootBlock(header *types.Header) (*qkctypes.RootBlockHeader, error) {
 	extra, err := header.QKCExtra()

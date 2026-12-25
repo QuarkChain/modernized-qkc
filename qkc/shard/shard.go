@@ -310,7 +310,7 @@ func (s *Shard) HasRootBlock(hash common.Hash) bool {
 	return s.chain.HasRootBlock(hash)
 }
 
-// GetRootHeader reads a stored root on any branch for sync admission.
+// GetRootHeader returns a shared, read-only root header for sync admission.
 func (s *Shard) GetRootHeader(hash common.Hash) *qkctypes.RootBlockHeader {
 	return s.chain.GetRootHeader(hash)
 }

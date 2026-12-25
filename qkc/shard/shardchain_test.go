@@ -1462,6 +1462,7 @@ func TestInsertShardBlockStoredReferenceError(t *testing.T) {
 	qkcrawdb.WriteLastConfirmedBlockHash(rootDB, env.rootGenesis.Hash(), env.genesis.Hash())
 	env.sc.db = rootDB
 	env.sc.rootBlocksCache.Purge() // The replacement database has no cached roots.
+	env.sc.rootHeadersCache.Purge()
 	if err := env.sc.InsertShardBlock(block); !errors.Is(err, ErrShardStateInconsistency) || !errors.Is(err, ErrUnknownRootBlock) || errors.Is(err, ErrClusterStateInconsistency) {
 		t.Fatalf("missing stored parent reference error mismatch: %v", err)
 	}
@@ -1486,6 +1487,7 @@ func TestInsertShardBlockCurrentRootError(t *testing.T) {
 	qkcrawdb.WriteLastConfirmedBlockHash(rootDB, env.rootGenesis.Hash(), env.genesis.Hash())
 	env.sc.db = rootDB
 	env.sc.rootBlocksCache.Purge()
+	env.sc.rootHeadersCache.Purge()
 	env.setRootTip(env.rootGenesis)
 	fork := env.makeBlocks(env.genesis, 1, env.rootGenesis, 2)[0]
 	if err := env.sc.InsertShardBlock(fork); !errors.Is(err, ErrShardStateInconsistency) || !errors.Is(err, ErrUnknownRootBlock) || errors.Is(err, ErrClusterStateInconsistency) {
@@ -1777,7 +1779,7 @@ func (db *rootReadCounter) Has(key []byte) (bool, error) {
 }
 
 // Successful imports populate the cache on both branches. A miss must not
-// hide a later import, and a caller modifying a header must not change the block.
+// hide a later import, and repeated lookups share the cached header.
 func TestShardRootBlockCache(t *testing.T) {
 	env := newTestEnv(t)
 	a, b := newRoot(env.rootGenesis, 1), newRoot(env.rootGenesis, 2)
@@ -1793,10 +1795,8 @@ func TestShardRootBlockCache(t *testing.T) {
 		if !env.sc.HasRootBlock(hash) || env.sc.RootBlock(hash).Hash() != hash {
 			t.Fatalf("missing root %x", hash)
 		}
-		header := env.sc.GetRootHeader(hash)
-		header.Number++
-		if env.sc.GetRootHeader(hash).Hash() != hash {
-			t.Fatal("header aliases cached root")
+		if header := env.sc.GetRootHeader(hash); header == nil || header.Hash() != hash {
+			t.Fatalf("missing header for cached root %x", hash)
 		}
 	}
 	if root := env.sc.RootBlockByNumber(b.Hash(), 0); root == nil || root.Hash() != env.rootGenesis.Hash() {
@@ -1807,15 +1807,55 @@ func TestShardRootBlockCache(t *testing.T) {
 	}
 	// After eviction a full read repopulates the cache for header queries.
 	env.sc.rootBlocksCache.Purge()
+	env.sc.rootHeadersCache.Purge()
 	if env.sc.RootBlock(b.Hash()).Hash() != b.Hash() || env.sc.GetRootHeader(b.Hash()).Hash() != b.Hash() || db.reads != 1 {
 		t.Fatalf("reloading a side root took %d reads, want 1", db.reads)
 	}
-	// A header lookup also populates the cache for later full-block reads.
+	// A cold header lookup skips body decoding and leaves the block cache untouched.
 	db.reads = 0
-	if header := env.sc.GetRootHeader(a.Hash()); header == nil || header.Hash() != a.Hash() {
+	header := env.sc.GetRootHeader(a.Hash())
+	if header == nil || header.Hash() != a.Hash() {
 		t.Fatal("failed to reload the root header")
 	}
-	if block := env.sc.RootBlock(a.Hash()); block == nil || block.Hash() != a.Hash() || db.reads != 1 {
-		t.Fatalf("reading a header then its block took %d reads, want 1", db.reads)
+	if env.sc.GetRootHeader(a.Hash()) != header {
+		t.Fatal("repeated lookup did not reuse the cached header")
+	}
+	if db.reads != 1 || env.sc.rootBlocksCache.Contains(a.Hash()) {
+		t.Fatal("expected a single header read without caching the full block")
+	}
+	if block := env.sc.RootBlock(a.Hash()); block == nil || block.Hash() != a.Hash() || db.reads != 2 {
+		t.Fatalf("reading a header then its block took %d reads, want 2", db.reads)
+	}
+}
+
+// A shard catching up after a long idle period repeatedly walks from the tip
+// past the full-block cache. Only the requested root needs its body.
+func TestShardRootAncestryBeyondBlockCache(t *testing.T) {
+	env := newTestEnv(t)
+	tip := env.rootGenesis
+	for i := range 500 {
+		tip = newRoot(tip, uint64(i))
+		env.addRoot(tip, env.genesis)
+	}
+	env.sc.rootBlocksCache.Purge()
+	db := &rootReadCounter{KeyValueStore: env.db}
+	env.sc.db = db
+
+	root := env.sc.RootBlockByNumber(tip.Hash(), 0)
+	if root == nil || root.Hash() != env.rootGenesis.Hash() || len(root.ShardBlockHeaders()) != 1 {
+		t.Fatal("missing root genesis or its shard header")
+	}
+	if n := env.sc.rootBlocksCache.Len(); n != 1 {
+		t.Errorf("ancestry walk cached %d full roots, want only the target", n)
+	}
+	db.reads = 0
+	if !env.sc.isRootDescendant(tip.Header(), root.Header()) {
+		t.Fatal("tip does not descend from genesis")
+	}
+	if got := env.sc.RootBlockByNumber(tip.Hash(), 0); got == nil || got.Hash() != root.Hash() {
+		t.Fatal("missing cached root genesis")
+	}
+	if db.reads != 0 {
+		t.Fatalf("repeated ancestry walks caused %d database reads, want 0", db.reads)
 	}
 }
