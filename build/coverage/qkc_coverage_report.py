@@ -16,10 +16,9 @@ from urllib.parse import quote
 TOOLS = Path(__file__).resolve().parent
 REPORT_PAGE = "index.html"
 SOURCE_PAGES = {
-    "e2e (cluster)": "e2e-cluster.html",
-    "e2e (all)": "e2e-all.html",
-    "unittest": "unittest.html",
-    "combined": "combined.html",
+    "E2E": "e2e.html",
+    "Unit Test": "unittest.html",
+    "Combined": "combined.html",
     "profile": "combined.html",  # Preserve the standalone imported report's URL.
 }
 LOCATION = re.compile(r"^(.+):(\d+)\.(\d+),(\d+)\.(\d+)$")
@@ -189,14 +188,11 @@ def write_report(output, module, watched, inputs, *, watch_groups=None):
     else:
         cohorts = {}
         if "node" in names:
-            cohorts["e2e (cluster)"] = hits["node"]
-        if "harness" in names:
-            cohorts["e2e (all)"] = hits["node"] | hits["harness"]
+            cohorts["E2E"] = hits["node"]
         if "packages" in names:
-            cohorts["unittest"] = hits["packages"]
-        # A source range can run in several processes and suites. Count its
-        # statements once if any of those processes executed it.
-        cohorts["combined"] = set().union(*hits.values())
+            cohorts["Unit Test"] = hits["packages"]
+        # Count statements shared by node and package tests only once.
+        cohorts["Combined"] = set().union(*cohorts.values())
 
     columns = list(cohorts)
     # Each row starts with the number of instrumented statements, followed by

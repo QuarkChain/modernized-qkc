@@ -47,6 +47,47 @@ class CoverageReportTest(unittest.TestCase):
                 "tools/...\t2\t1 (50.00%)", "tools/net/testutil\t1\t1 (100.00%)", "tools/test\t1\t0 (0.00%)",
             ])
 
+    def test_e2e_counts_node_calls_but_excludes_test_driver_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "qkc/e2e").mkdir(parents=True)
+            (root / "cmd/cluster").mkdir(parents=True)
+            (root / "go.mod").write_text("module example.test/report\n\ngo 1.22\n")
+            (root / "qkc/value.go").write_text("""package qkc
+func NodeOnly() int { return 1 }
+func DriverOnly() int { return 2 }
+""")
+            (root / "cmd/cluster/main.go").write_text("""package main
+import "example.test/report/qkc"
+func main() { _ = qkc.NodeOnly() }
+""")
+            (root / "qkc/e2e/node_test.go").write_text("""package e2e
+import (
+    "os/exec"
+    "testing"
+    "example.test/report/qkc"
+)
+func TestNode(t *testing.T) {
+    _ = qkc.DriverOnly()
+    if out, err := exec.Command("go", "run", "../../cmd/cluster").CombinedOutput(); err != nil {
+        t.Fatalf("%v: %s", err, out)
+    }
+}
+""")
+            (root / "config.json").write_text(json.dumps({
+                "watch": ["./qkc/..."], "exclude_from_watch": ["./qkc/e2e"],
+                "unit_tests": [], "e2e_tests": [{"package": "./qkc/e2e"}],
+            }))
+            script = Path(__file__).resolve().with_name("qkc-coverage.py")
+            subprocess.run([sys.executable, script, "--config", "config.json", "--output-dir", "report"],
+                           cwd=root, env={**os.environ, "TMPDIR": tmp}, check=True, stdout=subprocess.DEVNULL)
+            report = root / "report"
+            self.assertEqual((report / "summary.tsv").read_text().splitlines()[0],
+                             "package\tstatements\tE2E\tCombined")
+            for name in ("e2e.cover", "combined.cover"):
+                blocks = (report / name).read_text().splitlines()[1:]
+                self.assertEqual([line.split()[-1] for line in blocks], ["1", "0"])
+
     def test_source_links_follow_published_blobs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -115,22 +156,22 @@ func TestSecond(t *testing.T) { _ = new(Second).Read() }
                 unit = root / "Unit.cover"
                 unit.write_text(first.read_text() + "example.test/report/extra.go:2.21,2.33 1 1\n")
                 report = write_report(root / "report", "example.test/report", ["example.test/report"],
-                                      [("node", first), ("harness", second), ("packages", unit)])
+                                      [("node", first), ("node", second), ("packages", unit)])
             finally:
                 os.chdir(original)
-            self.assertEqual(report["columns"], ["e2e (cluster)", "e2e (all)", "unittest", "combined"])
-            self.assertEqual(report["counts"], [4, 1, 2, 2, 3])
+            self.assertEqual(report["columns"], ["E2E", "Unit Test", "Combined"])
+            self.assertEqual(report["counts"], [4, 2, 2, 3])
             extra, file = report["packages"][0]["files"]
             self.assertEqual((extra["source"], file["source"]), (0, 1))
-            self.assertEqual(file["counts"], [3, 1, 2, 1, 2])
+            self.assertEqual(file["counts"], [3, 2, 1, 2])
             self.assertEqual({fn["name"]: fn["counts"] for fn in file["functions"]}, {
-                "(First).Read": [1, 1, 1, 1, 1],
-                "(*Second).Read": [1, 0, 1, 0, 1],
-                "Unused": [1, 0, 0, 0, 0],
+                "(First).Read": [1, 1, 1, 1],
+                "(*Second).Read": [1, 1, 0, 1],
+                "Unused": [1, 0, 0, 0],
             })
             # Read Go's hit markers in source order: UnitOnly, First.Read, Second.Read, Unused.
             for group, hits in {
-                "e2e (cluster)": "0100", "e2e (all)": "0110", "unittest": "1100", "combined": "1110",
+                "E2E": "0110", "Unit Test": "1100", "Combined": "1110",
             }.items():
                 with self.subTest(group=group):
                     page = root / "report" / report["sources"][group]

@@ -10,7 +10,7 @@
 CGO_ENABLED=0 python3 build/coverage/qkc-coverage.py --output-dir ./build/coverage/qkc-report
 ```
 
-完成后，用浏览器打开 `build/coverage/qkc-report/index.html`。每个测试组都有独立的逐行覆盖页面，`combined.html` 显示合并结果。同目录的 `summary.tsv` 可用表格软件打开。
+完成后，用浏览器打开 `build/coverage/qkc-report/index.html`。三列的逐行覆盖页面分别是 `e2e.html`、`unittest.html` 和 `combined.html`。同目录的 `summary.tsv` 可用表格软件打开。
 
 ### 用已有测试结果生成网页（可选）
 
@@ -39,24 +39,25 @@ python3 build/coverage/qkc-coverage.py --profile qkc.cover --output-dir ./build/
 
 用浏览器打开报告目录中的 `index.html`。页面顶部显示整体覆盖率，展开下方的包和文件，可以查看每个方法的覆盖率。
 
-![覆盖率报告示例，顶部是四组覆盖率，下方按包列出已覆盖语句数和总语句数](coverage-overview.png)
+![覆盖率报告示例，顶部是 E2E、Unit Test 和 Combined 覆盖率，下方按包列出已覆盖语句数和总语句数](coverage-overview.png)
 
-以图中的 `cmd/cluster` 为例：共 232 条可统计语句，E2E 节点执行了 74 条（31.90%），合并包测试后共覆盖 188 条（81.03%）。点击包名可展开查看文件和方法。
+图中的 `cmd/cluster` 有 232 条可统计语句。E2E 节点覆盖了 140 条，单元测试覆盖了 124 条，其中 73 条两组都执行过。去重后共覆盖 191 条（82.33%）。
 
 | 列名 | 统计来源 |
 | --- | --- |
-| `e2e (cluster)` | E2E 启动的 master 和分片节点执行的代码。 |
-| `e2e (all)` | 上述节点和 E2E 测试进程执行的代码。 |
-| `unittest` | 单独运行各 Go 包测试时执行的代码。 |
-| `combined` | E2E 和包测试覆盖的语句并集，同一条语句只计一次。 |
+| `E2E` | 仅统计 E2E 启动的 master 和分片节点执行的语句。 |
+| `Unit Test` | 单独运行各 Go 包测试时执行的语句。 |
+| `Combined` | E2E 和 Unit Test 覆盖的语句并集。 |
+
+三列使用相同的统计范围。E2E 测试进程负责启动节点和检查结果，它直接调用的业务代码只有在节点或单元测试也执行过时才计入覆盖率。
 
 点击文件或方法所在行的任一百分比，即可查看该列对应的逐行覆盖。点击方法的百分比会直接定位到声明行。源码页顶部可以切换测试组，保留当前文件和方法定位。
 
 **例：找出 E2E 中节点没有执行的根链方法。**
 
 1. 在报告网页的搜索框输入 `qkc/root`。
-2. **Test group** 选 `e2e (cluster)`，**Method coverage** 选 **Uncovered (0%)**。
-3. 点击匹配方法的 **e2e (cluster)** 百分比，或展开文件后点击 **View e2e (cluster) line coverage**。在源码页切换到 `unittest`，即可查看包测试是否执行了同一段代码。
+2. **Test group** 选 `E2E`，**Method coverage** 选 **Uncovered (0%)**。
+3. 点击匹配方法的 **E2E** 百分比，或展开文件后点击 **View E2E line coverage**。在源码页切换到 `Unit Test`，即可查看单元测试是否执行了同一段代码。
 
 ## 如何调整统计范围
 
@@ -65,9 +66,9 @@ python3 build/coverage/qkc-coverage.py --profile qkc.cover --output-dir ./build/
 | 配置项 | 决定什么 |
 | --- | --- |
 | `watch` | 选择要统计的 Go 包。排除指定包后，只显示有可插桩语句的包，即使覆盖率为 0%。 |
-| `exclude_from_watch` | 从报告和覆盖率合计中排除的包。默认排除 `./qkc/test` 和 `./qkc/net/testutil`，这些包的测试仍按 `unit_tests` 运行。 |
+| `exclude_from_watch` | 从所有列的覆盖率统计中排除指定包。默认排除 `./qkc/e2e`、`./qkc/test` 和 `./qkc/net/testutil`。测试仍按 `unit_tests` 和 `e2e_tests` 运行。 |
 | `unit_tests` | 运行哪些 Go 包的测试。填 `[]` 可跳过包测试。 |
-| `e2e_tests` | 默认运行 `./qkc/e2e` 包的全部测试。需要筛选时，可用 `run` 指定测试名正则，例如 `^TestMultiCluster`。 |
+| `e2e_tests` | 默认运行 `./qkc/e2e` 包的全部测试。可用 `run` 指定测试名正则，例如 `^TestMultiCluster`。每个配置的测试包都需要启动节点并产生覆盖率数据。 |
 
 **例：把 `./core/state` 加进报告。**
 

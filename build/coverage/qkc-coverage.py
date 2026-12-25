@@ -52,35 +52,25 @@ def collect(config, module, watched, work, run):
 
     for index, (pkg, pattern) in enumerate(suites.items()):
         suite = work / f"e2e-{index}"
-        nodes, harness = suite / "nodes", suite / "test-process"
+        nodes = suite / "nodes"
         nodes.mkdir(parents=True)
-        harness.mkdir()
         binary = suite / "e2e.test"
-        # Include the test package even when the report watches only node code.
-        harness_scope = ",".join(dict.fromkeys([*watched, pkg]))
-        subprocess.run(["go", "test", "-c", "-covermode=atomic", f"-coverpkg={harness_scope}",
-                        "-o", binary, pkg], check=True)
-        # The E2E harness builds the master and shard executables at runtime. Pass
-        # coverage flags to those builds and include both executable entry points.
+        # Build the test driver before enabling coverage for the master and shard
+        # binaries it builds at runtime. Only those nodes contribute to E2E.
+        subprocess.run(["go", "test", "-c", "-o", binary, pkg], check=True)
         node_scope = ",".join(dict.fromkeys([*watched, f"{module}/cmd/cluster", f"{module}/cmd/geth"]))
         env = os.environ.copy()
         env["GOFLAGS"] = f"{env.get('GOFLAGS', '')} -cover -covermode=atomic -coverpkg={node_scope}".strip()
         env["GOCOVERDIR"] = str(nodes)
         directory = root if pkg == module else root / pkg.removeprefix(module + "/")
-        # Child nodes inherit GOCOVERDIR. The test binary writes to its own
-        # directory so the report can show node-only and whole-E2E coverage.
-        subprocess.run([binary, f"-test.run={pattern}", "-test.count=1", "-test.timeout=35m",
-                        f"-test.gocoverdir={harness}"], cwd=directory, env=env, check=True)
-        for raw, name in ((nodes, "node"), (harness, "harness")):
-            if not any(raw.glob("covcounters.*")):
-                # QKC E2E must produce node counters. Other suites can run entirely in-process.
-                if raw == nodes and pkg != module + "/qkc/e2e":
-                    continue
-                raise SystemExit(f"Missing coverage counters in {raw} for {pkg} ({pattern})")
-            profile = suite / (name + ".cover")
-            subprocess.run(["go", "tool", "covdata", "textfmt", f"-i={raw}", f"-pkg={scope}",
-                            f"-o={profile}"], check=True)
-            inputs.append((name, profile))
+        subprocess.run([binary, f"-test.run={pattern}", "-test.count=1", "-test.timeout=35m"],
+                       cwd=directory, env=env, check=True)
+        if not any(nodes.glob("covcounters.*")):
+            raise SystemExit(f"Missing node coverage counters in {nodes} for {pkg} ({pattern})")
+        profile = suite / "node.cover"
+        subprocess.run(["go", "tool", "covdata", "textfmt", f"-i={nodes}", f"-pkg={scope}",
+                        f"-o={profile}"], check=True)
+        inputs.append(("node", profile))
     return inputs
 
 

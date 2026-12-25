@@ -10,7 +10,7 @@ On Linux, use Python 3.9 or later and the Go version specified in [go.mod](../..
 CGO_ENABLED=0 python3 build/coverage/qkc-coverage.py --output-dir ./build/coverage/qkc-report
 ```
 
-Open `build/coverage/qkc-report/index.html` in your browser. Each test group has a line coverage page, with `combined.html` showing the union. The same directory contains `summary.tsv` for use in a spreadsheet.
+Open `build/coverage/qkc-report/index.html` in your browser. The three columns link to line coverage in `e2e.html`, `unittest.html`, and `combined.html`. The same directory contains `summary.tsv` for use in a spreadsheet.
 
 ### Generate a report from an existing coverage profile (optional)
 
@@ -39,24 +39,25 @@ Once the workflow is merged into the default branch, it is scheduled to test tha
 
 Open `index.html` in the report directory. The cards at the top show overall coverage. Expand a package and then a file in the table below to see coverage for individual functions and methods.
 
-![Coverage report with four overall percentages above a table of covered and total statements by package](coverage-overview.png)
+![Coverage report with E2E, Unit Test, and Combined percentages above a table of covered and total statements by package](coverage-overview.png)
 
-In the screenshot, `cmd/cluster` has 232 instrumented statements. The E2E nodes executed 74 of them (31.90%). Together, the E2E and package tests covered 188 (81.03%).
+In the screenshot, `cmd/cluster` has 232 instrumented statements. The E2E nodes covered 140 and unit tests covered 124. Both groups executed 73 of those statements, so together they covered 191 (82.33%).
 
 | Column | What it counts |
 | --- | --- |
-| `e2e (cluster)` | Statements executed by the master and shard nodes started by the E2E tests. |
-| `e2e (all)` | Statements executed by those nodes or by the E2E test process itself. |
-| `unittest` | Statements executed during the separate Go package test run. |
-| `combined` | Statements covered by either E2E or package tests, counting each statement once. |
+| `E2E` | Statements executed by the master and shard nodes started by E2E tests. |
+| `Unit Test` | Statements executed during the separate Go package test run. |
+| `Combined` | The union of statements covered by E2E and Unit Test. |
+
+All three columns use the same denominator. The E2E test process starts nodes and checks results. Code called directly by that process counts only if a node or a unit test also executes it.
 
 Click a percentage in a file or method row to see line coverage for that column. Method percentages take you to the declaration. Use the selector at the top of the source page to switch groups while keeping the same file and method in view.
 
 **Find root-chain methods that the E2E nodes never executed**
 
 1. Enter `qkc/root` in the search box.
-2. Set **Test group** to `e2e (cluster)` and **Method coverage** to **Uncovered (0%)**.
-3. Click a matching method's **e2e (cluster)** percentage, or expand the file and click **View e2e (cluster) line coverage**. Switch to `unittest` on the source page to see whether the package tests exercised the same code.
+2. Set **Test group** to `E2E` and **Method coverage** to **Uncovered (0%)**.
+3. Click a matching method's **E2E** percentage, or expand the file and click **View E2E line coverage**. Switch to `Unit Test` on the source page to see whether unit tests exercised the same code.
 
 ## Change which packages to measure and which tests to run
 
@@ -65,9 +66,9 @@ Local runs and GitHub Actions measure `./qkc/...`, `./consensus/poswroot`, `./co
 | Setting | What it controls |
 | --- | --- |
 | `watch` | Go packages to measure. After applying exclusions, the report lists packages with instrumented statements, including those with 0% coverage. |
-| `exclude_from_watch` | Packages to omit from the report and its totals. The defaults are `./qkc/test` and `./qkc/net/testutil`. Their tests still run when selected by `unit_tests`. |
+| `exclude_from_watch` | Packages to exclude from all columns. The defaults are `./qkc/e2e`, `./qkc/test`, and `./qkc/net/testutil`. Tests still run as configured by `unit_tests` and `e2e_tests`. |
 | `unit_tests` | Go packages whose tests will run. Set to `[]` to skip package tests. |
-| `e2e_tests` | E2E suites to run. The default runs every test in `./qkc/e2e`. To select tests by name, set `run` to a regular expression such as `^TestMultiCluster`. |
+| `e2e_tests` | The default runs every test in `./qkc/e2e`. To select tests by name, set `run` to a regular expression such as `^TestMultiCluster`. Each configured suite must start nodes that emit coverage data. |
 
 **Add `./core/state` to the report**
 

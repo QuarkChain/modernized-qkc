@@ -1,6 +1,6 @@
 {
   "watch": ["./qkc/...", "./consensus/poswroot", "./consensus/poswshard", "./cmd/cluster"],
-  "exclude_from_watch": ["./qkc/test", "./qkc/net/testutil"],
+  "exclude_from_watch": ["./qkc/e2e", "./qkc/test", "./qkc/net/testutil"],
   "unit_tests": ["./qkc/...", "./consensus/poswroot", "./consensus/poswshard", "./cmd/cluster"],
   "e2e_tests": [
     {"package": "./qkc/e2e"}
