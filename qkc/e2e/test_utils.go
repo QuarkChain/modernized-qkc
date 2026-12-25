@@ -155,6 +155,21 @@ func newE2EClusters(t *testing.T, count int, configure []nodeOverride, extraChai
 	return clusters
 }
 
+// startClusterPair starts the configured clusters and connects B to A at root block 1.
+func startClusterPair(t *testing.T, a, b *e2eCluster) (context.Context, *poswshard.PoSW) {
+	t.Helper()
+	a.start(t)
+	b.start(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	t.Cleanup(cancel)
+	pow := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
+	t.Cleanup(func() { require.NoError(t, pow.Close()) })
+	root := a.mineBlock(ctx, t, pow, 0, 1)
+	b.setPeer(t, a, true)
+	b.waitForRootDelivery(ctx, t, root)
+	return ctx, pow
+}
+
 // startE2EClusters starts isolated clusters and shares a test miner across them.
 func startE2EClusters(t *testing.T, count int, rootPoSW *params.PoSWConfig) (context.Context, []*e2eCluster, *poswshard.PoSW) {
 	t.Helper()
@@ -799,6 +814,7 @@ func (c *e2eCluster) waitForBlockByNumber(ctx context.Context, t *testing.T, cha
 	}
 }
 
+// miningRPC routes mining requests to the root (chain ID zero) or a shard.
 func (c *e2eCluster) miningRPC(ctx context.Context, chainID uint64, result any, method string, args ...any) error {
 	if chainID == 0 {
 		return clusterRPCCall(ctx, c.rootRPC, result, "root_"+method, args...)
@@ -818,14 +834,21 @@ func (c *e2eCluster) getWork(ctx context.Context, t *testing.T, chainID uint64, 
 	return work
 }
 
-// mineBlock uses a zero seal for POW_SIMULATE when pow is nil. Both modes
-// wait for the submitted block to appear on the canonical chain.
-func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, height uint64, coinbase ...common.Address) *e2eBlock {
+// getWorkAtHeight checks that the node is ready to mine the expected block.
+func (c *e2eCluster) getWorkAtHeight(ctx context.Context, t *testing.T, chainID, height uint64, coinbase ...common.Address) *mining.RPCMiningWork {
 	t.Helper()
 	work := c.getWork(ctx, t, chainID, coinbase...)
 	if uint64(work.Number) != height || work.Difficulty == nil || work.Difficulty.ToInt().Sign() <= 0 {
 		t.Fatalf("chain %d work: height %d, difficulty %v, want height %d and positive difficulty", chainID, work.Number, work.Difficulty, height)
 	}
+	return &work
+}
+
+// mineBlock uses a zero seal for POW_SIMULATE when pow is nil. Both modes
+// wait for the submitted block to appear on the canonical chain.
+func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard.PoSW, chainID, height uint64, coinbase ...common.Address) *e2eBlock {
+	t.Helper()
+	work := c.getWorkAtHeight(ctx, t, chainID, height, coinbase...)
 	var nonce types.BlockNonce
 	var mixHash common.Hash
 	if pow != nil {
