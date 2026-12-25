@@ -23,7 +23,6 @@ import (
 	"math/big"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
@@ -48,15 +47,7 @@ func startTwoConnectedClusters(t *testing.T, extraChainIDs ...uint64) (context.C
 func startConnectedPair(t *testing.T, clusters []*e2eCluster) (context.Context, *e2eCluster, *e2eCluster, *poswshard.PoSW) {
 	t.Helper()
 	a, b := clusters[0], clusters[1]
-	a.start(t)
-	b.start(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	t.Cleanup(cancel)
-	pow := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
-	t.Cleanup(func() { require.NoError(t, pow.Close()) })
-	root := a.mineBlock(ctx, t, pow, 0, 1)
-	b.setPeer(t, a, true)
-	b.waitForRootDelivery(ctx, t, root)
+	ctx, pow := startClusterPair(t, a, b)
 	return ctx, a, b, pow
 }
 
