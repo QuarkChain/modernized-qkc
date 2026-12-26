@@ -1,0 +1,97 @@
+name: QKC testnet release
+
+on:
+  push:
+    tags:
+      - 'qkc-v*'
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: ubuntu-latest
+            build_flags: -static
+          - platform: darwin-arm64
+            runner: macos-15
+          - platform: darwin-amd64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      BUNDLE: ${{ github.ref_name }}-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+
+      - name: Build the node binaries
+        run: |
+          test "$(go env GOOS)-$(go env GOARCH)" = "${{ matrix.platform }}"
+          go run build/ci.go install ${{ matrix.build_flags }} ./cmd/cluster ./cmd/geth
+
+      - name: Package the node with the testnet and dev configurations
+        run: |
+          mkdir -p "$BUNDLE/build/bin" "$BUNDLE/qkc/config"
+          cp build/bin/cluster build/bin/geth "$BUNDLE/build/bin/"
+          cp -R qkc/config/testnet qkc/config/dev "$BUNDLE/qkc/config/"
+          cp COPYING COPYING.LESSER "$BUNDLE/"
+          COPYFILE_DISABLE=1 tar -czf "$BUNDLE.tar.gz" "$BUNDLE"
+          shasum -a 256 "$BUNDLE.tar.gz" > "$BUNDLE.sha256"
+
+      - name: Verify the archive and run the packaged binaries
+        shell: bash
+        run: |
+          find ./build/bin/{cluster,geth} ./qkc/config/{testnet,dev} ./COPYING ./COPYING.LESSER -type f -exec shasum -a 256 {} + \
+            | sort > "$RUNNER_TEMP/expected-files"
+          tar -xzf "$BUNDLE.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/$BUNDLE"
+          find . -type f -exec shasum -a 256 {} + | sort | diff -u "$RUNNER_TEMP/expected-files" -
+          build/bin/cluster --version | grep -F "cluster version $GITHUB_REF_NAME (geth "
+          build/bin/cluster dev-accounts > /dev/null
+          build/bin/geth version | grep -Fx "Git Commit: $GITHUB_SHA"
+
+      - name: Attest the verified archive
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ env.BUNDLE }}.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.BUNDLE }}
+          path: |
+            ${{ env.BUNDLE }}.tar.gz
+            ${{ env.BUNDLE }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ github.ref_name }}-*
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat *.sha256 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          flags=()
+          if [[ "${GITHUB_REF_NAME#qkc-v}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" *.tar.gz SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$GITHUB_REF_NAME" "${flags[@]}" \
+            --notes "Testnet binaries and configuration built from $GITHUB_SHA. See the [testnet guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/qkc/docs/testnet-guide.md) for installation and startup."
