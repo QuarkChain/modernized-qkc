@@ -18,7 +18,7 @@ Peers check the network ID and the hash of the first root block (R0).
 ### Install the release
 
 Use the exact [release tag](https://github.com/QuarkChain/modernized-qkc/releases)
-provided by the operator, including the `qkc-v` prefix when present.
+provided by the operator, including the `qkc-v` prefix.
 The example downloads the x86-64 Linux package. On macOS 15 or later, set
 `platform` to `darwin-arm64` for Apple silicon or `darwin-amd64` for Intel.
 For optional verification, use the release's `SHA256SUMS` or GitHub build attestation.
@@ -45,7 +45,7 @@ to exit. From the newly extracted directory, set `old` to the previous
 release directory and compare the master and shard configurations.
 
 ```sh
-old=../v0.1.0-rc.1-linux-amd64
+old=../qkc-v0.1.0-rc.1-linux-amd64
 diff -ru "$old/qkc/config/testnet" qkc/config/testnet
 ```
 
