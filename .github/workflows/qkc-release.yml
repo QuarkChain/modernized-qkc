@@ -36,11 +36,11 @@ jobs:
           test "$(go env GOOS)-$(go env GOARCH)" = "${{ matrix.platform }}"
           go run build/ci.go install ${{ matrix.build_flags }} ./cmd/cluster ./cmd/geth
 
-      - name: Package the node and its testnet configuration
+      - name: Package the node with the testnet and dev configurations
         run: |
           mkdir -p "$BUNDLE/build/bin" "$BUNDLE/qkc/config"
           cp build/bin/cluster build/bin/geth "$BUNDLE/build/bin/"
-          cp -R qkc/config/testnet "$BUNDLE/qkc/config/"
+          cp -R qkc/config/testnet qkc/config/dev "$BUNDLE/qkc/config/"
           cp COPYING COPYING.LESSER "$BUNDLE/"
           COPYFILE_DISABLE=1 tar -czf "$BUNDLE.tar.gz" "$BUNDLE"
           shasum -a 256 "$BUNDLE.tar.gz" > "$BUNDLE.sha256"
@@ -48,12 +48,13 @@ jobs:
       - name: Verify the archive and run the packaged binaries
         shell: bash
         run: |
-          find ./build/bin/{cluster,geth} ./qkc/config/testnet ./COPYING ./COPYING.LESSER -type f -exec shasum -a 256 {} + \
+          find ./build/bin/{cluster,geth} ./qkc/config/{testnet,dev} ./COPYING ./COPYING.LESSER -type f -exec shasum -a 256 {} + \
             | sort > "$RUNNER_TEMP/expected-files"
           tar -xzf "$BUNDLE.tar.gz" -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/$BUNDLE"
           find . -type f -exec shasum -a 256 {} + | sort | diff -u "$RUNNER_TEMP/expected-files" -
           build/bin/cluster --version | grep -F "cluster version $GITHUB_REF_NAME (geth "
+          build/bin/cluster dev-accounts > /dev/null
           build/bin/geth version | grep -Fx "Git Commit: $GITHUB_SHA"
 
       - name: Attest the verified archive
