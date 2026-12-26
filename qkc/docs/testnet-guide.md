@@ -17,13 +17,14 @@ Peers check the network ID and the hash of the first root block (R0).
 
 ### Install the release
 
-Set `tag` to the operator's [release](https://github.com/QuarkChain/modernized-qkc/releases).
+Use the exact [release tag](https://github.com/QuarkChain/modernized-qkc/releases)
+provided by the operator, including the `qkc-v` prefix when present.
 The example downloads the x86-64 Linux package. On macOS 15 or later, set
 `platform` to `darwin-arm64` for Apple silicon or `darwin-amd64` for Intel.
 For optional verification, use the release's `SHA256SUMS` or GitHub build attestation.
 
 ```sh
-tag=v0.1.0-rc.1
+tag='<release-tag>'
 platform=linux-amd64
 bundle="$tag-$platform"
 curl -fLO "https://github.com/QuarkChain/modernized-qkc/releases/download/$tag/$bundle.tar.gz"
@@ -31,8 +32,36 @@ tar -xzf "$bundle.tar.gz"
 cd "$bundle"
 ```
 
-Run the rest of the guide from this directory. The testnet stores node data
-under `./qkc-data/testnet/` by default, so keep that data directory when upgrading.
+Run the rest of the guide from this directory. By default, the node stores
+its data under `./qkc-data/testnet/` relative to this directory.
+
+### Upgrade an existing node
+
+These commands assume the same genesis and the default data paths.
+If the genesis changes, start with a fresh data directory.
+
+[Stop the miners and the cluster](#stop-restart-and-reset) and wait for them
+to exit. From the newly extracted directory, set `old` to the previous
+release directory and compare the two configurations.
+
+```sh
+old=../v0.1.0-rc.1-linux-amd64
+master=qkc/config/testnet/master.toml
+diff -u "$old/$master" "$master"
+```
+
+Reapply local settings such as `NAT` to the new file. On the bootnode, keep
+`BootstrapNodesV5 = []`.
+
+In the same shell, move the databases and node key, then start the cluster.
+
+```sh
+test ! -e qkc-data &&
+  mv "$old/qkc-data" . &&
+  build/bin/cluster --config "$master"
+```
+
+Once the cluster is ready, [verify the node](#verify-the-node).
 
 ### Build
 
@@ -301,21 +330,6 @@ To reset a node, stop it and delete `./qkc-data/testnet/`. Use fresh data
 directories on all nodes when switching to a new genesis. Resetting the
 bootnode also removes its node key from `./qkc-data/testnet/root/`.
 After restarting the bootnode, [share the new ENR](#share-the-bootnode-enr).
-
-## Publish a release
-
-With `origin` pointing to `QuarkChain/modernized-qkc`, tag a tested commit that
-includes the [current bootnode ENR](#share-the-bootnode-enr). Use a new tag
-for each release candidate (`v0.1.0-rc.1`) or stable release (`v0.1.0`).
-
-```sh
-tag=v0.1.0-rc.1
-git tag "$tag" '<tested-commit-sha>' && git push origin "refs/tags/$tag"
-```
-
-The [release workflow](../../.github/workflows/qkc-release.yml) sets the version
-shown by `cluster --version` to the tag. Check [Releases](https://github.com/QuarkChain/modernized-qkc/releases)
-for all three platform archives and `SHA256SUMS`.
 
 ## Network reference
 

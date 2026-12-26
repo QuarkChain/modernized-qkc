@@ -18,4 +18,4 @@
 package version
 
 // Version identifies the QKC build. For releases, build/ci.go sets it to the Git tag.
-var Version = "v0.0.0-untagged"
+var Version = "qkc-v0.0.0-untagged"
