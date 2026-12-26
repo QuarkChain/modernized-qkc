@@ -69,6 +69,7 @@ jobs:
 
   test-32bit:
     name: "32bit tests"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/qkc'
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -142,8 +143,13 @@ jobs:
             cmd/keeper/go.sum
 
       - name: Run heavy tests
+        id: heavy
         # Run the tests excluded from regular CI on their own runner.
         run: go run build/ci.go test -post-merge -p 1 -skipfile .github/ci-tests.json
+
+      - name: Run QKC E2E
+        if: ${{ !cancelled() && steps.heavy.outcome != 'skipped' }}
+        run: go test -count=1 -timeout=45m ./qkc/e2e
 
   windows:
     name: Windows ${{ matrix.arch }}

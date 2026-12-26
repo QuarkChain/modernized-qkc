@@ -34,7 +34,6 @@
   ],
   "SkipBeforeMerge": {
     "./cmd/cluster": ["TestClusterRestart"],
-    "./qkc/e2e": ["TestMultiClusterE2E"],
     "./tests": ["TestExecutionSpec*"]
   },
   "SkipWindows": [
@@ -44,6 +43,7 @@
     "TestAdd"
   ],
   "Replace": {
+    "qkc/e2e": "",
     "eth/catalyst/api_benchmark_test.go": ""
   }
 }
