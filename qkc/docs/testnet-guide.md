@@ -42,23 +42,23 @@ If the genesis changes, start with a fresh data directory.
 
 [Stop the miners and the cluster](#stop-restart-and-reset) and wait for them
 to exit. From the newly extracted directory, set `old` to the previous
-release directory and compare the two configurations.
+release directory and compare the master and shard configurations.
 
 ```sh
 old=../v0.1.0-rc.1-linux-amd64
-master=qkc/config/testnet/master.toml
-diff -u "$old/$master" "$master"
+diff -ru "$old/qkc/config/testnet" qkc/config/testnet
 ```
 
-Reapply local settings such as `NAT` to the new file. On the bootnode, keep
-`BootstrapNodesV5 = []`.
+Reapply local settings to the corresponding files in the new release. Check
+`NAT` in `master.toml` and `CoinbaseAddress` and `HTTPHost` in each shard's
+`slave-*.toml`. On the bootnode, keep `BootstrapNodesV5 = []` in `master.toml`.
 
 In the same shell, move the databases and node key, then start the cluster.
 
 ```sh
 test ! -e qkc-data &&
   mv "$old/qkc-data" . &&
-  build/bin/cluster --config "$master"
+  build/bin/cluster --config qkc/config/testnet/master.toml
 ```
 
 Once the cluster is ready, [verify the node](#verify-the-node).
