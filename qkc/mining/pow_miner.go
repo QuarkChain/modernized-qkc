@@ -227,9 +227,8 @@ func (m *PoWMiner) currentWork(coinbase common.Address) *Candidate {
 // SubmitWork seals the served candidate with sealHash and imports it. A
 // candidate is accepted while its parent is the chain head, even after newer
 // work has been served, and is dropped once imported or stale.
-// TODO(sync): Retry delivery of uncommitted mined blocks independently of work:
-// if import succeeds but RPCs fail, the moved head makes resubmissions stale,
-// and the local mining loop logs the error and moves on.
+// If shard delivery fails after import advances the head, resubmitting the
+// same work returns ErrStaleWork. The local mining loop logs the error and moves on.
 func (m *PoWMiner) SubmitWork(sealHash common.Hash, nonce types.BlockNonce, mixHash common.Hash) error {
 	return m.SubmitWorkWithSignature(sealHash, nonce, mixHash, nil)
 }

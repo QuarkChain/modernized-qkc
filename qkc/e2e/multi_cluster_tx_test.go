@@ -23,7 +23,6 @@ import (
 	"math/big"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
@@ -42,21 +41,13 @@ import (
 // any extraChainIDs. It connects B to A and waits for B to sync A's first root block.
 func startTwoConnectedClusters(t *testing.T, extraChainIDs ...uint64) (context.Context, *e2eCluster, *e2eCluster, *poswshard.PoSW) {
 	t.Helper()
-	return startConnectedPair(t, newE2EClusters(t, 2, nil, extraChainIDs...))
+	return startConnectedPair(t, newE2EClusters(t, 2, true, nil, extraChainIDs...))
 }
 
 func startConnectedPair(t *testing.T, clusters []*e2eCluster) (context.Context, *e2eCluster, *e2eCluster, *poswshard.PoSW) {
 	t.Helper()
 	a, b := clusters[0], clusters[1]
-	a.start(t)
-	b.start(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	t.Cleanup(cancel)
-	pow := &poswshard.PoSW{EthashVerifier: poswshard.NewEthashVerifier()}
-	t.Cleanup(func() { require.NoError(t, pow.Close()) })
-	root := a.mineBlock(ctx, t, pow, 0, 1)
-	b.setPeer(t, a, true)
-	b.waitForRootDelivery(ctx, t, root)
+	ctx, pow := startClusterPair(t, a, b)
 	return ctx, a, b, pow
 }
 
@@ -183,7 +174,7 @@ func TestMultiClusterCrossShardTransfer(t *testing.T) {
 func TestMultiClusterCrossShardTransferAcrossBlocks(t *testing.T) {
 	const source, destination = 110001, 110002
 	const budget = 2 * params.XShardSendGas
-	clusters := newE2EClusters(t, 2, nil)
+	clusters := newE2EClusters(t, 2, true, nil)
 	for _, cluster := range clusters {
 		path := filepath.Join(cluster.dir, e2eConfigFile(destination))
 		cfg := readE2EConfig(t, path)

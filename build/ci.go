@@ -29,7 +29,7 @@ Available commands are:
 	check_baddeps  -- verifies that certain dependencies are avoided
 
 	install    [ -arch architecture ] [ -cc compiler ] [ packages... ] -- builds packages and executables
-	test       [ -coverage ] [ -skipfile file ] [ packages... ]        -- runs the tests
+	test       [ -coverage ] [ -skipfile file ] [ -post-merge | packages... ] -- runs the tests
 
 	keeper     [ -dlgo ]
 	keeper-archive [ -signer key-envvar ] [ -signify key-envvar ] [ -upload dest ]
@@ -52,6 +52,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -409,25 +410,32 @@ func buildFlags(env build.Environment, staticLinking bool, buildTags []string, t
 
 func doTest(cmdline []string) {
 	var (
-		dlgo     = flag.Bool("dlgo", false, "Download Go and build with it")
-		arch     = flag.String("arch", "", "Run tests for given architecture")
-		cc       = flag.String("cc", "", "Sets C compiler binary")
-		coverage = flag.Bool("coverage", false, "Whether to record code coverage")
-		verbose  = flag.Bool("v", false, "Whether to log verbosely")
-		skipfile = flag.String("skipfile", "", "JSON file with CI test exclusions and Go overlay")
-		race     = flag.Bool("race", false, "Execute the race detector")
-		short    = flag.Bool("short", false, "Pass the 'short'-flag to go test")
-		cachedir = flag.String("cachedir", "./build/cache", "directory for caching downloads")
-		threads  = flag.Int("p", 1, "Number of CPU threads to use for testing")
+		dlgo      = flag.Bool("dlgo", false, "Download Go and build with it")
+		arch      = flag.String("arch", "", "Run tests for given architecture")
+		cc        = flag.String("cc", "", "Sets C compiler binary")
+		coverage  = flag.Bool("coverage", false, "Whether to record code coverage")
+		verbose   = flag.Bool("v", false, "Whether to log verbosely")
+		jsonOut   = flag.Bool("json", false, "Pass -json to go test")
+		skipfile  = flag.String("skipfile", "", "JSON file with CI test exclusions and Go overlay")
+		postMerge = flag.Bool("post-merge", false, "Run only the tests listed under SkipBeforeMerge in the skip file")
+		race      = flag.Bool("race", false, "Execute the race detector")
+		short     = flag.Bool("short", false, "Pass the 'short'-flag to go test")
+		cachedir  = flag.String("cachedir", "./build/cache", "directory for caching downloads")
+		threads   = flag.Int("p", 1, "Maximum number of packages to build or test concurrently")
 	)
 	flag.CommandLine.Parse(cmdline)
 
 	// Load checksums file (needed for both spec tests and dlgo)
 	csdb := download.MustLoadChecksums("build/checksums.txt")
 
-	skipSpecTests, skipFlags := testSkipFlags(*skipfile)
+	skipSpecTests, skipFlags, postMergeTests := testSkipFlags(*skipfile, *postMerge)
+	packages := flag.CommandLine.Args()
+	if *postMerge && (len(postMergeTests) == 0 || len(packages) > 0) {
+		log.Fatal("-post-merge requires a nonempty SkipBeforeMerge list and takes no package arguments")
+	}
 	// The spec fixtures are downloaded before go test can apply -skip.
-	if !*short && !skipSpecTests {
+	fetchSpecFixtures := !*short && !skipSpecTests && !*build.DryRunFlag
+	if !*postMerge && fetchSpecFixtures {
 		downloadSpecTestFixtures(csdb, *cachedir)
 	}
 
@@ -448,14 +456,16 @@ func doTest(cmdline []string) {
 	// Enable integration-tests
 	gotest.Args = append(gotest.Args, "-tags=integrationtests")
 
-	// Test a single package at a time. CI builders are slow
-	// and some tests run into timeouts under load.
+	// Limit concurrent packages because some tests time out under load.
 	gotest.Args = append(gotest.Args, "-p", fmt.Sprintf("%d", *threads))
 	if *coverage {
 		gotest.Args = append(gotest.Args, "-covermode=atomic", "-cover")
 	}
 	if *verbose {
 		gotest.Args = append(gotest.Args, "-v")
+	}
+	if *jsonOut {
+		gotest.Args = append(gotest.Args, "-json")
 	}
 	if *race {
 		gotest.Args = append(gotest.Args, "-race")
@@ -464,7 +474,38 @@ func doTest(cmdline []string) {
 		gotest.Args = append(gotest.Args, "-short")
 	}
 
-	packages := flag.CommandLine.Args()
+	if *postMerge {
+		failed := false
+		for _, pkg := range slices.Sorted(maps.Keys(postMergeTests)) {
+			names := postMergeTests[pkg]
+			if len(names) == 0 {
+				log.Fatalf("SkipBeforeMerge lists no tests for %s", pkg)
+			}
+			if err := checkPostMergeTests(gotest, pkg, names); err != nil {
+				log.Printf("post-merge tests for %s: %v", pkg, err)
+				failed = true
+				continue
+			}
+			if pkg == "./tests" && fetchSpecFixtures {
+				downloadSpecTestFixtures(csdb, *cachedir)
+			}
+			patterns := make([]string, 0, len(names))
+			for _, name := range names {
+				patterns = append(patterns, ciTestPattern(name))
+			}
+			test := *gotest
+			test.Args = append(slices.Clone(gotest.Args), "-count=1", "-run="+strings.Join(patterns, "|"), pkg)
+			if err := build.Run(&test); err != nil {
+				log.Printf("post-merge tests for %s: %v", pkg, err)
+				failed = true
+			}
+		}
+		if failed {
+			log.Fatal("post-merge tests failed")
+		}
+		return
+	}
+
 	if len(packages) > 0 {
 		gotest.Args = append(gotest.Args, packages...)
 		build.MustRun(gotest)
@@ -480,15 +521,44 @@ func doTest(cmdline []string) {
 	}
 }
 
-// testSkipFlags reads the optional CI exclusions before any fixtures are fetched.
-func testSkipFlags(file string) (skipSpecTests bool, flags []string) {
+// checkPostMergeTests catches stale selectors that go test -run would silently ignore.
+func checkPostMergeTests(gotest *exec.Cmd, pkg string, names []string) error {
+	const testName = `^(Test|Fuzz|Example)[\pL\p{Nd}_]*$`
+	list := *gotest
+	list.Args = append(slices.Clone(gotest.Args), "-json=false", "-list="+testName, pkg)
+	if *build.DryRunFlag {
+		return build.Run(&list)
+	}
+	fmt.Printf("Listing post-merge tests in %s\n", pkg)
+	list.Stderr = os.Stderr
+	out, err := list.Output()
+	if err != nil {
+		fmt.Print(string(out))
+		return fmt.Errorf("go test -list: %w", err)
+	}
+	listed := regexp.MustCompile("(?m)"+testName).FindAllString(strings.ReplaceAll(string(out), "\r\n", "\n"), -1)
+	var missing []string
+	for _, name := range names {
+		pattern := regexp.MustCompile(ciTestPattern(name))
+		if !slices.ContainsFunc(listed, pattern.MatchString) {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("SkipBeforeMerge entries matched no top-level tests: %q", missing)
+	}
+	return nil
+}
+
+// testSkipFlags reads the CI exclusions and post-merge test selection.
+func testSkipFlags(file string, postMerge bool) (skipSpecTests bool, flags []string, postMergeTests map[string][]string) {
 	if file == "" {
-		return false, nil
+		return false, nil, nil
 	}
 	var config struct {
-		SkipSpecTests bool
-		Skip          []string
-		SkipWindows   []string
+		Skip            []string
+		SkipBeforeMerge map[string][]string
+		SkipWindows     []string
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -505,21 +575,34 @@ func testSkipFlags(file string) (skipSpecTests bool, flags []string) {
 	}
 	flags = append(flags, "-overlay="+overlay)
 
-	var patterns []string
-	if config.SkipSpecTests {
-		patterns = append(patterns, "^TestExecutionSpec")
+	if !postMerge {
+		for _, pkg := range slices.Sorted(maps.Keys(config.SkipBeforeMerge)) {
+			config.Skip = append(config.Skip, config.SkipBeforeMerge[pkg]...)
+		}
 	}
 	if runtime.GOOS == "windows" {
 		config.Skip = append(config.Skip, config.SkipWindows...)
 	}
+	var patterns []string
 	for _, name := range config.Skip {
-		// Go matches each slash-separated subtest name independently.
-		patterns = append(patterns, "^"+strings.ReplaceAll(regexp.QuoteMeta(name), "/", "$/^")+"$")
+		if prefix, ok := strings.CutSuffix(name, "*"); ok && strings.HasPrefix("TestExecutionSpec", prefix) {
+			skipSpecTests = true
+		}
+		patterns = append(patterns, ciTestPattern(name))
 	}
 	if len(patterns) > 0 {
 		flags = append(flags, "-skip="+strings.Join(patterns, "|"))
 	}
-	return config.SkipSpecTests, flags
+	return skipSpecTests, flags, config.SkipBeforeMerge
+}
+
+// ciTestPattern matches an exact test name. A trailing * selects a prefix.
+func ciTestPattern(name string) string {
+	if prefix, ok := strings.CutSuffix(name, "*"); ok {
+		return "^" + regexp.QuoteMeta(prefix)
+	}
+	// Go matches each slash-separated subtest name independently.
+	return "^" + strings.ReplaceAll(regexp.QuoteMeta(name), "/", "$/^") + "$"
 }
 
 // downloadSpecTestFixtures downloads and extracts the execution-spec-tests fixtures.

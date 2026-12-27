@@ -208,10 +208,14 @@ func (s *Shard) BroadcastXShardTxList(ctx context.Context, blockHash common.Hash
 // A persisted commit marker skips completed blocks, including after restart.
 // Concurrent calls may repeat delivery before the marker is stored; recipients
 // must handle duplicates just as they do for retries.
-// TODO(sync): Network handlers must skip only committed blocks, so receiving an
-// uncommitted known block retries delivery. Also retry uncommitted blocks in the
-// unconfirmed range in a background loop, including failed mined blocks and
-// single-cluster setups where root-sync recovery cannot trigger a retry.
+//
+// TODO(sync): Retry cross-shard delivery and master reporting for stored
+// but uncommitted shard blocks, whether mined locally or imported during sync.
+// Recovery must also work in single-cluster deployments where root sync
+// cannot trigger a retry.
+//
+// One option is to periodically scan the unconfirmed range in the background
+// and retry delivery and reporting for blocks without a commit marker.
 func (s *Shard) AddShardBlock(ctx context.Context, block *types.Block) error {
 	return s.addShardBlock(ctx, block, true)
 }
