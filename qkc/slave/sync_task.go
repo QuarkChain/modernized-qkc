@@ -67,12 +67,9 @@ func (t *SyncTask) Run(ctx context.Context) error {
 		return err
 	}
 	// Local storage is enough to skip this task, even without a commit marker.
-	// When root sync needs this block before importing a root, it retries
-	// AddShardBlock to finish cross-shard delivery and reporting to master.
+	// If root sync needs this block, AddShardBlockForRootSync retries
+	// cross-shard delivery and reporting to master.
 	if t.chain.GetShardHeader(t.target.Hash()) != nil {
-		// TODO(sync): Consider calling AddShardBlock for stored but uncommitted
-		// targets to retry cross-shard delivery and master reporting. Coordinate
-		// with in-flight processing to avoid duplicate delivery and reporting.
 		return nil
 	}
 	headers, err := t.findHeaders(ctx)
@@ -155,8 +152,6 @@ func (t *SyncTask) findHeaders(ctx context.Context) ([]*types.Header, error) {
 			// This return skips the batch-tail root precheck; AddShardBlock
 			// validates the collected path's roots during import.
 			if t.chain.GetShardHeader(header.Hash()) != nil {
-				// TODO(sync): Consider retrying cross-shard delivery and master reporting
-				// for stored but uncommitted ancestors.
 				return path, nil
 			}
 			path = append(path, header)

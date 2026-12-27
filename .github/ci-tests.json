@@ -1,5 +1,9 @@
 {
-  "SkipSpecTests": true,
+  "_comments": {
+    "Skip": "Exclude these tests from every CI run that uses this file.",
+    "SkipWindows": "Add these exclusions on Windows when a run uses this file.",
+    "SkipBeforeMerge": "Group the heavy tests by Go package. Use top-level test names or prefixes ending in *. Regular CI excludes these tests. The post-merge job checks that each entry matches and runs the selected tests once."
+  },
   "Skip": [
     "TestBlobs",
     "TestEthSuite",
@@ -10,7 +14,10 @@
     "TestPrecompileCacheNormalizationSound",
     "TestPrecompiledPointEvaluation",
     "TestGoKZGRecoverBlob",
+    "TestGoKZGWithBlob",
     "TestGoKZGWithPoint",
+    "TestBlobCountLimit",
+    "TestValidateTxSidecar",
     "TestFeeHistory",
     "TestGetPooledTransaction",
     "TestMultiSyncManyUnresponsive",
@@ -22,8 +29,14 @@
     "TestTransactionRollbackBehavior",
     "TestFillBlobTransaction",
     "TestOutput/pkgclash",
-    "TestBlobTxs"
+    "TestBlobTxs",
+    "TestBindings"
   ],
+  "SkipBeforeMerge": {
+    "./cmd/cluster": ["TestClusterRestart"],
+    "./qkc/e2e": ["TestMultiClusterE2E"],
+    "./tests": ["TestExecutionSpec*"]
+  },
   "SkipWindows": [
     "TestRandom",
     "TestCustomBackend",

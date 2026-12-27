@@ -30,7 +30,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -61,6 +60,7 @@ const shardA, shardB = 110001, 110002
 type e2eCluster struct {
 	executable string
 	dir        string
+	logPath    string // Log of the most recent start.
 	rootRPC    string
 	shardRPC   map[uint64]string
 }
@@ -81,7 +81,7 @@ func startSingleCluster(t *testing.T, configure ...nodeOverride) (context.Contex
 	// Apply the single-cluster default first so the PoSW test can select Ethash
 	// for the root and shard A while shard B keeps simulated mining.
 	configure = append([]nodeOverride{useSimulatedMining}, configure...)
-	cluster := newE2EClusters(t, 1, configure)[0]
+	cluster := newE2EClusters(t, 1, false, configure)[0]
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
 	cluster.start(t)
@@ -91,12 +91,17 @@ func startSingleCluster(t *testing.T, configure ...nodeOverride) (context.Contex
 // newE2EClusters gives each cluster its own ports and data directories.
 // Clusters use Ethash by default. Pass useSimulatedMining to simulate mining
 // on all nodes, including when the masters need to peer with each other.
-func newE2EClusters(t *testing.T, count int, configure []nodeOverride, extraChainIDs ...uint64) []*e2eCluster {
+func newE2EClusters(t *testing.T, count int, enableP2P bool, configure []nodeOverride, extraChainIDs ...uint64) []*e2eCluster {
 	t.Helper()
 	executable, err := clusterExecutable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newE2EClustersWithBinary(t, count, executable, enableP2P, configure, extraChainIDs...)
+}
+
+func newE2EClustersWithBinary(t *testing.T, count int, executable string, enableP2P bool, configure []nodeOverride, extraChainIDs ...uint64) []*e2eCluster {
+	t.Helper()
 	dir := t.TempDir()
 	// All clusters in the test use the same shard genesis for each chain ID.
 	// Prepare the templates once, before assigning cluster-specific ports and paths.
@@ -105,16 +110,16 @@ func newE2EClusters(t *testing.T, count int, configure []nodeOverride, extraChai
 		templateDir = prepareExtendedConfigs(t, templateDir, extraChainIDs)
 	}
 	chainIDs := append([]uint64{0, shardA, shardB}, extraChainIDs...) // chain ID 0 denotes the master
-	// Only multi-cluster tests need a master P2P port.
+	// Reserve a master P2P port when the test connects another cluster or a test peer.
 	portsPerCluster := 2 * len(chainIDs)
-	if count > 1 {
+	if enableP2P {
 		portsPerCluster++
 	}
 	ports := clustertest.ReservePorts(t, portsPerCluster*count)
 	clusters := make([]*e2eCluster, count)
 	for i := range clusters {
 		var p2pPort int
-		if count > 1 {
+		if enableP2P {
 			p2pPort, ports = ports[0], ports[1:]
 		}
 		clusterDir := filepath.Join(dir, strconv.Itoa(i))
@@ -186,7 +191,7 @@ func startE2EClusters(t *testing.T, count int, rootPoSW *params.PoSWConfig) (con
 			}
 		})
 	}
-	return startConfiguredClusters(t, newE2EClusters(t, count, configure))
+	return startConfiguredClusters(t, newE2EClusters(t, count, true, configure))
 }
 
 func startConfiguredClusters(t *testing.T, clusters []*e2eCluster) (context.Context, []*e2eCluster, *poswshard.PoSW) {
@@ -363,15 +368,17 @@ func generateExtraShardConfigs(t *testing.T, templateFile string, extraChainIDs 
 	return dir
 }
 
-// start launches the master and its shards, waits for root RPC readiness and
-// returns an idempotent stop function. Later starts reuse this deployment.
-func (c *e2eCluster) start(t *testing.T) func() {
+// start launches the master and its shards and waits for root RPC readiness.
+// The returned function signals only the master and waits for its exit.
+// The watchdog remains active until test cleanup.
+func (c *e2eCluster) start(t *testing.T) func(syscall.Signal) error {
 	t.Helper()
 	logFile, err := os.CreateTemp(c.dir, "cluster-*.log")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer logFile.Close()
+	c.logPath = logFile.Name()
 	// Cleanup runs in reverse registration order. Stop the processes before
 	// collecting their final logs, then remove the deployment directory.
 	t.Cleanup(func() {
@@ -386,31 +393,36 @@ func (c *e2eCluster) start(t *testing.T) func() {
 	})
 	cmd := exec.Command(c.executable, "--config", "master.toml")
 	cmd.Dir, cmd.Stdout, cmd.Stderr = c.dir, logFile, logFile
-	cleanupGroup := sync.OnceFunc(clustertest.Start(t, cmd))
+	cleanupGroup := clustertest.Start(t, cmd)
 	done := make(chan struct{})
 	var runErr error
 	go func() {
 		defer close(done)
 		runErr = cmd.Wait()
 	}()
-	// Give the launcher time to stop its shards before ending the process group.
-	stop := sync.OnceFunc(func() {
-		defer cleanupGroup()
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			t.Errorf("stop cluster %s: %v", c.dir, err)
+	stopRequested := false
+	signalMaster := func(sig syscall.Signal) error {
+		stopRequested = true
+		if err := cmd.Process.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return err
 		}
 		select {
 		case <-done:
-			if runErr != nil {
-				t.Errorf("cluster %s exited: %v", c.dir, runErr)
-			}
+			return runErr
 		case <-time.After(15 * time.Second):
-			t.Errorf("cluster %s did not shut down", c.dir)
-			cleanupGroup()
-			<-done
+			return fmt.Errorf("cluster %s did not exit after %s", c.dir, sig)
 		}
+	}
+	t.Cleanup(func() {
+		// Give the master time to stop its shards before ending the process group.
+		if !stopRequested {
+			if err := signalMaster(syscall.SIGTERM); err != nil {
+				t.Errorf("stop cluster %s: %v", c.dir, err)
+			}
+		}
+		cleanupGroup()
+		<-done
 	})
-	t.Cleanup(stop)
 
 	// The master opens its HTTP RPC after initializing its shard connections.
 	// A successful genesis query confirms that endpoint is ready to use.
@@ -422,7 +434,7 @@ func (c *e2eCluster) start(t *testing.T) func() {
 		var root struct{ Hash common.Hash }
 		err := clusterRPCCall(ctx, c.rootRPC, &root, "root_getHeaderByNumber", "0x0")
 		if err == nil && root.Hash != (common.Hash{}) {
-			return stop
+			return signalMaster
 		}
 		select {
 		case <-done:
@@ -465,7 +477,7 @@ func signShardTx(t *testing.T, key *ecdsa.PrivateKey, chainID uint64, tx types.D
 	return signed
 }
 
-// waitForPendingTx waits until the peer knows the hash and the pool has
+// waitForPendingTx waits until the shard knows the hash and the pool has
 // promoted the sender's nonce, so the next mining request can include the tx.
 func waitForPendingTx(ctx context.Context, t *testing.T, client *ethclient.Client, tx *types.Transaction) {
 	t.Helper()
@@ -733,6 +745,7 @@ func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
 // e2eBlock holds the RPC fields used to check canonical blocks and confirmations.
 type e2eBlock struct {
 	Hash              common.Hash
+	Transactions      []common.Hash
 	Miner             common.Address
 	CoinbaseAmount    *hexutil.Big
 	BaseFeePerGas     hexutil.Big
@@ -852,6 +865,9 @@ func (c *e2eCluster) mineBlock(ctx context.Context, t *testing.T, pow *poswshard
 		if !ok {
 			t.Fatalf("chain %d failed to seal block %d: %v", chainID, height, ctx.Err())
 		}
+	} else {
+		// Simulated mining can produce work dated ahead of the wall clock.
+		waitForBlockTime(ctx, t, uint64(work.Time))
 	}
 	var accepted bool
 	if err := c.miningRPC(ctx, chainID, &accepted, "submitWork", work.SealHash, nonce, mixHash); err != nil || !accepted {
