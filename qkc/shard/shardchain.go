@@ -214,7 +214,7 @@ func (c *ShardChain) Init(root *qkctypes.RootBlock) error {
 		if stored == nil || stored.Hash() != root.Hash() {
 			// For a missing or unusable checkpoint, restore the local parent
 			// and import the supplied root through normal validation.
-			parent := rawdb.ReadRootBlockHeader(c.db, root.ParentHash())
+			parent := c.GetRootHeader(root.ParentHash())
 			if parent == nil {
 				return fmt.Errorf("%w: %w: parent %x", ErrClusterStateInconsistency, ErrUnknownRootBlock, root.ParentHash())
 			}
@@ -901,7 +901,7 @@ func (c *ShardChain) GetRootHeader(hash common.Hash) *qkctypes.RootBlockHeader {
 
 // HasRootBlock reports whether the shard has stored this root on any branch.
 func (c *ShardChain) HasRootBlock(hash common.Hash) bool {
-	return c.rootBlocksCache.Contains(hash) || rawdb.HasRootBlock(c.db, hash)
+	return c.rootBlocksCache.Contains(hash) || c.rootHeadersCache.Contains(hash) || rawdb.HasRootBlock(c.db, hash)
 }
 
 // prevRootBlock returns the read-only root header referenced by a shard block.

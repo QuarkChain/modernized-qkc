@@ -1275,7 +1275,11 @@ func TestValidateXShardDeposits(t *testing.T) {
 			if test.stored {
 				qkcrawdb.WriteXShardDeposits(db, block.Hash(), nil)
 			}
-			chain := &ShardChain{db: db, rootBlocksCache: lru.NewCache[common.Hash, *qkctypes.RootBlock](1)}
+			chain := &ShardChain{
+				db:               db,
+				rootBlocksCache:  lru.NewCache[common.Hash, *qkctypes.RootBlock](1),
+				rootHeadersCache: lru.NewCache[common.Hash, *qkctypes.RootBlockHeader](1),
+			}
 			err = chain.validateXShardDeposits(block, extra, config)
 			if !errors.Is(err, test.err) {
 				t.Fatalf("error mismatch: have %v, want %v", err, test.err)
@@ -1819,6 +1823,9 @@ func TestShardRootBlockCache(t *testing.T) {
 	}
 	if env.sc.GetRootHeader(a.Hash()) != header {
 		t.Fatal("repeated lookup did not reuse the cached header")
+	}
+	if !env.sc.HasRootBlock(a.Hash()) {
+		t.Fatal("cached header did not establish root existence")
 	}
 	if db.reads != 1 || env.sc.rootBlocksCache.Contains(a.Hash()) {
 		t.Fatal("expected a single header read without caching the full block")
