@@ -155,7 +155,9 @@ the recipient's balance on shard 110001 increases by 1 QKC.
 ### Cross-shard transfer with cast
 
 Call the outbox on shard 110001 to send 1 QKC to a new address on shard 110002.
-It refunds any `--value` above the transfer amount and destination gas cost.
+The example's `--value` covers the transfer and 9,000 units of destination gas
+at up to 2 gwei per unit. Increase `--value` if the source transaction's
+effective gas price is higher. The outbox refunds any excess.
 See the [outbox arguments and fee calculation](single-node-cluster-test-guide.md#test-a-cross-shard-transfer).
 
 ```sh
@@ -166,7 +168,6 @@ cast send 0x000000000000000000000000000000514b430100 \
   'send(uint256,address,uint256,uint64,bool,bytes)' \
   110002 "$XSHARD_TO" 1000000000000000000 9000 true 0x \
   --rpc-url "http://$NODE_IP:18545" --private-key "$XSHARD_KEY" \
-  --gas-limit 120000 --gas-price 2gwei --priority-gas-price 2gwei \
   --value 1000018000000000000
 ```
 
@@ -205,8 +206,7 @@ Stake 5,120,000 QKC on shard 110002 to cover its full window of 256 blocks at
 ```sh
 SHARD_RPC='http://<node-ip>:18546'
 cast send 0x514b430000000000000000000000000000000002 --value 5120000ether \
-  --rpc-url "$SHARD_RPC" --private-key "$STAKER_KEY" \
-  --gas-limit 100000 --gas-price 2gwei --priority-gas-price 2gwei
+  --rpc-url "$SHARD_RPC" --private-key "$STAKER_KEY"
 ```
 
 The stake applies from the next block. To see its effect, compare the mining
@@ -235,8 +235,7 @@ block. Since the staker has mined none of the last 511 root blocks, all
 
 ```sh
 cast send 0x514b430000000000000000000000000000000001 --value 20000000ether \
-  --rpc-url http://127.0.0.1:18545 --private-key "$STAKER_KEY" \
-  --gas-limit 100000 --gas-price 2gwei --priority-gas-price 2gwei
+  --rpc-url http://127.0.0.1:18545 --private-key "$STAKER_KEY"
 ```
 
 After a root block confirms the deposit, `root_getWork` should return

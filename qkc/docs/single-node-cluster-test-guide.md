@@ -59,20 +59,19 @@ The last three arguments must be a destination gas limit of `9000`,
 `isMove` set to `true` and an empty payload.
 
 ```sh
-XSHARD_VALUE=1000018000000000000
+XSHARD_AMOUNT=1000000000000000000
 XSHARD_TX=$(cast send 0x000000000000000000000000000000514b430100 \
   'send(uint256,address,uint256,uint64,bool,bytes)' \
-  110002 "$XSHARD_TO" 1000000000000000000 9000 true 0x \
+  110002 "$XSHARD_TO" "$XSHARD_AMOUNT" 9000 true 0x \
   --rpc-url "$XSHARD_A_RPC" --chain 110001 \
-  --private-key "$XSHARD_TEST_KEY" \
-  --gas-price 2000000000 --priority-gas-price 2000000000 --gas-limit 120000 \
-  --value "$XSHARD_VALUE" --async)
+  --private-key "$XSHARD_TEST_KEY" --value 1000018000000000000 --async)
 echo "$XSHARD_TX"
 ```
 
-The call's `--value` covers the 1 QKC transfer and 9,000 units of destination gas
-at 2 gwei. Source gas is charged separately. The EIP-1559 fee cap and priority
-fee cap are both 2 gwei.
+`cast` estimates the source gas limit and fees. The example's `--value` covers
+1 QKC plus 9,000 units of destination gas at up to 2 gwei per unit. The outbox
+charges the source transaction's effective gas price and refunds any excess.
+If the price exceeds 2 gwei, increase `--value` to cover the difference.
 
 Leave the cluster running. The source receipt becomes available after shard
 110001 mines and indexes the transaction. Shard 110002 credits the deposit in
@@ -88,17 +87,18 @@ cast receipt "$XSHARD_TX" --rpc-url "$XSHARD_A_RPC" --async
 The recipient should have 1 QKC (`1000000000000000000` base units), and the
 source receipt should show `status` as `1 (success)`.
 
-After the source receipt succeeds, check the sender's balance on shard 110001
-again. The decrease should equal the transaction's `--value` plus the source
-fee (`gasUsed × effectiveGasPrice` from the receipt). The `bc` comparison
-prints `1` when the amounts match in wei.
+After the source transaction succeeds, check the sender's balance on shard
+110001 again. The sender pays 1 QKC plus gas on both shards. The source
+receipt's `gasUsed` excludes the 9,000 units of destination gas, so add them
+before multiplying by `effectiveGasPrice`. The `bc` comparison prints `1` when
+the amounts match in wei.
 
 ```sh
 XSHARD_AFTER=$(cast balance "$XSHARD_FROM" --rpc-url "$XSHARD_A_RPC")
 printf 'Sender after = %s wei\n' "$XSHARD_AFTER"
 XSHARD_GAS_USED=$(cast receipt "$XSHARD_TX" gasUsed --rpc-url "$XSHARD_A_RPC")
 XSHARD_GAS_PRICE=$(cast receipt "$XSHARD_TX" effectiveGasPrice --rpc-url "$XSHARD_A_RPC")
-echo "$XSHARD_BEFORE - $XSHARD_AFTER == $XSHARD_VALUE + $XSHARD_GAS_USED * $XSHARD_GAS_PRICE" | bc
+echo "$XSHARD_BEFORE - $XSHARD_AFTER == $XSHARD_AMOUNT + ($XSHARD_GAS_USED + 9000) * $XSHARD_GAS_PRICE" | bc
 ```
 
 ## Verify root mining rewards
@@ -246,8 +246,7 @@ and gas.
 STAKER_KEY=0xb71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291
 STAKER=$(cast wallet address --private-key "$STAKER_KEY")
 cast send 0x514b430000000000000000000000000000000001 --value 10ether \
-  --rpc-url http://127.0.0.1:18545 --private-key "$STAKER_KEY" \
-  --gas-limit 100000 --gas-price 2gwei --priority-gas-price 2gwei
+  --rpc-url http://127.0.0.1:18545 --private-key "$STAKER_KEY"
 ```
 
 ### Confirm the stake and mine signed root blocks
