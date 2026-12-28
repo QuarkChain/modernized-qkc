@@ -42,7 +42,7 @@ type syncBackend interface {
 	CurrentBlock() *types.Header
 	// RootTip is zero until shard initialization completes.
 	RootTip() common.Hash
-	// GetRootHeader reads a stored root on any branch for task admission.
+	// GetRootHeader returns a shared, read-only root header for task admission.
 	GetRootHeader(common.Hash) *qkctypes.RootBlockHeader
 	// GetLastConfirmedShardHeader returns the latest shard header confirmed by the
 	// root chain up to the current root tip.
