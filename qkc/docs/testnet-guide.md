@@ -82,6 +82,11 @@ make cluster
 To accept inbound peers, set `NAT = "extip:<public-ip>"` under `[Node.P2P]`
 in `qkc/config/testnet/master.toml`.
 
+To run an archive node, set `NoPruning = true` and `StateHistory = 0` under
+`[Eth]` in each `qkc/config/testnet/slave-*.toml` file before the first sync.
+If the node has already pruned historical state, sync from genesis in a
+fresh data directory to restore the full history.
+
 The root and shard RPCs listen on all network interfaces without authentication.
 To use them from other computers, allow TCP 18391 (root) and 18545 to 18552
 (shards) in the firewall, preferably only from IP addresses you trust.
