@@ -36,6 +36,10 @@ jobs:
           test "$(go env GOOS)-$(go env GOARCH)" = "${{ matrix.platform }}"
           go run build/ci.go install ${{ matrix.build_flags }} ./cmd/cluster ./cmd/geth
 
+      - name: Validate the testnet configuration
+        if: runner.os == 'Linux'
+        run: go test -count=1 -run '^TestTestnetPreset$' ./qkc/config
+
       - name: Package the node with the testnet and dev configurations
         run: |
           mkdir -p "$BUNDLE/build/bin" "$BUNDLE/qkc/config"
