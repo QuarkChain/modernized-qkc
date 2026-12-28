@@ -47,7 +47,7 @@ class CoverageReportTest(unittest.TestCase):
                 "tools/...\t2\t1 (50.00%)", "tools/net/testutil\t1\t1 (100.00%)", "tools/test\t1\t0 (0.00%)",
             ])
 
-    def test_e2e_counts_node_calls_but_excludes_test_driver_calls(self):
+    def test_e2e_selection_separates_node_and_package_coverage(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
             (root / "qkc/e2e").mkdir(parents=True)
@@ -56,10 +56,36 @@ class CoverageReportTest(unittest.TestCase):
             (root / "qkc/value.go").write_text("""package qkc
 func NodeOnly() int { return 1 }
 func DriverOnly() int { return 2 }
+func RestartOnly() int { return 3 }
+func PackageOnly() int { return 4 }
+func RestartDriver() int { return 5 }
 """)
             (root / "cmd/cluster/main.go").write_text("""package main
-import "example.test/report/qkc"
-func main() { _ = qkc.NodeOnly() }
+import (
+    "os"
+    "example.test/report/qkc"
+)
+func main() {
+    if len(os.Args) > 1 {
+        _ = qkc.RestartOnly()
+        os.Exit(1)
+    }
+    _ = qkc.NodeOnly()
+}
+""")
+            (root / "cmd/cluster/main_test.go").write_text("""package main
+import (
+    "os/exec"
+    "testing"
+    "example.test/report/qkc"
+)
+func TestClusterRestart(t *testing.T) {
+    _ = qkc.RestartDriver()
+    if err := exec.Command("go", "run", ".", "restart").Run(); err == nil {
+        t.Fatal("expected startup failure")
+    }
+}
+func TestPackage(t *testing.T) { _ = qkc.PackageOnly() }
 """)
             (root / "qkc/e2e/node_test.go").write_text("""package e2e
 import (
@@ -76,17 +102,22 @@ func TestNode(t *testing.T) {
 """)
             (root / "config.json").write_text(json.dumps({
                 "watch": ["./qkc/..."], "exclude_from_watch": ["./qkc/e2e"],
-                "unit_tests": [], "e2e_tests": [{"package": "./qkc/e2e"}],
+                "unit_tests": ["./qkc/...", "./cmd/cluster"],
+                "e2e_tests": [{"package": "./qkc/e2e"}, {"package": "./cmd/cluster", "run": "^TestClusterRestart$"}],
             }))
             script = Path(__file__).resolve().with_name("qkc-coverage.py")
-            subprocess.run([sys.executable, script, "--config", "config.json", "--output-dir", "report"],
-                           cwd=root, env={**os.environ, "TMPDIR": tmp}, check=True, stdout=subprocess.DEVNULL)
             report = root / "report"
+            subprocess.run([sys.executable, script, "--config", "config.json", "--output-dir", report],
+                           cwd=root, env={**os.environ, "TMPDIR": tmp}, check=True, stdout=subprocess.DEVNULL)
             self.assertEqual((report / "summary.tsv").read_text().splitlines()[0],
-                             "package\tstatements\tE2E\tCombined")
-            for name in ("e2e.cover", "combined.cover"):
+                             "package\tstatements\tE2E\tUnit Test\tCombined")
+            for name, expected in {
+                "e2e.cover": [1, 0, 1, 0, 0],
+                "unittest.cover": [0, 0, 0, 1, 1],
+                "combined.cover": [1, 0, 1, 1, 1],
+            }.items():
                 blocks = (report / name).read_text().splitlines()[1:]
-                self.assertEqual([line.split()[-1] for line in blocks], ["1", "0"])
+                self.assertEqual([int(line.split()[-1]) for line in blocks], expected, name)
 
     def test_source_links_follow_published_blobs(self):
         with tempfile.TemporaryDirectory() as tmp:

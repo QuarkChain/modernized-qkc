@@ -27,17 +27,19 @@ def list_packages(patterns, module):
     return result
 
 
-def collect(config, module, watched, work, run):
-    """Run the selected test suites and return profiles labelled by process type."""
+def collect(config, module, watched, work):
+    """Run the selected test suites and return profiles labelled by test group."""
     root = Path.cwd()
     suites = {}
     for entry in config["e2e_tests"]:
         for pkg in list_packages([entry["package"]], module):
             if pkg in suites:
                 raise ValueError(f"Duplicate E2E package: {pkg}")
-            suites[pkg] = run if run is not None else entry.get("run", ".")
-    # qkc/e2e is still an E2E package when its suite has been disabled.
-    e2e_packages = {module + "/qkc/e2e", *suites}
+            suites[pkg] = entry.get("run") or "."
+
+    # Packages with selected E2E tests also run in full for package coverage.
+    e2e_packages = {pkg for pkg, pattern in suites.items() if pattern == "."}
+    e2e_packages.add(f"{module}/qkc/e2e")
     packages = [pkg for pkg in list_packages(config["unit_tests"], module) if pkg not in e2e_packages]
     if not packages and not suites:
         raise ValueError("Configure at least one unit or E2E test package")
@@ -50,6 +52,7 @@ def collect(config, module, watched, work, run):
                         f"-coverpkg={scope}", f"-coverprofile={profile}", *packages], check=True)
         inputs.append(("packages", profile))
 
+    node_scope = ",".join(dict.fromkeys([*watched, f"{module}/cmd/cluster", f"{module}/cmd/geth"]))
     for index, (pkg, pattern) in enumerate(suites.items()):
         suite = work / f"e2e-{index}"
         nodes = suite / "nodes"
@@ -58,11 +61,10 @@ def collect(config, module, watched, work, run):
         # Build the test driver before enabling coverage for the master and shard
         # binaries it builds at runtime. Only those nodes contribute to E2E.
         subprocess.run(["go", "test", "-c", "-o", binary, pkg], check=True)
-        node_scope = ",".join(dict.fromkeys([*watched, f"{module}/cmd/cluster", f"{module}/cmd/geth"]))
+        directory = root if pkg == module else root / pkg.removeprefix(module + "/")
         env = os.environ.copy()
         env["GOFLAGS"] = f"{env.get('GOFLAGS', '')} -cover -covermode=atomic -coverpkg={node_scope}".strip()
         env["GOCOVERDIR"] = str(nodes)
-        directory = root if pkg == module else root / pkg.removeprefix(module + "/")
         subprocess.run([binary, f"-test.run={pattern}", "-test.count=1", "-test.timeout=35m"],
                        cwd=directory, env=env, check=True)
         if not any(nodes.glob("covcounters.*")):
@@ -77,7 +79,6 @@ def collect(config, module, watched, work, run):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path(__file__).with_suffix(".json"))
-    parser.add_argument("--run", help="override the E2E test name pattern for this run")
     parser.add_argument("--output-dir", type=Path, help="directory for the web report and profiles")
     parser.add_argument("--profile", type=Path, help="render an existing Go coverprofile without running tests")
     args = parser.parse_args()
@@ -89,15 +90,13 @@ def main():
     watched = [pkg for pkg in watched if pkg not in excluded]
     if not watched:
         parser.error("watch must select at least one package after exclusions")
-    if args.profile and args.run:
-        parser.error("--run applies only when collecting new coverage")
     if args.profile:
         inputs = [("profile", args.profile)]
         output = args.output_dir or Path(tempfile.mkdtemp(prefix="qkc-report-"))
     else:
         work = Path(tempfile.mkdtemp(prefix="qkc-coverage-")).resolve()
         print(f"Coverage directory: {work}", flush=True)
-        inputs = collect(config, module, watched, work, args.run)
+        inputs = collect(config, module, watched, work)
         output = args.output_dir or work
     output = output.resolve()
     write_report(output, module, watched, inputs, watch_groups=watch_groups)

@@ -26,7 +26,6 @@ Open **Actions → QKC coverage** to find a report for a commit your team has te
 
 | What you want to do | How to do it |
 | --- | --- |
-| View coverage for a PR | Coverage runs when a PR targeting `qkc` is opened, reopened, or updated with new commits. Open **Checks → coverage** on the PR to see the result. |
 | View existing results | Select a run and open **Summary**. Expand a package and file to see coverage for individual functions and methods. |
 | Inspect line-by-line coverage | In **Summary**, click **Download the full report (ZIP)**. Extract the entire ZIP and open `index.html` in your browser. |
 | Test a branch | Click **Run workflow**, select a branch that contains the workflow, and start the run. |
@@ -39,11 +38,13 @@ Open `index.html` in the report directory. The cards at the top show overall cov
 
 | Column | What it counts |
 | --- | --- |
-| `E2E` | Statements executed by the master and shard nodes started by E2E tests. |
-| `Unit Test` | Statements executed during the separate Go package test run. |
+| `E2E` | Statements executed by the nodes started by `qkc/e2e` and by `TestClusterRestart` in `cmd/cluster`. |
+| `Unit Test` | Statements executed inside the Go package test processes. |
 | `Combined` | The union of statements covered by E2E and Unit Test. |
 
 All three columns use the same denominator. The E2E test process starts nodes and checks results. Code called directly by that process counts only if a node or a unit test also executes it.
+
+Nodes write coverage counters on exit. A node killed with `SIGKILL` cannot write its counters, so statements executed only by that process may appear uncovered.
 
 Click a percentage in a file or method row to see line coverage for that column. Method percentages take you to the declaration. Use the selector at the top of the source page to switch groups while keeping the same file and method in view.
 
@@ -57,12 +58,17 @@ Click a percentage in a file or method row to see line coverage for that column.
 
 Local runs and GitHub Actions measure `./qkc/...`, `./consensus/poswroot`, `./consensus/poswshard`, and `./cmd/cluster` by default. [Coverage configuration](qkc-coverage.json)
 
+Use `unit_tests` when the code under test runs inside the Go test process. Add tests that launch separate `cluster` or `geth` processes to `e2e_tests` so the script can collect node coverage.
+
 | Setting | What it controls |
 | --- | --- |
 | `watch` | Go packages to measure. After applying exclusions, the report lists packages with instrumented statements, including those with 0% coverage. |
 | `exclude_from_watch` | Packages to exclude from all columns. The defaults are `./qkc/e2e`, `./qkc/test`, and `./qkc/net/testutil`. Tests still run as configured by `unit_tests` and `e2e_tests`. |
-| `unit_tests` | Go packages whose tests will run. Set to `[]` to skip package tests. |
-| `e2e_tests` | The default runs every test in `./qkc/e2e`. To select tests by name, set `run` to a regular expression such as `^TestMultiCluster`. Each configured suite must start nodes that emit coverage data. |
+| `unit_tests` | Go packages whose tests will run. Set to `[]` to skip package tests. Packages selected in full for E2E run only in the E2E phase. |
+| `e2e_tests` | Set `package` to run a suite. To select tests within that package, set `run` to a Go test name pattern such as `^TestClusterRestart$`. |
+
+> [!NOTE]
+> By default, `go test -cover` measures only code executed inside the test process. `TestClusterRestart` launches `cluster` and `geth` as separate processes. To capture their coverage, the E2E run builds both binaries with coverage enabled and collects their counters when they exit.
 
 **Add `./core/state` to the report**
 
