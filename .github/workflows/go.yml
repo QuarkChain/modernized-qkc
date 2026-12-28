@@ -69,6 +69,7 @@ jobs:
 
   test-32bit:
     name: "32bit tests"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/qkc'
     needs: test
     runs-on: ubuntu-latest
     steps:
