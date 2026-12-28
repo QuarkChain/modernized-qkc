@@ -277,7 +277,7 @@ func TestMultiClusterCrossShardTransferRootReorg(t *testing.T) {
 // The related pyquarkchain test_broadcast_cross_shard_transactions in
 // test_cluster.py includes the transfer on both branches.
 func TestMultiClusterDropDeposit(t *testing.T) {
-	clusters := newE2EClusters(t, 2, []nodeOverride{useSimulatedMining})
+	clusters := newE2EClusters(t, 2, true, []nodeOverride{useSimulatedMining})
 	paid, empty := clusters[0], clusters[1]
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
