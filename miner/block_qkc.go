@@ -72,6 +72,13 @@ func (miner *Miner) getPendingQKC() *newPayloadResult {
 	if err != nil {
 		return nil
 	}
+	// Execution logs carry the hash of the unfinished header. Derive the receipt
+	// fields from the assembled block.
+	block := result.block
+	receipts := types.Receipts(result.receipts)
+	if err := receipts.DeriveFields(miner.chainConfig, block.Hash(), block.NumberU64(), block.Time(), block.BaseFee(), nil, block.Transactions()); err != nil {
+		return nil
+	}
 	miner.pending.update(args.Parent, args.PrevRootBlock, result)
 	return result
 }

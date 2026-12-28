@@ -233,6 +233,9 @@ func TestQKCBackendIntegration(t *testing.T) {
 
 func TestQKCPendingRPC(t *testing.T) {
 	config := qkcBackendConfig()
+	recipient := common.Address{0xbb}
+	// PUSH1 0, PUSH1 0, LOG0 emits one empty event when the transfer arrives.
+	config.Genesis.Alloc[recipient] = types.Account{Balance: new(big.Int), Code: common.FromHex("0x60006000a0")}
 	stack := qkcBackendNode(t, "")
 	backend := startQKCBackend(t, stack, &config)
 	client := stack.Attach()
@@ -242,9 +245,8 @@ func TestQKCPendingRPC(t *testing.T) {
 		t.Fatal("pending block available before shard initialization")
 	}
 	root := initQKCBackend(t, backend)
-	recipient := common.Address{0xbb}
 	tx := types.MustSignNewTx(key, types.LatestSigner(config.Genesis.Config), &types.LegacyTx{
-		Gas: params.TxGas, GasPrice: big.NewInt(2 * params.InitialBaseFee), To: &recipient, Value: big.NewInt(1),
+		Gas: 30_000, GasPrice: big.NewInt(2 * params.InitialBaseFee), To: &recipient, Value: big.NewInt(1),
 	})
 	if err := backend.TxPool().Add([]*types.Transaction{tx}, true)[0]; err != nil {
 		t.Fatal(err)
@@ -280,7 +282,7 @@ func TestQKCPendingRPC(t *testing.T) {
 	}
 	checkPending(root, 1, 1)
 	var gas hexutil.Uint64
-	if err := client.Call(&gas, "eth_estimateGas", map[string]any{"to": recipient}, "pending"); err != nil || uint64(gas) != params.TxGas {
+	if err := client.Call(&gas, "eth_estimateGas", map[string]any{"to": address}, "pending"); err != nil || uint64(gas) != params.TxGas {
 		t.Fatalf("pending gas estimate %d, want %d, error %v", gas, params.TxGas, err)
 	}
 
@@ -291,6 +293,23 @@ func TestQKCPendingRPC(t *testing.T) {
 		t.Fatalf("root tip update: switched %t, error %v", switched, err)
 	}
 	checkPending(next, 2, 2)
+	var receipts types.Receipts
+	if err := client.Call(&receipts, "eth_getBlockReceipts", "pending"); err != nil {
+		t.Fatal(err)
+	}
+	if len(receipts) != 2 || receipts[1].TxHash != tx.Hash() {
+		t.Fatalf("pending receipts %v, want root reward followed by %s", receipts, tx.Hash())
+	}
+	receipt := receipts[1]
+	if receipt.EffectiveGasPrice == nil || receipt.EffectiveGasPrice.Cmp(tx.GasPrice()) != 0 {
+		t.Errorf("pending effective gas price %v, want %v", receipt.EffectiveGasPrice, tx.GasPrice())
+	}
+	if len(receipt.Logs) != 1 {
+		t.Fatalf("pending transfer emitted %d logs, want 1", len(receipt.Logs))
+	}
+	if got := receipt.Logs[0].BlockHash; got != receipt.BlockHash {
+		t.Errorf("pending log block hash %s, want receipt block hash %s", got, receipt.BlockHash)
+	}
 }
 
 // TestQKCBackendTransactionPoolEvents checks that accepted peer transactions
