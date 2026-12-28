@@ -454,7 +454,7 @@ func TestRootRewardAndTransferOrder(t *testing.T) {
 // Here the Outbox logs identify which transfers each shard must execute.
 func TestCrossShardDepositCursor(t *testing.T) {
 	const shardC = 110003
-	cluster := newE2EClusters(t, 1, []nodeOverride{useSimulatedMining, limitDeposits(t, shardC, 1)}, shardC)[0]
+	cluster := newE2EClusters(t, 1, false, []nodeOverride{useSimulatedMining, limitDeposits(t, shardC, 1)}, shardC)[0]
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -551,7 +551,7 @@ func TestCrossShardDepositCursor(t *testing.T) {
 // This extends test_shard_state_recovery_from_root_block in pyquarkchain's
 // test_shard_state.py by restarting the cluster with a pending deposit.
 func TestCrossShardDepositRestart(t *testing.T) {
-	cluster := newE2EClusters(t, 1, []nodeOverride{useSimulatedMining, limitDeposits(t, shardB, 2)})[0]
+	cluster := newE2EClusters(t, 1, false, []nodeOverride{useSimulatedMining, limitDeposits(t, shardB, 2)})[0]
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	stop := cluster.start(t)
