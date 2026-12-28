@@ -60,6 +60,7 @@ const shardA, shardB = 110001, 110002
 type e2eCluster struct {
 	executable string
 	dir        string
+	logPath    string // Log of the most recent start.
 	rootRPC    string
 	shardRPC   map[uint64]string
 }
@@ -80,7 +81,7 @@ func startSingleCluster(t *testing.T, configure ...nodeOverride) (context.Contex
 	// Apply the single-cluster default first so the PoSW test can select Ethash
 	// for the root and shard A while shard B keeps simulated mining.
 	configure = append([]nodeOverride{useSimulatedMining}, configure...)
-	cluster := newE2EClusters(t, 1, configure)[0]
+	cluster := newE2EClusters(t, 1, false, configure)[0]
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
 	cluster.start(t)
@@ -90,12 +91,17 @@ func startSingleCluster(t *testing.T, configure ...nodeOverride) (context.Contex
 // newE2EClusters gives each cluster its own ports and data directories.
 // Clusters use Ethash by default. Pass useSimulatedMining to simulate mining
 // on all nodes, including when the masters need to peer with each other.
-func newE2EClusters(t *testing.T, count int, configure []nodeOverride, extraChainIDs ...uint64) []*e2eCluster {
+func newE2EClusters(t *testing.T, count int, enableP2P bool, configure []nodeOverride, extraChainIDs ...uint64) []*e2eCluster {
 	t.Helper()
 	executable, err := clusterExecutable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newE2EClustersWithBinary(t, count, executable, enableP2P, configure, extraChainIDs...)
+}
+
+func newE2EClustersWithBinary(t *testing.T, count int, executable string, enableP2P bool, configure []nodeOverride, extraChainIDs ...uint64) []*e2eCluster {
+	t.Helper()
 	dir := t.TempDir()
 	// All clusters in the test use the same shard genesis for each chain ID.
 	// Prepare the templates once, before assigning cluster-specific ports and paths.
@@ -104,16 +110,16 @@ func newE2EClusters(t *testing.T, count int, configure []nodeOverride, extraChai
 		templateDir = prepareExtendedConfigs(t, templateDir, extraChainIDs)
 	}
 	chainIDs := append([]uint64{0, shardA, shardB}, extraChainIDs...) // chain ID 0 denotes the master
-	// Only multi-cluster tests need a master P2P port.
+	// Reserve a master P2P port when the test connects another cluster or a test peer.
 	portsPerCluster := 2 * len(chainIDs)
-	if count > 1 {
+	if enableP2P {
 		portsPerCluster++
 	}
 	ports := clustertest.ReservePorts(t, portsPerCluster*count)
 	clusters := make([]*e2eCluster, count)
 	for i := range clusters {
 		var p2pPort int
-		if count > 1 {
+		if enableP2P {
 			p2pPort, ports = ports[0], ports[1:]
 		}
 		clusterDir := filepath.Join(dir, strconv.Itoa(i))
@@ -185,7 +191,7 @@ func startE2EClusters(t *testing.T, count int, rootPoSW *params.PoSWConfig) (con
 			}
 		})
 	}
-	return startConfiguredClusters(t, newE2EClusters(t, count, configure))
+	return startConfiguredClusters(t, newE2EClusters(t, count, true, configure))
 }
 
 func startConfiguredClusters(t *testing.T, clusters []*e2eCluster) (context.Context, []*e2eCluster, *poswshard.PoSW) {
@@ -372,6 +378,7 @@ func (c *e2eCluster) start(t *testing.T) func(syscall.Signal) error {
 		t.Fatal(err)
 	}
 	defer logFile.Close()
+	c.logPath = logFile.Name()
 	// Cleanup runs in reverse registration order. Stop the processes before
 	// collecting their final logs, then remove the deployment directory.
 	t.Cleanup(func() {
@@ -656,10 +663,10 @@ func observedTransferDeposit(t *testing.T, deposit *types.DepositTx) transferDep
 	}
 }
 
-// checkBlockDeposits checks a destination block's deposits in order and the
-// recipient's total balance increase since genesis.
+// checkBlockDeposits returns the destination block after checking its deposits
+// in order and the recipient's total balance increase since genesis.
 // The destination shards in these cases do not receive root mining rewards.
-func (c *e2eCluster) checkBlockDeposits(ctx context.Context, t *testing.T, destination uint64, block *e2eBlock, recipient common.Address, credit uint64, want ...transferDeposit) {
+func (c *e2eCluster) checkBlockDeposits(ctx context.Context, t *testing.T, destination uint64, block *e2eBlock, recipient common.Address, credit uint64, want ...transferDeposit) *types.Block {
 	t.Helper()
 	c.waitForBlock(ctx, t, destination, uint64(block.Number), block.Hash)
 	dst := c.shardClient(ctx, t, destination)
@@ -674,6 +681,7 @@ func (c *e2eCluster) checkBlockDeposits(ctx context.Context, t *testing.T, desti
 	require.Equal(t, want, got, "shard %d block %d deposits", destination, block.Number)
 	change := balanceChange(ctx, t, dst, recipient, block.Hash)
 	require.Zerof(t, change.Cmp(new(big.Int).SetUint64(credit)), "shard %d block %d recipient credit: got %s, want %d", destination, block.Number, change, credit)
+	return mined
 }
 
 // balanceChange measures an account's balance change since genesis at an exact block hash.
@@ -738,6 +746,7 @@ func (c *e2eCluster) setPeer(t *testing.T, remote *e2eCluster, connected bool) {
 // e2eBlock holds the RPC fields used to check canonical blocks and confirmations.
 type e2eBlock struct {
 	Hash              common.Hash
+	ParentHash        common.Hash
 	Transactions      []common.Hash
 	Miner             common.Address
 	CoinbaseAmount    *hexutil.Big
