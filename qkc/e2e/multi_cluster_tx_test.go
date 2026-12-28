@@ -23,6 +23,7 @@ import (
 	"math/big"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
@@ -251,6 +252,86 @@ func TestMultiClusterCrossShardTransferRootReorg(t *testing.T) {
 	for _, cluster := range []*e2eCluster{a, b} {
 		cluster.checkBlockDeposits(ctx, t, destination, credited, transfer.recipient, transfer.amount, deposits...)
 		cluster.checkBlockDeposits(ctx, t, destination, next, transfer.recipient, transfer.amount)
+	}
+}
+
+// TestMultiClusterDropDeposit checks that a recipient loses a cross-shard
+// payment when the winning root chain confirms a different source block
+// that contains no transfer.
+//
+// A is the sending shard, B is the receiving shard, and R is the root
+// chain. A number gives the block height. A prime marks the competing
+// cluster's block at that height, so A1 and A1' share a parent.
+//
+//  1. The clusters start disconnected. On the first cluster, A1 sends
+//     42 wei to a recipient on B. R1 confirms A1, then B1 credits the
+//     recipient. A mines A2 on top of A1.
+//  2. On the second cluster, A1' is empty. R1' confirms A1', and R2'
+//     extends R1', giving this root chain a higher total difficulty than R1.
+//  3. Connect the clusters. The first cluster adopts R2' and replaces A1
+//     and A2 with A1'. Because B1 referenced the discarded R1, B returns
+//     to genesis and the recipient's balance falls from 42 wei to zero.
+//  4. B mines two blocks against R2'. Both are empty and the balance stays
+//     at zero because the winning chain never confirmed the transfer.
+//
+// The related pyquarkchain test_broadcast_cross_shard_transactions in
+// test_cluster.py includes the transfer on both branches.
+func TestMultiClusterDropDeposit(t *testing.T) {
+	clusters := newE2EClusters(t, 2, []nodeOverride{useSimulatedMining})
+	paid, empty := clusters[0], clusters[1]
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	paid.start(t)
+	empty.start(t)
+
+	recipient := common.Address{0xbe}
+	const amount = 42
+	dst := paid.shardClient(ctx, t, shardB)
+	checkUnpaid := func() {
+		t.Helper()
+		balance, err := dst.BalanceAt(ctx, recipient, nil)
+		require.NoError(t, err)
+		require.Zero(t, balance.Sign(), "recipient balance on B = %s wei", balance)
+	}
+
+	a1, deposits := paid.mineBlockWithCrossShardTransfers(ctx, t, nil, shardA, 1, utils.DeveloperKey, []crossShardTransfer{
+		{shardB, recipient, amount, 1},
+	})
+	require.Len(t, a1.Transactions, 1)
+	checkUnpaid()
+	r1 := paid.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{a1})
+	b1 := paid.mineBlock(ctx, t, nil, shardB, 1)
+	require.Len(t, b1.Transactions, 1)
+	paid.checkBlockDeposits(ctx, t, shardB, b1, recipient, amount, deposits...)
+	a2 := paid.mineBlock(ctx, t, nil, shardA, 2)
+	require.Equal(t, a1.Hash, a2.ParentHash)
+
+	sibling := empty.mineBlock(ctx, t, nil, shardA, 1)
+	require.Equal(t, a1.ParentHash, sibling.ParentHash)
+	require.NotEqual(t, a1.Hash, sibling.Hash)
+	require.Empty(t, sibling.Transactions)
+	// A sends B an empty deposit list for A1'. B needs that list to accept
+	// the root that confirms A1', even though it has nothing to credit.
+	r1Fork := empty.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{sibling})
+	require.Equal(t, r1.ParentHash, r1Fork.ParentHash)
+	require.Equal(t, r1.TotalDifficulty, r1Fork.TotalDifficulty)
+	r2Fork := empty.mineAndCheckRootBlock(ctx, t, nil, 2, nil)
+	require.Equal(t, r1Fork.Hash, r2Fork.ParentHash)
+	require.Positive(t, r2Fork.TotalDifficulty.ToInt().Cmp(r1.TotalDifficulty.ToInt()))
+
+	paid.setPeer(t, empty, true)
+	paid.waitForBlockByNumber(ctx, t, 0, "latest", r2Fork.Hash)
+	paid.waitForBlockByNumber(ctx, t, shardA, "latest", sibling.Hash)
+	paid.waitForBlockByNumber(ctx, t, shardB, "latest", b1.ParentHash)
+	checkUnpaid()
+
+	for height := uint64(1); height <= 2; height++ {
+		block := paid.mineBlock(ctx, t, nil, shardB, height)
+		mined := paid.checkBlockDeposits(ctx, t, shardB, block, recipient, 0)
+		require.Empty(t, mined.Transactions())
+		extra, err := mined.Header().QKCExtra()
+		require.NoError(t, err)
+		require.Equal(t, r2Fork.Hash, extra.PrevRootBlock)
 	}
 }
 
