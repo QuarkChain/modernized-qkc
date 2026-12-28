@@ -9,6 +9,7 @@ annotations to report failed test names.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,8 @@ def collect(lines):
     pending = defaultdict(list)
     failures = defaultdict(list)
     cached = set()
+    completed = defaultdict(set)
+    timeouts = {}
     # Preserve package and unfinished test diagnostics, including timeout stacks.
     logs = defaultdict(lambda: tempfile.SpooledTemporaryFile(
         max_size=256 * 1024, mode="w+", encoding="utf-8"
@@ -48,19 +51,34 @@ def collect(lines):
             print(event["Output"], end="", flush=True)
         elif action == "output":
             output = event["Output"]
-            if not test and output.startswith(("ok  ", "FAIL\t", "?   ")):
+            for text in output.splitlines():
+                if text.startswith("panic: test timed out"):
+                    timeouts[pkg] = "panic"
+                elif pkg in timeouts and text.strip() == "running tests:":
+                    timeouts[pkg] = "running"
+                elif timeouts.get(pkg) == "running":
+                    match = re.fullmatch(r"\s+(\S+) \([^)]+\)", text)
+                    if not match:
+                        del timeouts[pkg]
+                    elif match[1] not in failures[pkg] and len(failures[pkg]) < 5:
+                        failures[pkg].append(match[1])
+            if test and output.lstrip().startswith(("--- PASS:", "--- SKIP:")):
+                completed[pkg].add(test)
+            elif not test and output.startswith(("ok  ", "FAIL\t", "?   ")):
                 print(output, end="", flush=True)
                 if output.rstrip().endswith("(cached)"):
                     cached.add(pkg)
-            elif not output.lstrip().startswith(("=== RUN", "=== PAUSE", "=== CONT", "--- PASS:", "--- SKIP:")):
-                logs[pkg, test].write(output)
+            elif not output.lstrip().startswith(("=== RUN", "=== PAUSE", "=== CONT")):
+                target = "" if test in completed[pkg] else test
+                logs[pkg, target].write(output)
         elif action in ("pass", "fail", "skip"):
             if action == "fail":
                 failed_tests = failures[pkg]
-                if test and len(failed_tests) < 5:
+                if test and test not in failed_tests and len(failed_tests) < 5:
                     failed_tests.append(test)
             if test:
                 if action in ("pass", "skip"):
+                    completed[pkg].discard(test)
                     log = logs.pop((pkg, test), None)
                     if log is not None:
                         log.close()
@@ -73,6 +91,8 @@ def collect(lines):
                 for row in measured:
                     record(slowest, row)
             cached.discard(pkg)
+            completed.pop(pkg, None)
+            timeouts.pop(pkg, None)
             for key in [key for key in logs if key[0] == pkg]:
                 log = logs.pop(key)
                 if action == "fail":

@@ -20,20 +20,15 @@ package qkc
 import "time"
 
 const (
-	// MaxStaleRootBlockHeightDiff bounds both root admission and synchronization
-	// ancestry searches, matching pyquarkchain's MAX_STALE_ROOT_BLOCK_HEIGHT_DIFF.
-	MaxStaleRootBlockHeightDiff uint32 = 22500
-	// RootBlockHeaderListLimit matches pyquarkchain's ROOT_BLOCK_HEADER_LIST_LIMIT.
-	RootBlockHeaderListLimit = 500
-	// RootBlockBatchSize matches pyquarkchain's ROOT_BLOCK_BATCH_SIZE.
-	RootBlockBatchSize = 100
+	defaultMaxStaleRootBlockHeightDiff uint32 = 22500
+
 	// ShardBlockHeaderListLimit matches pyquarkchain's MINOR_BLOCK_HEADER_LIST_LIMIT.
 	ShardBlockHeaderListLimit = 100
 	// ShardBlockBatchSize matches pyquarkchain's MINOR_BLOCK_BATCH_SIZE.
 	ShardBlockBatchSize = 50
 	// DefaultShardMaxStaleness follows Python's configuration formula with a root
 	// staleness window of 22500, 60s root blocks and 10s shard blocks: 22500 * 60 / 10 = 135000.
-	DefaultShardMaxStaleness = uint64(MaxStaleRootBlockHeightDiff) * 60 / 10
+	DefaultShardMaxStaleness = uint64(defaultMaxStaleRootBlockHeightDiff) * 60 / 10
 	// SyncTimeout bounds individual synchronization requests, matching SYNC_TIMEOUT.
 	SyncTimeout = 30 * time.Second
 )

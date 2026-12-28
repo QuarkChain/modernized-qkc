@@ -431,7 +431,7 @@ func doTest(cmdline []string) {
 	// Load checksums file (needed for both spec tests and dlgo)
 	csdb := download.MustLoadChecksums("build/checksums.txt")
 
-	skipSpecTests, skipFlags, postMergeTests := testSkipFlags(*skipfile, *postMerge)
+	skipSpecTests, skipFlags, skipPackages, postMergeTests := testSkipFlags(*skipfile, *postMerge)
 	packages := flag.CommandLine.Args()
 	if *postMerge && (len(postMergeTests) == 0 || len(packages) > 0) {
 		log.Fatal("-post-merge requires a nonempty SkipBeforeMerge list and takes no package arguments")
@@ -509,19 +509,46 @@ func doTest(cmdline []string) {
 		return
 	}
 
-	if len(packages) > 0 {
-		gotest.Args = append(gotest.Args, packages...)
-		build.MustRun(gotest)
-		return
+	modules := goModules
+	if len(packages) == 0 {
+		packages = []string{"./..."}
+	} else {
+		modules = []string{"."}
 	}
-
-	// No packages specified, run all tests for all modules.
-	gotest.Args = append(gotest.Args, "./...")
-	for _, mod := range goModules {
+	for _, mod := range modules {
 		test := *gotest
 		test.Dir = mod
+		selected := packages
+		if mod == "." && len(skipPackages) > 0 {
+			list := tc.Go("list", "-tags=integrationtests", "-overlay="+*skipfile)
+			selected = filterTestPackages(list, packages, skipPackages)
+			if len(selected) == 0 {
+				continue
+			}
+		}
+		test.Args = append(slices.Clone(gotest.Args), selected...)
 		build.MustRun(&test)
 	}
+}
+
+func filterTestPackages(list *exec.Cmd, packages, excluded []string) []string {
+	var args []string
+	if index := slices.IndexFunc(packages, func(arg string) bool { return strings.HasPrefix(arg, "-") }); index >= 0 {
+		packages, args = packages[:index], packages[index:]
+	}
+	list.Args = append(list.Args, packages...)
+	list.Stderr = os.Stderr
+	out, err := list.Output()
+	if err != nil {
+		log.Fatal(err)
+	}
+	selected := slices.DeleteFunc(strings.Fields(string(out)), func(pkg string) bool {
+		return slices.Contains(excluded, pkg)
+	})
+	if len(selected) == 0 {
+		return nil
+	}
+	return append(selected, args...)
 }
 
 // checkPostMergeTests catches stale selectors that go test -run would silently ignore.
@@ -554,9 +581,9 @@ func checkPostMergeTests(gotest *exec.Cmd, pkg string, names []string) error {
 }
 
 // testSkipFlags reads the CI exclusions and post-merge test selection.
-func testSkipFlags(file string, postMerge bool) (skipSpecTests bool, flags []string, postMergeTests map[string][]string) {
+func testSkipFlags(file string, postMerge bool) (skipSpecTests bool, flags, skipPackages []string, postMergeTests map[string][]string) {
 	if file == "" {
-		return false, nil, nil
+		return false, nil, nil, nil
 	}
 	var config struct {
 		Skip            []string
@@ -580,7 +607,12 @@ func testSkipFlags(file string, postMerge bool) (skipSpecTests bool, flags []str
 
 	if !postMerge {
 		for _, pkg := range slices.Sorted(maps.Keys(config.SkipBeforeMerge)) {
-			config.Skip = append(config.Skip, config.SkipBeforeMerge[pkg]...)
+			names := config.SkipBeforeMerge[pkg]
+			if slices.Contains(names, "*") {
+				skipPackages = append(skipPackages, path.Join("github.com/ethereum/go-ethereum", pkg))
+				continue
+			}
+			config.Skip = append(config.Skip, names...)
 		}
 	}
 	if runtime.GOOS == "windows" {
@@ -596,7 +628,7 @@ func testSkipFlags(file string, postMerge bool) (skipSpecTests bool, flags []str
 	if len(patterns) > 0 {
 		flags = append(flags, "-skip="+strings.Join(patterns, "|"))
 	}
-	return skipSpecTests, flags, config.SkipBeforeMerge
+	return skipSpecTests, flags, skipPackages, config.SkipBeforeMerge
 }
 
 // ciTestPattern matches an exact test name. A trailing * selects a prefix.

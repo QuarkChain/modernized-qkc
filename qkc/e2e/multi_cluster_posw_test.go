@@ -63,7 +63,7 @@ func setTestPoSWRules(rules map[string]any, enabled bool) {
 func TestMultiClusterShardPoSW(t *testing.T) {
 	const disabled, enabled = 110001, 110002
 	const baseDifficulty = 100
-	clusters := newE2EClusters(t, 2, nil)
+	clusters := newE2EClusters(t, 2, true, nil)
 	for _, c := range clusters {
 		for _, id := range []uint64{disabled, enabled} {
 			path := filepath.Join(c.dir, e2eConfigFile(id))
@@ -122,7 +122,7 @@ func TestMultiClusterShardPoSW(t *testing.T) {
 // Covers test_posw_on_root_chain in pyquarkchain's test_cluster.py.
 func TestMultiClusterRootPoSW(t *testing.T) {
 	const stakingChain = 110001
-	clusters := newE2EClusters(t, 2, nil)
+	clusters := newE2EClusters(t, 2, true, nil)
 	for _, c := range clusters {
 		path := filepath.Join(c.dir, e2eConfigFile(0))
 		config := readE2EConfig(t, path)
