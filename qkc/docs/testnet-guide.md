@@ -23,6 +23,11 @@ The example downloads the x86-64 Linux package. On macOS 15 or later, set
 `platform` to `darwin-arm64` for Apple silicon or `darwin-amd64` for Intel.
 For optional verification, use the release's `SHA256SUMS` or GitHub build attestation.
 
+Extract the archive in a directory with a short path, such as `$HOME`.
+Each shard's absolute IPC socket path includes the release directory. If the
+full path exceeds 107 bytes on Linux or 103 bytes on macOS, the cluster fails
+to start with `bind: invalid argument`.
+
 ```sh
 tag='<release-tag>'
 platform=linux-amd64
