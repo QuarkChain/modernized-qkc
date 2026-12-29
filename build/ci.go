@@ -364,6 +364,9 @@ func buildFlags(env build.Environment, staticLinking bool, buildTags []string, t
 	// We need to set --buildid to the linker here, and also pass --build-id to the
 	// cgo-linker further down.
 	ld = append(ld, "--buildid=none")
+	if strings.HasPrefix(env.Tag, "qkc-v") {
+		ld = append(ld, "-X", "github.com/ethereum/go-ethereum/qkc/version.Version="+env.Tag)
+	}
 	if env.Commit != "" {
 		ld = append(ld, "-X", "github.com/ethereum/go-ethereum/internal/version.gitCommit="+env.Commit)
 		ld = append(ld, "-X", "github.com/ethereum/go-ethereum/internal/version.gitDate="+env.Date)
