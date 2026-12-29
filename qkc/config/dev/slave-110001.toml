@@ -4,11 +4,6 @@
 NetworkId = 110000
 SyncMode = "full"
 
-[Eth.Miner]
-GasCeil = 60000000
-GasPrice = 1
-Recommit = 2000000000
-
 [Node]
 DataDir = ""
 PrivateHost = "127.0.0.1"

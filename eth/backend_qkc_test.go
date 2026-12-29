@@ -213,9 +213,15 @@ func TestQKCBackendIntegration(t *testing.T) {
 			if err := client.Call(nil, "miner_setGasPrice", hexutil.Uint64(1)); err != nil {
 				t.Fatalf("existing MinerAPI: %v", err)
 			}
+			var tip hexutil.Uint64
+			if err := client.Call(&tip, "eth_maxPriorityFeePerGas"); err != nil || tip != 1_000_000 {
+				t.Fatalf("suggested priority fee = %d wei, want 1000000 wei, error %v", tip, err)
+			}
 			initQKCBackend(t, backend)
-			tx := types.MustSignNewTx(key, types.LatestSigner(config.Genesis.Config), &types.LegacyTx{
-				Gas: params.TxGas, GasPrice: big.NewInt(2 * params.InitialBaseFee), To: &address, Value: big.NewInt(1),
+			// The shard can still mine a transfer that pays only the 1 wei minimum tip.
+			tx := types.MustSignNewTx(key, types.LatestSigner(config.Genesis.Config), &types.DynamicFeeTx{
+				Gas: params.TxGas, GasFeeCap: big.NewInt(2 * params.InitialBaseFee), GasTipCap: big.NewInt(1),
+				To: &address, Value: big.NewInt(1),
 			})
 			if err := backend.TxPool().Add([]*types.Transaction{tx}, true)[0]; err != nil {
 				t.Fatal(err)

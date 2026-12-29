@@ -149,6 +149,15 @@ For bootnode setup and the command to retrieve its ENR, see
 Slave TOMLs use geth's native `[Node]`, `[Eth]` and `[Eth.Genesis]` sections.
 Field names are case-sensitive Go names. Big integers and rationals are quoted.
 
+### Shard priority fees
+
+To change the minimum tip suggested by `eth_maxPriorityFeePerGas`, run
+`build/bin/geth --config <shard.toml> dumpconfig` before starting the shard.
+Use the full `[Eth.GPO]` section from that output in the shard TOML and edit
+`MinSuggestedPriorityFee` (wei per gas). A partial section resets the omitted
+fields. A lower `MaxPrice` caps the suggestion. When launching `geth` directly, you can set
+`--gpo.minsuggestedpriorityfee` on the command line instead.
+
 ### Shard genesis
 
 Each file supplies its shard's genesis allocation and consensus rules. On
