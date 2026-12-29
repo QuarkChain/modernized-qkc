@@ -151,12 +151,15 @@ Field names are case-sensitive Go names. Big integers and rationals are quoted.
 
 ### Shard priority fees
 
-To change the minimum tip suggested by `eth_maxPriorityFeePerGas`, run
-`build/bin/geth --config <shard.toml> dumpconfig` before starting the shard.
-Use the full `[Eth.GPO]` section from that output in the shard TOML and edit
-`MinSuggestedPriorityFee` (wei per gas). A partial section resets the omitted
-fields. A lower `MaxPrice` caps the suggestion. When launching `geth` directly, you can set
-`--gpo.minsuggestedpriorityfee` on the command line instead.
+With the default settings, `eth_maxPriorityFeePerGas` recommends at least
+1,000,000 wei per gas (0.001 gwei). Shard miners can include transactions
+with an effective tip as low as 1 wei per gas.
+
+To change the minimum suggested tip, run `build/bin/geth --config <shard.toml> dumpconfig`
+before starting the shard. Copy the full `[Eth.GPO]` section into the shard
+TOML so its other settings are preserved, then edit `MinSuggestedPriorityFee`
+in wei per gas. A lower `MaxPrice` caps the suggestion. When starting `geth`
+directly, use `--gpo.minsuggestedpriorityfee` to set the same value.
 
 ### Shard genesis
 
