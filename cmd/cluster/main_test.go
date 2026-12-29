@@ -679,7 +679,7 @@ func checkStoredGenesis(t *testing.T, dir, masterPath string, shardHashes []comm
 		t.Fatal(err)
 	}
 	defer stack.Close()
-	db, err := stack.OpenDatabaseWithOptions("rootchaindata", node.DatabaseOptions{ReadOnly: true})
+	db, err := stack.OpenDatabaseWithOptions("rootchaindata", node.DatabaseOptions{ReadOnly: true, DisableFreezer: true})
 	if err != nil {
 		t.Fatal(err)
 	}

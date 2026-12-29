@@ -703,10 +703,15 @@ func (n *Node) OpenDatabaseWithOptions(name string, opt DatabaseOptions) (ethdb.
 	var db ethdb.Database
 	var err error
 	if n.config.DataDir == "" {
-		db, _ = rawdb.Open(memorydb.New(), rawdb.OpenOptions{
-			MetricsNamespace: opt.MetricsNamespace,
-			ReadOnly:         opt.ReadOnly,
-		})
+		if opt.DisableFreezer {
+			// rawdb.Open creates an in-memory freezer when no ancient directory is specified.
+			db = rawdb.NewMemoryDatabase()
+		} else {
+			db, err = rawdb.Open(memorydb.New(), rawdb.OpenOptions{
+				MetricsNamespace: opt.MetricsNamespace,
+				ReadOnly:         opt.ReadOnly,
+			})
+		}
 	} else {
 		opt.AncientsDirectory = n.ResolveAncient(name, opt.AncientsDirectory)
 		db, err = openDatabase(internalOpenOptions{

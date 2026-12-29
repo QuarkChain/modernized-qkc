@@ -167,6 +167,37 @@ func TestNodeCloseClosesDB(t *testing.T) {
 	}
 }
 
+func TestNodeDatabaseFreezer(t *testing.T) {
+	for _, storage := range []string{"memory", "disk"} {
+		t.Run(storage, func(t *testing.T) {
+			cfg := testNodeConfig()
+			if storage == "disk" {
+				cfg.DataDir = t.TempDir()
+			}
+			stack, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stack.Close()
+
+			db, err := stack.OpenDatabaseWithOptions("root", DatabaseOptions{DisableFreezer: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Ancients(); err == nil {
+				t.Fatal("freezer enabled despite DisableFreezer")
+			}
+			chain, err := stack.OpenDatabaseWithOptions("chaindata", DatabaseOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := chain.Ancients(); err != nil {
+				t.Fatalf("default freezer unavailable: %v", err)
+			}
+		})
+	}
+}
+
 // This test checks that OpenDatabase can be used from within a Lifecycle Start method.
 func TestNodeOpenDatabaseFromLifecycleStart(t *testing.T) {
 	stack, _ := New(testNodeConfig())
