@@ -39,19 +39,28 @@ func (c *ShardChain) BuildBlock(ctx context.Context, args miner.QKCBlockArgs) (*
 	if c.builder == nil {
 		return nil, errors.New("block builder not configured")
 	}
+	if err := c.resolveBlockRefs(&args); err != nil {
+		return nil, err
+	}
+	return c.builder.BuildQKCBlock(ctx, args)
+}
+
+// resolveBlockRefs selects and validates the shard parent and root block for
+// both mining and pending queries. A zero hash selects the corresponding tip.
+func (c *ShardChain) resolveBlockRefs(args *miner.QKCBlockArgs) error {
 	// Select both tips under the lock shared with head updates.
 	c.mu.Lock()
 	root := c.rootTip
 	if root == nil {
 		c.mu.Unlock()
-		return nil, ErrRootChainUninitialized
+		return ErrRootChainUninitialized
 	}
 	parent := c.chain.CurrentBlock()
 	if args.Parent != (common.Hash{}) {
 		parent = c.chain.GetHeaderByHash(args.Parent)
 		if parent == nil {
 			c.mu.Unlock()
-			return nil, consensus.ErrUnknownAncestor
+			return consensus.ErrUnknownAncestor
 		}
 	}
 	args.Parent = parent.Hash()
@@ -60,8 +69,6 @@ func (c *ShardChain) BuildBlock(ctx context.Context, args miner.QKCBlockArgs) (*
 	}
 	c.mu.Unlock()
 	header := &types.Header{Extra: (&types.QKCExtra{PrevRootBlock: args.PrevRootBlock}).Encode()}
-	if _, err := c.validateRootReference(header, parent); err != nil {
-		return nil, err
-	}
-	return c.builder.BuildQKCBlock(ctx, args)
+	_, err := c.validateRootReference(header, parent)
+	return err
 }

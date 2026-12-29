@@ -153,6 +153,9 @@ func NewShardChain(db ethdb.KeyValueStore, chain *core.BlockChain, builder *mine
 	}
 	if config := chain.Config(); config.QuarkChain != nil {
 		chain.SetXShardInbox(NewXShardInbox(config, c))
+		if builder != nil {
+			builder.SetQKCPendingResolver(c.resolveBlockRefs)
+		}
 	}
 	return c
 }

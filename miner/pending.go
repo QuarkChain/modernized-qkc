@@ -32,22 +32,23 @@ const pendingTTL = 2 * time.Second
 type pending struct {
 	created    time.Time
 	parentHash common.Hash
+	rootHash   common.Hash // QKC root tip, zero for Ethereum
 	result     *newPayloadResult
 	lock       sync.Mutex
 }
 
-// resolve retrieves the cached pending result if it's available. Nothing will be
-// returned if the parentHash is not matched or the result is already too old.
+// resolve returns a fresh result only if both hashes still match. A new QKC
+// root can confirm deposits even when the shard parent stays the same.
 //
 // Note, don't modify the returned payload result.
-func (p *pending) resolve(parentHash common.Hash) *newPayloadResult {
+func (p *pending) resolve(parentHash, rootHash common.Hash) *newPayloadResult {
 	p.lock.Lock()
 	defer p.lock.Unlock()
 
 	if p.result == nil {
 		return nil
 	}
-	if parentHash != p.parentHash {
+	if parentHash != p.parentHash || rootHash != p.rootHash {
 		return nil
 	}
 	if time.Since(p.created) > pendingTTL {
@@ -57,11 +58,12 @@ func (p *pending) resolve(parentHash common.Hash) *newPayloadResult {
 }
 
 // update refreshes the cached pending block with newly created one.
-func (p *pending) update(parent common.Hash, result *newPayloadResult) {
+func (p *pending) update(parent, root common.Hash, result *newPayloadResult) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
 
 	p.parentHash = parent
+	p.rootHash = root
 	p.result = result
 	p.created = time.Now()
 }

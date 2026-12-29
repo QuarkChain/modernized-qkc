@@ -76,6 +76,8 @@ type Miner struct {
 	chain       *core.BlockChain
 	pending     *pending
 	pendingMu   sync.Mutex // Lock protects the pending block
+
+	resolveQKCRefs func(*QKCBlockArgs) error
 }
 
 // New creates a new miner with provided config.
@@ -143,11 +145,14 @@ func (miner *Miner) BuildPayload(ctx context.Context, args *BuildPayloadArgs, wi
 // getPending retrieves the pending block based on the current head block.
 // The result might be nil if pending generation is failed.
 func (miner *Miner) getPending() *newPayloadResult {
-	header := miner.chain.CurrentHeader()
 	miner.pendingMu.Lock()
 	defer miner.pendingMu.Unlock()
 
-	if cached := miner.pending.resolve(header.Hash()); cached != nil {
+	if miner.chainConfig.QuarkChain != nil {
+		return miner.getPendingQKC()
+	}
+	header := miner.chain.CurrentHeader()
+	if cached := miner.pending.resolve(header.Hash(), common.Hash{}); cached != nil {
 		return cached
 	}
 	var (
@@ -184,6 +189,6 @@ func (miner *Miner) getPending() *newPayloadResult {
 	if ret.err != nil {
 		return nil
 	}
-	miner.pending.update(header.Hash(), ret)
+	miner.pending.update(header.Hash(), common.Hash{}, ret)
 	return ret
 }

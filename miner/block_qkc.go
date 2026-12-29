@@ -19,6 +19,7 @@ package miner
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -41,6 +42,51 @@ type QKCBlockArgs struct {
 // and transaction pool. It neither imports the block nor starts background work.
 // Callers must validate root ancestry; shard.ShardChain.BuildBlock does this.
 func (miner *Miner) BuildQKCBlock(ctx context.Context, args QKCBlockArgs) (*types.Block, error) {
+	result, err := miner.generateQKCWork(ctx, args, true)
+	if err != nil {
+		return nil, err
+	}
+	return result.block, nil
+}
+
+// SetQKCPendingResolver binds the shard chain's function for selecting and
+// validating Parent and PrevRootBlock before building a pending block.
+func (miner *Miner) SetQKCPendingResolver(resolve func(*QKCBlockArgs) error) {
+	miner.pendingMu.Lock()
+	defer miner.pendingMu.Unlock()
+	miner.resolveQKCRefs = resolve
+}
+
+// getPendingQKC runs under pendingMu, like the Ethereum pending cache lookup.
+func (miner *Miner) getPendingQKC() *newPayloadResult {
+	var args QKCBlockArgs
+	if miner.resolveQKCRefs == nil || miner.resolveQKCRefs(&args) != nil {
+		return nil
+	}
+	if cached := miner.pending.resolve(args.Parent, args.PrevRootBlock); cached != nil {
+		return cached
+	}
+	args.Timestamp = uint64(time.Now().Unix())
+	args.FeeRecipient = miner.config.PendingFeeRecipient
+	result, err := miner.generateQKCWork(context.Background(), args, false)
+	if err != nil {
+		return nil
+	}
+	// Execution logs carry the hash of the unfinished header. Derive the receipt
+	// fields from the assembled block.
+	block := result.block
+	receipts := types.Receipts(result.receipts)
+	if err := receipts.DeriveFields(miner.chainConfig, block.Hash(), block.NumberU64(), block.Time(), block.BaseFee(), nil, block.Transactions()); err != nil {
+		return nil
+	}
+	miner.pending.update(args.Parent, args.PrevRootBlock, result)
+	return result
+}
+
+// generateQKCWork keeps the receipts and state needed by pending queries.
+// Mining fixes the timestamp. For pending queries, prepareWork can advance
+// the clock time to one second after the parent when necessary.
+func (miner *Miner) generateQKCWork(ctx context.Context, args QKCBlockArgs, forceTime bool) (*newPayloadResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -56,7 +102,7 @@ func (miner *Miner) BuildQKCBlock(ctx context.Context, args QKCBlockArgs) (*type
 	result := miner.generateWork(ctx, &generateParams{
 		parentHash:     args.Parent,
 		timestamp:      args.Timestamp,
-		forceTime:      true,
+		forceTime:      forceTime,
 		coinbase:       args.FeeRecipient,
 		targetGasLimit: args.TargetGasLimit,
 		noTxs:          args.NoTxs,
@@ -71,5 +117,5 @@ func (miner *Miner) BuildQKCBlock(ctx context.Context, args QKCBlockArgs) (*type
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return result.block, nil
+	return result, nil
 }
