@@ -50,7 +50,7 @@ to exit. From the newly extracted directory, set `old` to the previous
 release directory and compare the master and shard configurations.
 
 ```sh
-old=../qkc-v0.1.0-rc.1-linux-amd64
+old='<path-to-previous-release-directory>'  # e.g. ../qkc-v0.1.0-rc.1-linux-amd64
 diff -ru "$old/qkc/config/testnet" qkc/config/testnet
 ```
 
