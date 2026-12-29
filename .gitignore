@@ -23,6 +23,10 @@
 /build/bin/
 /geth*.zip
 
+# Local coverage reports and Python caches
+/build/coverage/qkc-report/
+/build/**/__pycache__/
+
 # Local QKC chain databases and node runtime files
 /qkc-data/
 
