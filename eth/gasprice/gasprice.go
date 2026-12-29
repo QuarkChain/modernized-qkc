@@ -37,17 +37,19 @@ import (
 const sampleNumber = 3 // Number of transactions sampled in a block
 
 var (
-	DefaultMaxPrice    = big.NewInt(500 * params.GWei)
-	DefaultIgnorePrice = big.NewInt(2 * params.Wei)
+	DefaultMaxPrice                = big.NewInt(500 * params.GWei)
+	DefaultIgnorePrice             = big.NewInt(2 * params.Wei)
+	DefaultMinSuggestedPriorityFee = big.NewInt(1_000_000 * params.Wei)
 )
 
 type Config struct {
-	Blocks           int
-	Percentile       int
-	MaxHeaderHistory uint64
-	MaxBlockHistory  uint64
-	MaxPrice         *big.Int `toml:",omitempty"`
-	IgnorePrice      *big.Int `toml:",omitempty"`
+	Blocks                  int
+	Percentile              int
+	MaxHeaderHistory        uint64
+	MaxBlockHistory         uint64
+	MaxPrice                *big.Int `toml:",omitempty"`
+	IgnorePrice             *big.Int `toml:",omitempty"`
+	MinSuggestedPriorityFee *big.Int `toml:",omitempty"` // Minimum tip to recommend on QKC shards.
 }
 
 // OracleBackend includes all necessary background APIs for oracle.
@@ -63,13 +65,14 @@ type OracleBackend interface {
 // Oracle recommends gas prices based on the content of recent
 // blocks. Suitable for both light and full clients.
 type Oracle struct {
-	backend     OracleBackend
-	lastHead    common.Hash
-	lastPrice   *big.Int
-	maxPrice    *big.Int
-	ignorePrice *big.Int
-	cacheLock   sync.RWMutex
-	fetchLock   sync.Mutex
+	backend                 OracleBackend
+	lastHead                common.Hash
+	lastPrice               *big.Int
+	maxPrice                *big.Int
+	ignorePrice             *big.Int
+	minSuggestedPriorityFee *big.Int
+	cacheLock               sync.RWMutex
+	fetchLock               sync.Mutex
 
 	checkBlocks, percentile           int
 	maxHeaderHistory, maxBlockHistory uint64
@@ -118,6 +121,13 @@ func NewOracle(backend OracleBackend, params Config, startPrice *big.Int) *Oracl
 	if startPrice == nil {
 		startPrice = new(big.Int)
 	}
+	var minSuggestedPriorityFee *big.Int
+	if backend.ChainConfig().QuarkChain != nil {
+		minSuggestedPriorityFee = params.MinSuggestedPriorityFee
+		if minSuggestedPriorityFee == nil || minSuggestedPriorityFee.Sign() <= 0 {
+			minSuggestedPriorityFee = DefaultMinSuggestedPriorityFee
+		}
+	}
 
 	cache := lru.NewCache[cacheKey, processedFees](2048)
 	headEvent := make(chan core.ChainHeadEvent, 1)
@@ -140,15 +150,16 @@ func NewOracle(backend OracleBackend, params Config, startPrice *big.Int) *Oracl
 	}
 
 	return &Oracle{
-		backend:          backend,
-		lastPrice:        startPrice,
-		maxPrice:         maxPrice,
-		ignorePrice:      ignorePrice,
-		checkBlocks:      blocks,
-		percentile:       percent,
-		maxHeaderHistory: maxHeaderHistory,
-		maxBlockHistory:  maxBlockHistory,
-		historyCache:     cache,
+		backend:                 backend,
+		lastPrice:               startPrice,
+		maxPrice:                maxPrice,
+		ignorePrice:             ignorePrice,
+		minSuggestedPriorityFee: minSuggestedPriorityFee,
+		checkBlocks:             blocks,
+		percentile:              percent,
+		maxHeaderHistory:        maxHeaderHistory,
+		maxBlockHistory:         maxBlockHistory,
+		historyCache:            cache,
 	}
 }
 
@@ -221,6 +232,9 @@ func (oracle *Oracle) SuggestTipCap(ctx context.Context) (*big.Int, error) {
 	if len(results) > 0 {
 		slices.SortFunc(results, func(a, b *big.Int) int { return a.Cmp(b) })
 		price = results[(len(results)-1)*oracle.percentile/100]
+	}
+	if floor := oracle.minSuggestedPriorityFee; floor != nil && price.Cmp(floor) < 0 {
+		price = floor
 	}
 	if price.Cmp(oracle.maxPrice) > 0 {
 		price = new(big.Int).Set(oracle.maxPrice)

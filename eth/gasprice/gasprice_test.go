@@ -42,7 +42,8 @@ const testHead = 32
 
 type testBackend struct {
 	chain   *core.BlockChain
-	pending bool // pending block available
+	config  params.ChainConfig // The oracle can use different settings without changing the running chain.
+	pending bool               // pending block available
 }
 
 func (b *testBackend) HeaderByNumber(ctx context.Context, number rpc.BlockNumber) (*types.Header, error) {
@@ -111,7 +112,7 @@ func (b *testBackend) Pending() (*types.Block, types.Receipts, *state.StateDB) {
 }
 
 func (b *testBackend) ChainConfig() *params.ChainConfig {
-	return b.chain.Config()
+	return &b.config
 }
 
 func (b *testBackend) SubscribeChainHeadEvent(ch chan<- core.ChainHeadEvent) event.Subscription {
@@ -221,7 +222,7 @@ func newTestBackend(t *testing.T, londonBlock *big.Int, cancunBlock *big.Int, pe
 	chain.SetFinalized(chain.GetBlockByNumber(25).Header())
 	chain.SetSafe(chain.GetBlockByNumber(25).Header())
 
-	return &testBackend{chain: chain, pending: pending}
+	return &testBackend{chain: chain, config: *chain.Config(), pending: pending}
 }
 
 func (b *testBackend) CurrentHeader() *types.Header {
@@ -260,5 +261,42 @@ func TestSuggestTipCap(t *testing.T) {
 		if got.Cmp(c.expect) != 0 {
 			t.Fatalf("Gas price mismatch, want %d, got %d", c.expect, got)
 		}
+	}
+}
+
+func TestSuggestTipCapQKCFloor(t *testing.T) {
+	backend := newTestBackend(t, big.NewInt(0), nil, false)
+	defer backend.teardown()
+
+	// Each block has one transaction, so the oracle samples six blocks for a
+	// three-block window. The 60th percentile of 27 through 32 gwei is 30 gwei.
+	qkc := &params.QuarkChainConfig{}
+	for _, tc := range []struct {
+		name                       string
+		shard                      *params.QuarkChainConfig
+		minGwei, maxGwei, wantGwei int64
+	}{
+		{"non-QKC ignores floor", nil, 40, 50, 30},
+		{"QKC applies floor", qkc, 40, 50, 40},
+		{"QKC preserves higher sample", qkc, 20, 50, 30},
+		{"QKC cap overrides floor", qkc, 40, 35, 35},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend.config.QuarkChain = tc.shard
+			config := Config{
+				Blocks:                  3,
+				Percentile:              60,
+				MinSuggestedPriorityFee: big.NewInt(tc.minGwei * params.GWei),
+				MaxPrice:                big.NewInt(tc.maxGwei * params.GWei),
+			}
+			oracle := NewOracle(backend, config, nil)
+			got, err := oracle.SuggestTipCap(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := big.NewInt(tc.wantGwei * params.GWei); got.Cmp(want) != 0 {
+				t.Fatalf("suggested tip = %v wei, want %v wei", got, want)
+			}
+		})
 	}
 }

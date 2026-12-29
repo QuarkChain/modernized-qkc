@@ -210,12 +210,15 @@ func TestQKCBackendIntegration(t *testing.T) {
 			if err := client.Call(&chainID, "eth_chainId"); err != nil || (*big.Int)(&chainID).Cmp(config.Genesis.Config.ChainID) != 0 {
 				t.Fatalf("existing eth API: chain ID %v, error %v", chainID, err)
 			}
-			if err := client.Call(nil, "miner_setGasPrice", hexutil.Uint64(1)); err != nil {
-				t.Fatalf("existing MinerAPI: %v", err)
+			var tip hexutil.Uint64
+			if err := client.Call(&tip, "eth_maxPriorityFeePerGas"); err != nil || tip != 1_000_000 {
+				t.Fatalf("suggested priority fee = %d wei, want 1000000 wei, error %v", tip, err)
 			}
 			initQKCBackend(t, backend)
-			tx := types.MustSignNewTx(key, types.LatestSigner(config.Genesis.Config), &types.LegacyTx{
-				Gas: params.TxGas, GasPrice: big.NewInt(2 * params.InitialBaseFee), To: &address, Value: big.NewInt(1),
+			// The default miner must include a 1 wei tip even though the RPC suggests more.
+			tx := types.MustSignNewTx(key, types.LatestSigner(config.Genesis.Config), &types.DynamicFeeTx{
+				Gas: params.TxGas, GasFeeCap: big.NewInt(2 * params.InitialBaseFee), GasTipCap: big.NewInt(1),
+				To: &address, Value: big.NewInt(1),
 			})
 			if err := backend.TxPool().Add([]*types.Transaction{tx}, true)[0]; err != nil {
 				t.Fatal(err)
@@ -225,7 +228,10 @@ func TestQKCBackendIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			if len(block.Transactions()) != 1 || block.Transactions()[0].Hash() != tx.Hash() {
-				t.Fatal("shared builder did not use the shared transaction pool")
+				t.Fatal("expected the default miner to include the pool transaction with a 1 wei tip")
+			}
+			if err := client.Call(nil, "miner_setGasPrice", hexutil.Uint64(1)); err != nil {
+				t.Fatalf("existing MinerAPI: %v", err)
 			}
 		})
 	}

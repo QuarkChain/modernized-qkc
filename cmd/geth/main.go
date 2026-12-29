@@ -138,6 +138,7 @@ var (
 		utils.GpoPercentileFlag,
 		utils.GpoMaxGasPriceFlag,
 		utils.GpoIgnoreGasPriceFlag,
+		utils.GpoMinSuggestedPriorityFeeFlag,
 		configFileFlag,
 		utils.BeaconApiFlag,
 		utils.BeaconApiHeaderFlag,
