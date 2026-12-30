@@ -38,6 +38,14 @@ type APIBackend struct {
 	backend *Backend
 }
 
+// IsSyncing tracks root synchronization independently of shard synchronizers.
+func (b *APIBackend) IsSyncing(ctx context.Context) (bool, error) {
+	if err := b.checkContext(ctx); err != nil {
+		return false, err
+	}
+	return b.backend.synchronizer.IsSyncing(), nil
+}
+
 // HeaderByNumber resolves latest, earliest or a canonical uint32 height, even
 // during cluster initialization. Missing data returns nil; pending, safe,
 // finalized and out-of-range heights return an error.

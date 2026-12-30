@@ -49,6 +49,15 @@ func TestAPIBackendQueries(t *testing.T) {
 	genesis := seedRoot(t, stack, cfg)
 	b := newTestBackend(t, stack, cfg)
 	api := b.APIBackend
+	// Queue a heavier tip before Start so the worker cannot finish it during the query.
+	target := genesis.Header().CreateBlockToAppend(nil, nil, nil, nil, nil)
+	if err := b.synchronizer.AddTask(1, target.Header()); err != nil {
+		t.Fatal(err)
+	}
+	if syncing, err := api.IsSyncing(t.Context()); err != nil || !syncing {
+		t.Fatalf("queued root sync: %v, %v", syncing, err)
+	}
+	b.synchronizer.CancelPeerSync(1)
 	for _, number := range []rpc.BlockNumber{rpc.LatestBlockNumber, rpc.EarliestBlockNumber, 0} {
 		header, err := api.HeaderByNumber(t.Context(), number)
 		if err != nil || header == nil || header.Hash() != genesis.Hash() {
@@ -98,6 +107,9 @@ func TestAPIBackendQueries(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
+	if _, err := api.IsSyncing(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled sync query: %v", err)
+	}
 	if _, err := api.HeaderByNumber(ctx, 0); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled query: %v", err)
 	}
@@ -146,6 +158,10 @@ func TestMasterRPCQueries(t *testing.T) {
 	}
 	client := stack.Attach()
 	defer client.Close()
+	var syncing bool
+	if err := client.CallContext(testContext(t), &syncing, "root_isSyncing"); err != nil || syncing {
+		t.Fatalf("idle root sync: %v, %v", syncing, err)
+	}
 	for _, query := range []struct {
 		method string
 		arg    interface{}
