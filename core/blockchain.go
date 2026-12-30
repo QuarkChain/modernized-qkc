@@ -2769,7 +2769,8 @@ func (bc *BlockChain) reorg(oldHead *types.Header, newHead *types.Header) error 
 		// len(newChain) == 0 && len(oldChain) > 0
 		// Rewind the canonical chain to a lower point. In EPBs we can reorg to
 		// a parent of the head within 32 blocks.
-		if len(oldChain) > 32 {
+		// QKC shards can rewind any number of unconfirmed blocks on restart.
+		if len(oldChain) > 32 && bc.chainConfig.QuarkChain == nil {
 			log.Error("Impossible reorg, please file an issue", "oldnum", oldHead.Number, "oldhash", oldHead.Hash(), "oldblocks", len(oldChain))
 		} else {
 			log.Info("Shorten chain", "del", len(oldChain), "number", oldHead.Number, "hash", oldHead.Hash())
