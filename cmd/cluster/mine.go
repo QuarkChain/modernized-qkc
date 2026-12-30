@@ -123,32 +123,47 @@ type rpcMiner struct {
 }
 
 func (m *rpcMiner) mine(ctx context.Context, loop bool) error {
+	const refreshInterval = 2 * time.Second
 	var refresh <-chan time.Time
 	if loop {
-		ticker := time.NewTicker(2 * time.Second)
+		ticker := time.NewTicker(refreshInterval)
 		defer ticker.Stop()
 		refresh = ticker.C
 	}
 	var work *mining.RPCMiningWork
+	var disconnected bool
 	for ctx.Err() == nil {
 		var err error
 		if work == nil {
 			work, err = m.getWork(ctx)
-			if err != nil {
-				if !loop || !isWorkUnavailable(err) {
-					return err
-				}
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-refresh:
-					continue
-				}
+			if disconnected && (err == nil || isWorkUnavailable(err)) {
+				fmt.Fprintln(m.output, "RPC connection restored")
+				disconnected = false
 			}
 		}
-		work, err = m.mineWork(ctx, work, refresh)
-		if !loop || (err != nil && !isWorkUnavailable(err)) {
+		if err == nil {
+			work, err = m.mineWork(ctx, work, refresh)
+			if loop && (err == nil || isWorkUnavailable(err)) {
+				continue
+			}
+		}
+		if !loop {
 			return err
+		}
+		// The node may have accepted a seal before the connection dropped.
+		// After any disconnect, fetch fresh work instead of resending the seal.
+		if isConnectionError(err) {
+			if !disconnected {
+				fmt.Fprintf(m.output, "RPC connection lost: %v, retrying every %s\n", err, refreshInterval)
+				disconnected = true
+			}
+		} else if !isWorkUnavailable(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-refresh:
 		}
 	}
 	return ctx.Err()
@@ -243,4 +258,9 @@ func (m *rpcMiner) submitWork(ctx context.Context, work *mining.RPCMiningWork, n
 func isWorkUnavailable(err error) bool {
 	var rpcErr rpc.Error
 	return errors.As(err, &rpcErr) && rpcErr.ErrorCode() == mining.MiningWorkUnavailableCode
+}
+
+func isConnectionError(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }

@@ -25,9 +25,11 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -187,6 +189,64 @@ func (api *testMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _ com
 
 func TestMineShardLoop(t *testing.T) {
 	checkMineLoop(t, "shard", common.Address{})
+}
+
+func TestMineReconnect(t *testing.T) {
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	api := &testMiningAPI{stop: stop}
+	api.round.Store(1) // Skip the simulated stale submission.
+	server := rpc.NewServer()
+	defer server.Stop()
+	if err := server.RegisterName("shard", api); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Drop two consecutive requests before the miner receives its first work.
+		if requests.Add(1) <= 2 {
+			panic(http.ErrAbortHandler)
+		}
+		before := api.round.Load()
+		reply := httptest.NewRecorder()
+		server.ServeHTTP(reply, r)
+		if before == 1 && api.round.Load() == 2 {
+			// The node accepted block 2 but the miner never saw the reply.
+			// Replaying the same seal would fail the hash check in SubmitWork.
+			panic(http.ErrAbortHandler)
+		}
+		w.Write(reply.Body.Bytes())
+	}))
+	defer endpoint.Close()
+
+	var output bytes.Buffer
+	app := newApp()
+	app.Writer = &output
+	if err := app.RunContext(ctx, []string{"cluster", "mine", "--loop", "--rpc", endpoint.URL}); err != nil {
+		t.Fatalf("mine: %v\n%s", err, &output)
+	}
+	if strings.Count(output.String(), "RPC connection lost") != 2 || strings.Count(output.String(), "RPC connection restored") != 2 {
+		t.Fatalf("expected one log pair per outage:\n%s", &output)
+	}
+	if !strings.Contains(output.String(), "accepted: number=3 ") {
+		t.Fatalf("miner did not resume with fresh work:\n%s", &output)
+	}
+}
+
+func TestMineRPCFailure(t *testing.T) {
+	server := rpc.NewServer()
+	defer server.Stop()
+	endpoint := httptest.NewServer(server)
+	args := []string{"cluster", "mine", "--rpc", endpoint.URL}
+	err := newApp().Run(append(args, "--loop"))
+	endpoint.Close()
+	var rpcErr rpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != -32601 {
+		t.Fatalf("expected missing mining RPC to stop the loop, got %v", err)
+	}
+	if err := newApp().Run(args); !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("expected single-block mining to fail on connection refusal, got %v", err)
+	}
 }
 
 func TestMineFutureWork(t *testing.T) {
