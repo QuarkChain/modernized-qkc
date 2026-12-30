@@ -133,9 +133,11 @@ func TestMineInvalidPrivateKey(t *testing.T) {
 }
 
 type testMiningAPI struct {
-	signer common.Address
-	round  atomic.Uint64
-	stop   context.CancelCauseFunc
+	signer         common.Address
+	round          atomic.Uint64
+	submissions    atomic.Uint64
+	firstSubmitErr error
+	stop           context.CancelCauseFunc
 }
 
 type unavailableWork struct{}
@@ -165,6 +167,7 @@ func (api *testMiningAPI) GetWork(coinbase *common.Address) (*mining.RPCMiningWo
 }
 
 func (api *testMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _ common.Hash, signature *hexutil.Bytes) (bool, error) {
+	api.submissions.Add(1)
 	round := api.round.Load()
 	if hash != (common.Hash{byte(round + 1)}) {
 		return false, fmt.Errorf("unexpected work hash %s", hash)
@@ -182,7 +185,7 @@ func (api *testMiningAPI) SubmitWork(hash common.Hash, _ types.BlockNonce, _ com
 	}
 	api.round.Add(1)
 	if round == 0 {
-		return false, unavailableWork{}
+		return false, api.firstSubmitErr
 	}
 	return true, nil
 }
@@ -192,10 +195,11 @@ func TestMineShardLoop(t *testing.T) {
 }
 
 func TestMineReconnect(t *testing.T) {
-	ctx, stop := context.WithCancelCause(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	api := &testMiningAPI{stop: stop}
-	api.round.Store(1) // Skip the simulated stale submission.
+	api := &testMiningAPI{stop: stop, firstSubmitErr: errors.New("report block to master: connection closed")}
 	server := rpc.NewServer()
 	defer server.Stop()
 	if err := server.RegisterName("shard", api); err != nil {
@@ -203,8 +207,12 @@ func TestMineReconnect(t *testing.T) {
 	}
 	var requests atomic.Int32
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Drop two consecutive requests before the miner receives its first work.
-		if requests.Add(1) <= 2 {
+		// During shutdown the node can remove its RPC handler before closing the port.
+		switch requests.Add(1) {
+		case 1:
+			http.NotFound(w, r)
+			return
+		case 2:
 			panic(http.ErrAbortHandler)
 		}
 		before := api.round.Load()
@@ -212,7 +220,6 @@ func TestMineReconnect(t *testing.T) {
 		server.ServeHTTP(reply, r)
 		if before == 1 && api.round.Load() == 2 {
 			// The node accepted block 2 but the miner never saw the reply.
-			// Replaying the same seal would fail the hash check in SubmitWork.
 			panic(http.ErrAbortHandler)
 		}
 		w.Write(reply.Body.Bytes())
@@ -225,25 +232,36 @@ func TestMineReconnect(t *testing.T) {
 	if err := app.RunContext(ctx, []string{"cluster", "mine", "--loop", "--rpc", endpoint.URL}); err != nil {
 		t.Fatalf("mine: %v\n%s", err, &output)
 	}
-	if strings.Count(output.String(), "RPC connection lost") != 2 || strings.Count(output.String(), "RPC connection restored") != 2 {
+	// The initial outage, the shard's reporting error and the lost reply are separate failures.
+	if strings.Count(output.String(), "mining RPC failed") != 3 || strings.Count(output.String(), "mining RPC recovered") != 3 {
 		t.Fatalf("expected one log pair per outage:\n%s", &output)
 	}
-	if !strings.Contains(output.String(), "accepted: number=3 ") {
+	if api.submissions.Load() != 3 || !strings.Contains(output.String(), "accepted: number=3 ") {
 		t.Fatalf("miner did not resume with fresh work:\n%s", &output)
 	}
 }
 
 func TestMineRPCFailure(t *testing.T) {
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
 	server := rpc.NewServer()
 	defer server.Stop()
+	// Only shard mining is enabled. Its first submission returns false without an RPC error.
+	if err := server.RegisterName("shard", &testMiningAPI{stop: stop}); err != nil {
+		t.Fatal(err)
+	}
 	endpoint := httptest.NewServer(server)
+	defer endpoint.Close()
 	args := []string{"cluster", "mine", "--rpc", endpoint.URL}
-	err := newApp().Run(append(args, "--loop"))
-	endpoint.Close()
+	err := newApp().Run(append(args, "--loop", "--root"))
 	var rpcErr rpc.Error
 	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != -32601 {
 		t.Fatalf("expected missing mining RPC to stop the loop, got %v", err)
 	}
+	if err := newApp().RunContext(ctx, append(args, "--loop")); err == nil || !strings.Contains(err.Error(), "mining work was rejected") {
+		t.Fatalf("expected a rejected seal to stop the loop, got %v", err)
+	}
+	endpoint.Close()
 	if err := newApp().Run(args); !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Fatalf("expected single-block mining to fail on connection refusal, got %v", err)
 	}
@@ -306,7 +324,7 @@ func checkMineLoop(t *testing.T, namespace string, signer common.Address, flags 
 	defer cancel()
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	api := &testMiningAPI{signer: signer, stop: stop}
+	api := &testMiningAPI{signer: signer, stop: stop, firstSubmitErr: unavailableWork{}}
 	server := rpc.NewServer()
 	defer server.Stop()
 	if err := server.RegisterName(namespace, api); err != nil {

@@ -122,6 +122,13 @@ type rpcMiner struct {
 	output    io.Writer
 }
 
+// Mark failed calls so the loop can distinguish them from local validation
+// errors and a successful RPC response that explicitly rejects a seal.
+var (
+	errGetWork    = errors.New("get work")
+	errSubmitWork = errors.New("submit work")
+)
+
 func (m *rpcMiner) mine(ctx context.Context, loop bool) error {
 	const refreshInterval = 2 * time.Second
 	var refresh <-chan time.Time
@@ -131,14 +138,14 @@ func (m *rpcMiner) mine(ctx context.Context, loop bool) error {
 		refresh = ticker.C
 	}
 	var work *mining.RPCMiningWork
-	var disconnected bool
+	var failing bool
 	for ctx.Err() == nil {
 		var err error
 		if work == nil {
 			work, err = m.getWork(ctx)
-			if disconnected && (err == nil || isWorkUnavailable(err)) {
-				fmt.Fprintln(m.output, "RPC connection restored")
-				disconnected = false
+			if failing && (err == nil || isWorkUnavailable(err)) {
+				fmt.Fprintln(m.output, "mining RPC recovered")
+				failing = false
 			}
 		}
 		if err == nil {
@@ -147,18 +154,17 @@ func (m *rpcMiner) mine(ctx context.Context, loop bool) error {
 				continue
 			}
 		}
-		if !loop {
+		if !loop || !isRetryableRPCError(err) {
 			return err
 		}
-		// The node may have accepted a seal before the connection dropped.
-		// After any disconnect, fetch fresh work instead of resending the seal.
-		if isConnectionError(err) {
-			if !disconnected {
-				fmt.Fprintf(m.output, "RPC connection lost: %v, retrying every %s\n", err, refreshInterval)
-				disconnected = true
-			}
-		} else if !isWorkUnavailable(err) {
-			return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// A stopping node can return an error even after accepting a seal.
+		// Fetch fresh work on the next tick instead of resending the seal.
+		if !failing && !isWorkUnavailable(err) {
+			fmt.Fprintf(m.output, "mining RPC failed: %v, retrying every %s\n", err, refreshInterval)
+			failing = true
 		}
 		select {
 		case <-ctx.Done():
@@ -172,7 +178,7 @@ func (m *rpcMiner) mine(ctx context.Context, loop bool) error {
 func (m *rpcMiner) getWork(ctx context.Context) (*mining.RPCMiningWork, error) {
 	var work mining.RPCMiningWork
 	if err := m.client.CallContext(ctx, &work, m.namespace+"_getWork", m.coinbase); err != nil {
-		return nil, fmt.Errorf("get work: %w", err)
+		return nil, fmt.Errorf("%w: %w", errGetWork, err)
 	}
 	if work.Difficulty == nil || work.Difficulty.ToInt().Sign() <= 0 {
 		return nil, errors.New("work has non-positive difficulty")
@@ -246,7 +252,7 @@ func (m *rpcMiner) submitWork(ctx context.Context, work *mining.RPCMiningWork, n
 	}
 	var accepted bool
 	if err := m.client.CallContext(ctx, &accepted, m.namespace+"_submitWork", args...); err != nil {
-		return fmt.Errorf("submit work: %w", err)
+		return fmt.Errorf("%w: %w", errSubmitWork, err)
 	}
 	if !accepted {
 		return errors.New("mining work was rejected")
@@ -260,7 +266,11 @@ func isWorkUnavailable(err error) bool {
 	return errors.As(err, &rpcErr) && rpcErr.ErrorCode() == mining.MiningWorkUnavailableCode
 }
 
-func isConnectionError(err error) bool {
-	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.EPIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+func isRetryableRPCError(err error) bool {
+	// JSON-RPC method not found means the endpoint doesn't serve the mining method.
+	var rpcErr rpc.Error
+	if errors.As(err, &rpcErr) && rpcErr.ErrorCode() == -32601 {
+		return false
+	}
+	return errors.Is(err, errGetWork) || errors.Is(err, errSubmitWork)
 }
