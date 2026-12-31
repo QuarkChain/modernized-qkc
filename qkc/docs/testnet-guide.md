@@ -248,14 +248,12 @@ discounted difficulty (`difficulty / DiffDivider`) while the coinbase has
 mined fewer blocks than its quota among the previous `WindowSize - 1` blocks.
 Blocks mined before the stake count too.
 
-On a fresh testnet, use [account 2](#accounts) as the staker for both
-examples. Account 1 remains the default miner. On an existing network, use
-the key of a fresh account funded with 5,120,000 QKC on shard 110002 for
-shard PoSW and 20,000,000 QKC on shard 110001 for root PoSW, plus gas on
-each shard.
+Use a test account you control. The shard PoSW example uses 5,120,000 QKC
+on shard 110002. The single-block root PoSW example uses 1,000,000 QKC on
+shard 110001. Allow for gas on each shard.
 
 ```sh
-STAKER_KEY='<account-2-private-key>'
+STAKER_KEY='<your-test-account-private-key>'
 STAKER=$(cast wallet address --private-key "$STAKER_KEY")
 ```
 
@@ -288,14 +286,18 @@ and 1,688. Shard miners use the discounted difficulty automatically.
 
 ### Root PoSW
 
-Send 20,000,000 QKC from `$STAKER` (account 2 on a fresh testnet) to the
-root staking contract on shard 110001. Leave the shard miners running to
-include the deposit, and account 1's root miner running to confirm the shard
-block. Since the staker has mined none of the last 511 root blocks, all
-20 discounted blocks are available once the deposit is confirmed.
+To test root PoSW, stake at least 1,000,000 QKC in the root staking contract
+on shard 110001. The example below uses this minimum to mine one root block
+at discounted difficulty. Choose an account that mined none of the last 511
+root blocks.
+
+If you have more QKC, you can stake more to increase your quota. For example,
+staking 20,000,000 QKC (`--value 20000000ether`) gives you a quota of 20 blocks
+per 512-block window. You can then claim the discount if `$STAKER` mined fewer
+than 20 of the last 511 root blocks.
 
 ```sh
-cast send 0x514b430000000000000000000000000000000001 --value 20000000ether \
+cast send 0x514b430000000000000000000000000000000001 --value 1000000ether \
   --rpc-url http://127.0.0.1:18545 --private-key "$STAKER_KEY"
 ```
 
@@ -307,8 +309,7 @@ cast rpc root_getWork "$STAKER" --rpc-url http://127.0.0.1:18391 \
   | jq '{number, difficulty, diffDivider}'
 ```
 
-Once the divider appears, [stop account 1's root miner](#stop-the-miners)
-in its original shell. Mine one root block with the staking account.
+Once the divider appears, mine one root block with the staking account.
 If the account has already designated a signer with `setSigner`, use that
 signer's key for `--privateKey`.
 
@@ -317,12 +318,14 @@ build/bin/cluster mine --root --rpc http://127.0.0.1:18391 \
   --coinbase "$STAKER" --privateKey "$STAKER_KEY"
 ```
 
-With a single root miner, check the latest header for the staking address
-and a nonzero signature before restarting account 1's [root miner](#mine-blocks).
+Set `ROOT_NUMBER` to the decimal block number from your miner's
+`accepted: number=...` line. Check that the header at that height shows
+`$STAKER` as `miner` and a nonzero `signature`.
 
 ```sh
-cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
-  | jq '{miner, signature}'
+ROOT_NUMBER='<accepted-block-number>'
+cast rpc root_getHeaderByNumber "$(cast to-hex "$ROOT_NUMBER")" \
+  --rpc-url http://127.0.0.1:18391 | jq '{miner, signature}'
 ```
 
 Stakes remain locked until the staking account calls `unlock()`. It can call
