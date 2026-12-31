@@ -34,6 +34,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/internal/reexec"
@@ -290,8 +291,8 @@ func TestMultiClusterRootSync(t *testing.T) {
 //     disconnect it before stopping the local master.
 //  3. Kill only the local master with SIGKILL and wait for its shards to stop.
 //     Read the master database and check that it contains both shard reports.
-//  4. Restart from the same data directories and reconnect to the peer. Check
-//     that the root and shard B tips are R2 and B1 and the recipient has 33 wei.
+//  4. Restart and check both shard blocks, their confirmations at R2 and B's
+//     deposit list before reconnecting. After sync, check the tips and balance.
 //  5. Mine B2 on the peer and wait for the local shard to import it. Then mine
 //     R3 confirming B2 on the peer and wait for R3 to reach both local shards.
 func TestMasterCrashRecovery(t *testing.T) {
@@ -331,9 +332,19 @@ func TestMasterCrashRecovery(t *testing.T) {
 	local.waitForSlavesStopped(ctx, t)
 	local.checkStoredShardReports(t, a1.Hash, b1.Hash)
 
-	// 4. The master may restart below R2. Check the tips and balance after
-	// the peer has had a chance to supply any missing roots.
+	// 4. The master may restart below R2. Look up each shard block by hash
+	// and check its confirmation and deposit data before the peer can supply them.
 	local.start(t)
+	confirmedKey := hexutil.Encode(append([]byte("qkc_rLM"), r2.Hash.Bytes()...))
+	for id, want := range map[uint64]common.Hash{shardA: a1.Hash, shardB: b1.Hash} {
+		block, err := local.shardClient(ctx, t, id).BlockByHash(ctx, want)
+		require.NoError(t, err)
+		require.Equal(t, want, block.Hash())
+		var confirmed common.Hash
+		require.NoError(t, clusterRPCCall(ctx, local.shardRPC[id], &confirmed, "debug_dbGet", confirmedKey))
+		require.Equal(t, want, confirmed, "shard %d confirmation at R2", id)
+	}
+	local.checkDeliveredDeposits(ctx, t, shardB, a1.Hash, deposits...)
 	local.setPeer(t, peer, true)
 	local.waitForRootDelivery(ctx, t, r2)
 	local.requireTip(ctx, t, 0, 2, r2.Hash)
