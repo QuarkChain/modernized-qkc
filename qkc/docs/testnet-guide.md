@@ -50,7 +50,7 @@ to exit. From the newly extracted directory, set `old` to the previous
 release directory and compare the master and shard configurations.
 
 ```sh
-old=../qkc-v0.1.0-rc.1-linux-amd64
+old='<path-to-previous-release-directory>'
 diff -ru "$old/qkc/config/testnet" qkc/config/testnet
 ```
 
@@ -58,14 +58,13 @@ Reapply local settings to the corresponding files in the new release. Check
 `NAT` in `master.toml` and `CoinbaseAddress` and `HTTPHost` in each shard's
 `slave-*.toml`. On the bootnode, keep `BootstrapNodesV5 = []` in `master.toml`.
 
-In the same shell, move the databases and node key, then start the cluster.
+In the same shell, move the databases and node key.
 
 ```sh
-test ! -e qkc-data &&
-  mv "$old/qkc-data" . &&
-  build/bin/cluster --config qkc/config/testnet/master.toml
+test ! -e qkc-data && mv "$old/qkc-data" .
 ```
 
+After the move succeeds, [launch the cluster](#launch-the-cluster).
 Once the cluster is ready, [verify the node](#verify-the-node).
 
 ### Build
