@@ -284,4 +284,14 @@ func TestStatsInvalidOptions(t *testing.T) {
 			t.Fatalf("accepted invalid arguments: %v", args)
 		}
 	}
+	for _, args := range [][]string{
+		{"cluster", "--dev", "stats"},
+		{"cluster", "--dev=false", "stats"},
+		{"cluster", "--config", "prod.toml", "stats"},
+	} {
+		err := newApp().RunContext(ctx, args)
+		if err == nil || !strings.Contains(err.Error(), "use --ip, --root-port, and --shard-ports") {
+			t.Fatalf("%v: expected RPC endpoint guidance, got %v", args, err)
+		}
+	}
 }

@@ -66,6 +66,9 @@ func runStats(ctx *cli.Context) error {
 	if ctx.NArg() != 0 {
 		return errors.New("stats takes no positional arguments")
 	}
+	if ctx.IsSet("dev") || ctx.IsSet("config") {
+		return errors.New("stats does not support --dev or --config; use --ip, --root-port, and --shard-ports to select RPC endpoints")
+	}
 	signalCtx, stop := signal.NotifyContext(ctx.Context, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	shardPorts := strings.Split(ctx.String("shard-ports"), ",")
