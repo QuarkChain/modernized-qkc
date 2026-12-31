@@ -18,20 +18,16 @@ root recovery completes. Wait for `Cluster ready` before issuing the queries
 below. The miners can produce blocks with empty transaction pools. The launcher's
 logs label the master `[ROOT]` and the shards `[110001]` and `[110002]`.
 
-In a second terminal, query the latest heights with Foundry's `cast` and `jq`.
-Repeat the queries to see each chain advance. Simulated block times vary.
+In a second terminal, monitor the root and shard heights. The dev preset
+runs two shards. Specify both ports because `cluster stats` defaults to the
+eight testnet shards and exits if any RPC request fails.
 
 ```sh
-# Root
-cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
-  | jq -er '.number' | cast to-dec
-
-# Shard 110001
-cast block-number --rpc-url http://127.0.0.1:18545
-
-# Shard 110002
-cast block-number --rpc-url http://127.0.0.1:18546
+build/bin/cluster stats --shard-ports 18545,18546 --interval 5s
 ```
+
+Check that all three heights advance, then press Ctrl+C in the second terminal
+to stop monitoring. Simulated block times vary.
 
 ## Test a cross-shard transfer
 
