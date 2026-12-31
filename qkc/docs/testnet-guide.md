@@ -241,16 +241,15 @@ cast balance "$XSHARD_TO" --ether --rpc-url "http://$NODE_IP:18546"
 
 ## Test PoSW staking
 
-Stakes are locked in the staking contracts deployed at genesis. The miner's
-coinbase must send the stake itself. A coinbase's quota is
-`stake / StakePerBlock` blocks, capped at `WindowSize`. A block gets the
-discounted difficulty (`difficulty / DiffDivider`) while the coinbase has
-mined fewer blocks than its quota among the previous `WindowSize - 1` blocks.
-Blocks mined before the stake count too.
+The miner's coinbase must send its own stake to the staking contract.
+Both examples use the [initial minimum stake for one block](#chain-ids-and-ports).
+Allow for gas on the shard where you stake.
 
-Use a test account you control. The shard PoSW example uses 5,120,000 QKC
-on shard 110002. The single-block root PoSW example uses 1,000,000 QKC on
-shard 110001. Allow for gas on each shard.
+Staking more increases your quota (`stake / StakePerBlock`) up to
+`WindowSize` blocks. To qualify for the discount, your account must have
+mined fewer blocks than its quota in the previous `WindowSize - 1` blocks,
+including any mined before staking. The discounted difficulty is
+`max(1, floor(difficulty / DiffDivider))`.
 
 ```sh
 STAKER_KEY='<your-test-account-private-key>'
@@ -259,18 +258,19 @@ STAKER=$(cast wallet address --private-key "$STAKER_KEY")
 
 ### Shard PoSW
 
-Stake 5,120,000 QKC on shard 110002 to cover its full window of 256 blocks at
-20,000 QKC each. For another shard, use its [stake per block](#chain-ids-and-ports).
+On shard 110002, stake 20,000 QKC for one block if your account mined none
+of the last 255 blocks there. For the full 256-block quota, stake
+5,120,000 QKC (`--value 5120000ether`).
 
 ```sh
 SHARD_RPC='http://<node-ip>:18546'
-cast send 0x514b430000000000000000000000000000000002 --value 5120000ether \
+cast send 0x514b430000000000000000000000000000000002 --value 20000ether \
   --rpc-url "$SHARD_RPC" --private-key "$STAKER_KEY"
 ```
 
-The stake applies from the next block. To see its effect, compare the mining
-difficulty of the staking account with that of an unstaked address, such as
-account 1 on a fresh testnet.
+The stake applies from the next block. Before mining with `$STAKER`, compare
+its difficulty with that of an unstaked address, such as account 1 on a
+fresh testnet.
 
 ```sh
 # Staking account: discounted difficulty
@@ -286,15 +286,9 @@ and 1,688. Shard miners use the discounted difficulty automatically.
 
 ### Root PoSW
 
-To test root PoSW, stake at least 1,000,000 QKC in the root staking contract
-on shard 110001. The example below uses this minimum to mine one root block
-at discounted difficulty. Choose an account that mined none of the last 511
-root blocks.
-
-If you have more QKC, you can stake more to increase your quota. For example,
-staking 20,000,000 QKC (`--value 20000000ether`) gives you a quota of 20 blocks
-per 512-block window. You can then claim the discount if `$STAKER` mined fewer
-than 20 of the last 511 root blocks.
+If your account mined none of the last 511 root blocks, stake 1,000,000 QKC
+in the root staking contract on shard 110001 for one block. For a quota of
+20 blocks per 512-block window, stake 20,000,000 QKC (`--value 20000000ether`).
 
 ```sh
 cast send 0x514b430000000000000000000000000000000001 --value 1000000ether \
@@ -346,7 +340,7 @@ After restarting the bootnode, [share the new ENR](#share-the-bootnode-enr).
 
 ### Chain IDs and ports
 
-| Chain | Chain ID | HTTP RPC | Private port | PoSW stake per block |
+| Chain | Chain ID | HTTP RPC | Private port | Initial PoSW stake per block |
 | --- | --- | --- | --- | --- |
 | Root | - | `http://127.0.0.1:18391` | 18491 | 1,000,000 QKC, staked on shard 110001 |
 | Shard 0 | 110001 | `http://127.0.0.1:18545` | 38000 | PoSW disabled |
