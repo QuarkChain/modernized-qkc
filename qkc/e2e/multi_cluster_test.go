@@ -23,20 +23,28 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/consensus/poswshard"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/internal/reexec"
+	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/qkc/config"
+	"github.com/ethereum/go-ethereum/qkc/rawdb"
 	clustertest "github.com/ethereum/go-ethereum/qkc/test"
 	"github.com/naoina/toml"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -271,6 +279,102 @@ func TestMultiClusterRootSync(t *testing.T) {
 			peer.waitForBlock(ctx, t, 0, uint64(root.Number), root.Hash)
 		}
 		peer.requireTip(ctx, t, 0, 10, roots[9].Hash)
+	}
+}
+
+// TestMasterCrashRecovery checks that acknowledged shard reports survive a
+// master crash and the restarted cluster follows new blocks from its peer.
+//
+//  1. Send 33 wei from shard A to shard B. R1 confirms the source block A1.
+//     B1 credits the recipient, and R2 confirms B1.
+//  2. Connect the peer cluster and wait for R2 to reach its shards, then
+//     disconnect it before stopping the local master.
+//  3. Kill only the local master with SIGKILL and wait for its shards to stop.
+//     Read the master database and check that it contains both shard reports.
+//  4. Restart and check both shard blocks, their confirmations at R2 and B's
+//     deposit list before reconnecting. After sync, check the tips and balance.
+//  5. Mine B2 on the peer and wait for the local shard to import it. Then mine
+//     R3 confirming B2 on the peer and wait for R3 to reach both local shards.
+func TestMasterCrashRecovery(t *testing.T) {
+	clusters := newE2EClusters(t, 2, true, []nodeOverride{useSimulatedMining})
+	local, peer := clusters[0], clusters[1]
+	stopMaster := local.start(t)
+	peer.start(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+
+	// 1. Wait for the master to acknowledge A1 and B1 before confirming each
+	// in a root block. Check that B1 credits the transfer.
+	recipient := common.Address{0xbe}
+	a1, deposits := local.mineBlockWithCrossShardTransfers(ctx, t, nil, shardA, 1, utils.DeveloperKey, []crossShardTransfer{
+		{shardB, recipient, 33, 1},
+	})
+	local.waitForShardBlockCommit(ctx, t, shardA, a1.Hash)
+	r1 := local.mineAndCheckRootBlock(ctx, t, nil, 1, []*e2eBlock{a1})
+	local.waitForRootDelivery(ctx, t, r1)
+	b1 := local.mineBlock(ctx, t, nil, shardB, 1)
+	local.waitForShardBlockCommit(ctx, t, shardB, b1.Hash)
+	local.checkBlockDeposits(ctx, t, shardB, b1, recipient, 33, deposits...)
+	r2 := local.mineAndCheckRootBlock(ctx, t, nil, 2, []*e2eBlock{b1})
+	local.waitForRootDelivery(ctx, t, r2)
+
+	// 2. Let the peer sync R2 so it can serve the same block after restart.
+	peer.setPeer(t, local, true)
+	peer.waitForRootDelivery(ctx, t, r2)
+	peer.setPeer(t, local, false)
+
+	// 3. Inspect the reports after the master dies, before restart or peer sync
+	// can change the database.
+	err := stopMaster(syscall.SIGKILL)
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, syscall.SIGKILL, exitErr.Sys().(syscall.WaitStatus).Signal())
+	local.waitForSlavesStopped(ctx, t)
+	local.checkStoredShardReports(t, a1.Hash, b1.Hash)
+
+	// 4. The master may restart below R2. Look up each shard block by hash
+	// and check its confirmation and deposit data before the peer can supply them.
+	local.start(t)
+	confirmedKey := hexutil.Encode(append([]byte("qkc_rLM"), r2.Hash.Bytes()...))
+	for id, want := range map[uint64]common.Hash{shardA: a1.Hash, shardB: b1.Hash} {
+		block, err := local.shardClient(ctx, t, id).BlockByHash(ctx, want)
+		require.NoError(t, err)
+		require.Equal(t, want, block.Hash())
+		var confirmed common.Hash
+		require.NoError(t, clusterRPCCall(ctx, local.shardRPC[id], &confirmed, "debug_dbGet", confirmedKey))
+		require.Equal(t, want, confirmed, "shard %d confirmation at R2", id)
+	}
+	local.checkDeliveredDeposits(ctx, t, shardB, a1.Hash, deposits...)
+	local.setPeer(t, peer, true)
+	local.waitForRootDelivery(ctx, t, r2)
+	local.requireTip(ctx, t, 0, 2, r2.Hash)
+	local.waitForBlockByNumber(ctx, t, shardB, "latest", b1.Hash)
+	balance, err := local.shardClient(ctx, t, shardB).BalanceAt(ctx, recipient, nil)
+	require.NoError(t, err)
+	require.Zero(t, balance.Cmp(big.NewInt(33)), "recipient balance after restart: %s", balance)
+
+	// 5. Check that the local shard imports B2 before the peer confirms it in R3.
+	b2 := peer.mineBlock(ctx, t, nil, shardB, 2)
+	local.waitForBlockByNumber(ctx, t, shardB, "latest", b2.Hash)
+	peer.waitForShardBlockCommit(ctx, t, shardB, b2.Hash)
+	r3 := peer.mineAndCheckRootBlock(ctx, t, nil, 3, []*e2eBlock{b2})
+	local.waitForRootDelivery(ctx, t, r3)
+}
+
+// checkStoredShardReports reads the stopped master's database before restart or peer sync.
+func (c *e2eCluster) checkStoredShardReports(t *testing.T, hashes ...common.Hash) {
+	t.Helper()
+	cfg, err := config.LoadMaster(filepath.Join(c.dir, e2eConfigFile(0)))
+	require.NoError(t, err)
+	stack, err := node.New(&cfg.Node)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, stack.Close()) }()
+	db, err := stack.OpenDatabaseWithOptions("rootchaindata", node.DatabaseOptions{ReadOnly: true, DisableFreezer: true})
+	require.NoError(t, err)
+	for _, hash := range hashes {
+		amount, err := rawdb.ReadShardBlockCoinbaseAmount(db, hash)
+		require.NoError(t, err)
+		require.NotNil(t, amount, "missing acknowledged shard report for %s", hash)
 	}
 }
 

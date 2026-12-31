@@ -245,6 +245,11 @@ func (c *ShardChain) Init(root *qkctypes.RootBlock) error {
 		}
 	}
 
+	// Master may send a child of this checkpoint as soon as Init succeeds.
+	// A retry can find a root whose batch succeeded but whose sync failed.
+	if err := c.db.SyncKeyValue(); err != nil {
+		return fmt.Errorf("sync root block %x: %w", root.Hash(), err)
+	}
 	// Step 3: restore the confirmed head and publish rootTip after success.
 	if err := c.setHeadForRootTip(rootHeader, confirmed); err != nil {
 		return err
@@ -557,6 +562,9 @@ func (c *ShardChain) insertRootBlock(root *qkctypes.RootBlock, rootTip *qkctypes
 		// checkpoint and its locally stored direct parent.
 		log.Error("Failed to store root block", "root", root.Hash(), "rootTip", rootTip.Hash(), "confirmed", confirmed.Hash(), "previousHead", previousHead, "head", c.chain.CurrentBlock().Hash(), "err", err)
 		return false, fmt.Errorf("store root block %x: %w", root.Hash(), err)
+	}
+	if err := c.db.SyncKeyValue(); err != nil {
+		return false, fmt.Errorf("sync root block %x: %w", root.Hash(), err)
 	}
 	// Readers can see the root only after its confirmation has also been stored.
 	c.rootBlocksCache.Add(root.Hash(), root)

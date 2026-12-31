@@ -759,6 +759,10 @@ func (c *RootChain) AddShardBlockCoinbaseAmount(hash common.Hash, amount *uint25
 	if err := rawdb.WriteShardBlockCoinbaseAmount(c.db, hash, amount); err != nil {
 		return fmt.Errorf("store shard coinbase amount %x: %w", hash, err)
 	}
+	// Once acknowledged, the shard may mark delivery complete and skip future reports.
+	if err := c.db.SyncKeyValue(); err != nil {
+		return fmt.Errorf("sync shard coinbase amount %x: %w", hash, err)
+	}
 	return nil
 }
 
