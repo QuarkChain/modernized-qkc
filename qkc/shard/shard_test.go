@@ -454,6 +454,29 @@ func TestBackendAddShardBlockRetry(t *testing.T) {
 	}
 }
 
+func TestShardBlockSyncBeforeReport(t *testing.T) {
+	env := newTestEnv(t)
+	block := env.makeBlocks(env.genesis, 1, env.rootGenesis, 1)[0]
+	failure := errors.New("shard block sync failed")
+	env.sc.db = syncErrorStore{env.db, failure}
+	s := &Shard{chain: env.sc, clusterClient: &backendClusterClient{
+		broadcast: func(context.Context, *big.Int, common.Hash, []*types.DepositTx) error { return nil },
+		report: func(context.Context, *types.Header, *uint256.Int) error {
+			t.Error("reported a shard block after sync failed")
+			return nil
+		},
+	}}
+	if err := s.AddShardBlock(t.Context(), block); !errors.Is(err, failure) {
+		t.Fatalf("shard block sync error: %v", err)
+	}
+	if !env.chain.HasBlock(block.Hash(), block.NumberU64()) {
+		t.Fatal("shard block missing at sync")
+	}
+	if committed, err := qkcrawdb.IsShardBlockCommitted(env.db, block.Hash()); err != nil || committed {
+		t.Fatalf("delivery marked complete: %v, %v", committed, err)
+	}
+}
+
 // Missing receipts for a known empty block must fail before any RPC, on the
 // initial delivery attempt and on retries.
 func TestBackendAddShardBlockCoinbaseAmountFailure(t *testing.T) {
@@ -554,6 +577,14 @@ func TestBackendCommitStorageFailure(t *testing.T) {
 	}
 }
 
+// syncErrorStore exposes successful writes while making their sync fail.
+type syncErrorStore struct {
+	ethdb.KeyValueStore
+	err error
+}
+
+func (db syncErrorStore) SyncKeyValue() error { return db.err }
+
 // failingDepositDB injects storage errors without changing the underlying data.
 type failingDepositDB struct {
 	ethdb.KeyValueStore
@@ -592,6 +623,15 @@ func TestBackendReceivedDeposits(t *testing.T) {
 		t.Fatal("failed write stored an empty list")
 	}
 	db.err = nil
+	syncErr := errors.New("deposit sync failed")
+	env.sc.db = syncErrorStore{env.db, syncErr}
+	if err := s.AddXshardTxList(empty, nil); !errors.Is(err, syncErr) {
+		t.Fatal("deposit list acknowledged despite sync failure", err)
+	}
+	if !qkcrawdb.HasXShardDeposits(env.db, empty) {
+		t.Fatal("empty list must be written before sync")
+	}
+	env.sc.db = env.db
 	if err := s.AddXshardTxList(empty, nil); err != nil {
 		t.Fatal(err)
 	}

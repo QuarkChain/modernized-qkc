@@ -333,6 +333,9 @@ func TestBackendNodeCloseBeforeStart(t *testing.T) {
 			cfg, _ := newTestConfig(t, shard)
 			seedRoot(t, stack, cfg)
 			b := newTestBackend(t, stack, cfg)
+			if _, err := b.db.Ancients(); err == nil {
+				t.Fatal("root database has a chain freezer")
+			}
 			if got := rawdb.PreexistingDatabase(stack.ResolvePath("rootchaindata")); got != engine {
 				t.Fatalf("database not stored in rootchaindata: got %q, want %q", got, engine)
 			}

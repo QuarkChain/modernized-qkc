@@ -130,6 +130,8 @@ func New(stack *node.Node, cfg *config.MasterConfig, dbOptions node.DatabaseOpti
 	if dbOptions.MetricsNamespace == "" {
 		dbOptions.MetricsNamespace = "qkc/db/master/"
 	}
+	// The root chain stores its own head and blocks, which geth's freezer cannot read.
+	dbOptions.DisableFreezer = true
 	b.db, err = stack.OpenDatabaseWithOptions("rootchaindata", dbOptions)
 	if err != nil {
 		return nil, err

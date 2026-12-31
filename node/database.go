@@ -28,6 +28,9 @@ import (
 
 // DatabaseOptions contains the options to apply when opening a database.
 type DatabaseOptions struct {
+	// DisableFreezer opens only the key-value store, ignoring the ancient and Era directories.
+	DisableFreezer bool
+
 	// Directory for storing chain history ("freezer").
 	AncientsDirectory string
 
@@ -47,15 +50,14 @@ type internalOpenOptions struct {
 	DatabaseOptions
 }
 
-// openDatabase opens both a disk-based key-value database such as leveldb or pebble, but also
-// integrates it with a freezer database -- if the AncientDir option has been
-// set on the provided OpenOptions.
-// The passed o.AncientDir indicates the path of root ancient directory where
-// the chain freezer can be opened.
+// openDatabase opens a disk-backed key-value store with a chain freezer unless disabled.
 func openDatabase(o internalOpenOptions) (ethdb.Database, error) {
 	kvdb, err := openKeyValueDatabase(o)
 	if err != nil {
 		return nil, err
+	}
+	if o.DisableFreezer {
+		return rawdb.NewDatabase(kvdb), nil
 	}
 	opts := rawdb.OpenOptions{
 		Ancient:          o.AncientsDirectory,
