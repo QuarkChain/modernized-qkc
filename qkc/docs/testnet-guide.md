@@ -327,8 +327,11 @@ Stakes remain locked until the staking account calls `unlock()`. It can call
 
 ## Stop, restart and reset
 
-If you started miners, [stop them](#stop-the-miners) first. Press Ctrl-C in
-the cluster terminal. To restart, [launch the cluster](#launch-the-cluster)
+For a full shutdown or reset, [stop the miners](#stop-the-miners) first.
+If the RPC URLs stay the same, leave `--loop` miners running across restarts.
+They reconnect automatically.
+
+Press Ctrl-C in the cluster terminal. To restart, [launch the cluster](#launch-the-cluster)
 with the same data directory. Each shard resumes at its last root-confirmed block.
 
 To reset a node, stop it and delete `./qkc-data/testnet/`. Use fresh data
