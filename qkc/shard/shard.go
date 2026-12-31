@@ -273,6 +273,10 @@ func (s *Shard) addShardBlock(ctx context.Context, block *types.Block, broadcast
 		}
 		return err
 	}
+	// Master can confirm the block as soon as it receives the header.
+	if err := s.chain.db.SyncKeyValue(); err != nil {
+		return fmt.Errorf("sync shard block %x before reporting: %w", block.Hash(), err)
+	}
 	if err := s.clusterClient.SendShardBlockHeaderToMaster(ctx, block.Header(), coinbaseAmount); err != nil {
 		if !errors.Is(err, context.Canceled) {
 			log.Error("Failed to report shard block to master", "chain", s.chain.chain.Config().ChainID, "block", block.Hash(), "err", err)
@@ -355,6 +359,10 @@ func (s *Shard) AddXshardTxList(shardBlockHash common.Hash, deposits []*types.De
 	if err := rawdb.WriteXShardDepositsWithError(s.chain.db, shardBlockHash, deposits); err != nil {
 		log.Error("Failed to store cross-shard deposits", "chain", s.chain.chain.Config().ChainID, "block", shardBlockHash, "deposits", len(deposits), "err", err)
 		return fmt.Errorf("store block %x cross-shard deposits: %w", shardBlockHash, err)
+	}
+	// The source can report the block once all destinations acknowledge their lists.
+	if err := s.chain.db.SyncKeyValue(); err != nil {
+		return fmt.Errorf("sync block %x cross-shard deposits: %w", shardBlockHash, err)
 	}
 	return nil
 }

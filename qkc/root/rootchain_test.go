@@ -101,11 +101,19 @@ type rootDB struct {
 	readErr        error
 	hasErr         error
 	nextRead       func() ([]byte, error)
+	syncErr        error
 	putErr         error
 	putKey         string
 	batchErr       error
 	batchDeleteErr error
 	deleteErr      error
+}
+
+func (db *rootDB) SyncKeyValue() error {
+	if db.syncErr != nil {
+		return db.syncErr
+	}
+	return db.Database.SyncKeyValue()
 }
 
 func (db *rootDB) Delete(key []byte) error {
@@ -1286,6 +1294,15 @@ func TestRootShardIncomePersistenceAndErrors(t *testing.T) {
 	if amount, err := f.chain.GetShardBlockCoinbaseAmount(hash); err != nil || amount == nil || amount.Uint64() != 42 {
 		t.Fatal("repeated income report did not overwrite", amount, err)
 	}
+	f.db.syncErr = errors.New("report sync failed")
+	other := common.Hash{11}
+	if err := f.chain.AddShardBlockCoinbaseAmount(other, uint256.NewInt(1)); !errors.Is(err, f.db.syncErr) {
+		t.Fatal("report acknowledged despite sync failure", err)
+	}
+	if known, err := f.chain.HasValidatedShardBlock(other); err != nil || !known {
+		t.Fatal("report must be written before sync", known, err)
+	}
+	f.db.syncErr = nil
 	failure := errors.New("income storage failed")
 	f.db.putErr = failure
 	if err := f.chain.AddShardBlockCoinbaseAmount(hash, uint256.NewInt(99)); !errors.Is(err, failure) {

@@ -1626,6 +1626,37 @@ func (batch *failingRootBatch) Write() error {
 	return batch.Batch.Write()
 }
 
+func TestShardRootSyncBeforeAcknowledgement(t *testing.T) {
+	env := newTestEnv(t)
+	failure := errors.New("root sync failed")
+	store := syncErrorStore{env.db, failure}
+	env.sc = NewShardChain(store, env.chain, nil)
+	if err := env.sc.Init(env.rootGenesis); !errors.Is(err, failure) || env.sc.RootTip() != nil {
+		t.Fatal("initialized at genesis despite sync failure", err)
+	}
+	env.sc.db = env.db
+	if err := env.sc.Init(env.rootGenesis); err != nil {
+		t.Fatal(err)
+	}
+	r1 := newRoot(env.rootGenesis, 1)
+	env.sc.db = store
+	if switched, err := env.sc.InsertRootBlock(r1); switched || !errors.Is(err, failure) {
+		t.Fatal("accepted root despite sync failure", switched, err)
+	}
+	env.checkRootTip(env.rootGenesis)
+	if !qkcrawdb.HasRootBlock(env.db, r1.Hash()) {
+		t.Fatal("root must be written before sync")
+	}
+	env.sc.db = env.db
+	env.insertRoot(r1, true)
+
+	// A duplicate side root skips the write and sync.
+	side := newRoot(env.rootGenesis, 2)
+	env.insertRoot(side, false)
+	env.sc.db = store
+	env.insertRoot(side, false)
+}
+
 // TestInsertRootBlockFailureRecovery checks the head-first import ordering.
 // Head failures leave the root unknown; batch failures leave the head advanced
 // but the old root tip selected. A failed root can be re-imported once writes
