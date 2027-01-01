@@ -109,20 +109,25 @@ build/bin/geth attach --exec 'admin.peers.map(p => p.protocols.qkc)' \
 ```
 
 The master needs at least one peer with status `ready` to sync the root chain
-and all eight shards.
-Use Foundry's `cast` and `jq` to check the root height followed by the shard
-heights in chain ID order (110001–110008).
+and all eight shards. To monitor sync progress, run the following command
+in the second terminal.
 
 ```sh
-cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
-  | jq -er '.number' | cast to-dec
-for port in 18545 18546 18547 18548 18549 18550 18551 18552; do
-  cast block-number --rpc-url "http://127.0.0.1:$port"
-done
+build/bin/cluster stats
 ```
 
-Repeat the queries to see the heights advance as the network produces blocks.
-Compare your node's heights with the bootnode's to track sync progress.
+The command prints a row immediately and every 10 seconds until you press
+Ctrl+C. Each row shows the local time, the master's sync status, the root
+height and each shard's chain ID and height. `Syncing` is `True` when the
+master has queued or active root sync tasks. Compare the root and shard
+heights with the bootnode's to check whether all chains have caught up.
+
+By default, `cluster stats` queries the master on `127.0.0.1:18391` and the
+eight shards on ports 18545–18552. Use `--ip`, `--root-port`, `--shard-ports`
+and `--interval` to override these settings. The command exits on the first
+RPC error. List only the shard ports your node serves, in display order.
+The command reads each shard's chain ID once at startup. Restart `cluster stats`
+if a port starts serving a different shard.
 
 Once your node is in sync, you can [mine blocks](#mine-blocks),
 [send transactions](#send-transactions), or [test PoSW staking](#test-posw-staking).

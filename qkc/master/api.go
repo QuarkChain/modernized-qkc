@@ -36,6 +36,11 @@ type API struct {
 	backend *APIBackend
 }
 
+// IsSyncing reports whether the master has queued or active root sync work.
+func (api *API) IsSyncing(ctx context.Context) (bool, error) {
+	return api.backend.IsSyncing(ctx)
+}
+
 // GetHeaderByNumber returns a canonical root header as RPC JSON.
 func (api *API) GetHeaderByNumber(ctx context.Context, number rpc.BlockNumber) (map[string]interface{}, error) {
 	header, err := api.backend.HeaderByNumber(ctx, number)
