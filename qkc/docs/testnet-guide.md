@@ -50,7 +50,7 @@ to exit. From the newly extracted directory, set `old` to the previous
 release directory and compare the master and shard configurations.
 
 ```sh
-old=../qkc-v0.1.0-rc.1-linux-amd64
+old='<path-to-previous-release-directory>'
 diff -ru "$old/qkc/config/testnet" qkc/config/testnet
 ```
 
@@ -58,14 +58,13 @@ Reapply local settings to the corresponding files in the new release. Check
 `NAT` in `master.toml` and `CoinbaseAddress` and `HTTPHost` in each shard's
 `slave-*.toml`. On the bootnode, keep `BootstrapNodesV5 = []` in `master.toml`.
 
-In the same shell, move the databases and node key, then start the cluster.
+In the same shell, move the databases and node key.
 
 ```sh
-test ! -e qkc-data &&
-  mv "$old/qkc-data" . &&
-  build/bin/cluster --config qkc/config/testnet/master.toml
+test ! -e qkc-data && mv "$old/qkc-data" .
 ```
 
+After the move succeeds, [launch the cluster](#launch-the-cluster).
 Once the cluster is ready, [verify the node](#verify-the-node).
 
 ### Build
@@ -246,38 +245,36 @@ cast balance "$XSHARD_TO" --ether --rpc-url "http://$NODE_IP:18546"
 
 ## Test PoSW staking
 
-Stakes are locked in the staking contracts deployed at genesis. The miner's
-coinbase must send the stake itself. A coinbase's quota is
-`stake / StakePerBlock` blocks, capped at `WindowSize`. A block gets the
-discounted difficulty (`difficulty / DiffDivider`) while the coinbase has
-mined fewer blocks than its quota among the previous `WindowSize - 1` blocks.
-Blocks mined before the stake count too.
+The miner's coinbase must send its own stake to the staking contract.
+Both examples use the [initial minimum stake for one block](#chain-ids-and-ports).
+Allow for gas on the shard where you stake.
 
-On a fresh testnet, use [account 2](#accounts) as the staker for both
-examples. Account 1 remains the default miner. On an existing network, use
-the key of a fresh account funded with 5,120,000 QKC on shard 110002 for
-shard PoSW and 20,000,000 QKC on shard 110001 for root PoSW, plus gas on
-each shard.
+Staking more increases your quota (`stake / StakePerBlock`) up to
+`WindowSize` blocks. To qualify for the discount, your account must have
+mined fewer blocks than its quota in the previous `WindowSize - 1` blocks,
+including any mined before staking. The discounted difficulty is
+`max(1, floor(difficulty / DiffDivider))`.
 
 ```sh
-STAKER_KEY='<account-2-private-key>'
+STAKER_KEY='<your-test-account-private-key>'
 STAKER=$(cast wallet address --private-key "$STAKER_KEY")
 ```
 
 ### Shard PoSW
 
-Stake 5,120,000 QKC on shard 110002 to cover its full window of 256 blocks at
-20,000 QKC each. For another shard, use its [stake per block](#chain-ids-and-ports).
+On shard 110002, stake 20,000 QKC for one block if your account mined none
+of the last 255 blocks there. For the full 256-block quota, stake
+5,120,000 QKC (`--value 5120000ether`).
 
 ```sh
 SHARD_RPC='http://<node-ip>:18546'
-cast send 0x514b430000000000000000000000000000000002 --value 5120000ether \
+cast send 0x514b430000000000000000000000000000000002 --value 20000ether \
   --rpc-url "$SHARD_RPC" --private-key "$STAKER_KEY"
 ```
 
-The stake applies from the next block. To see its effect, compare the mining
-difficulty of the staking account with that of an unstaked address, such as
-account 1 on a fresh testnet.
+The stake applies from the next block. Before mining with `$STAKER`, compare
+its difficulty with that of an unstaked address, such as account 1 on a
+fresh testnet.
 
 ```sh
 # Staking account: discounted difficulty
@@ -293,14 +290,12 @@ and 1,688. Shard miners use the discounted difficulty automatically.
 
 ### Root PoSW
 
-Send 20,000,000 QKC from `$STAKER` (account 2 on a fresh testnet) to the
-root staking contract on shard 110001. Leave the shard miners running to
-include the deposit, and account 1's root miner running to confirm the shard
-block. Since the staker has mined none of the last 511 root blocks, all
-20 discounted blocks are available once the deposit is confirmed.
+If your account mined none of the last 511 root blocks, stake 1,000,000 QKC
+in the root staking contract on shard 110001 for one block. For a quota of
+20 blocks per 512-block window, stake 20,000,000 QKC (`--value 20000000ether`).
 
 ```sh
-cast send 0x514b430000000000000000000000000000000001 --value 20000000ether \
+cast send 0x514b430000000000000000000000000000000001 --value 1000000ether \
   --rpc-url http://127.0.0.1:18545 --private-key "$STAKER_KEY"
 ```
 
@@ -312,8 +307,7 @@ cast rpc root_getWork "$STAKER" --rpc-url http://127.0.0.1:18391 \
   | jq '{number, difficulty, diffDivider}'
 ```
 
-Once the divider appears, [stop account 1's root miner](#stop-the-miners)
-in its original shell. Mine one root block with the staking account.
+Once the divider appears, mine one root block with the staking account.
 If the account has already designated a signer with `setSigner`, use that
 signer's key for `--privateKey`.
 
@@ -322,12 +316,14 @@ build/bin/cluster mine --root --rpc http://127.0.0.1:18391 \
   --coinbase "$STAKER" --privateKey "$STAKER_KEY"
 ```
 
-With a single root miner, check the latest header for the staking address
-and a nonzero signature before restarting account 1's [root miner](#mine-blocks).
+Set `ROOT_NUMBER` to the decimal block number from your miner's
+`accepted: number=...` line. Check that the header at that height shows
+`$STAKER` as `miner` and a nonzero `signature`.
 
 ```sh
-cast rpc root_getHeaderByNumber latest --rpc-url http://127.0.0.1:18391 \
-  | jq '{miner, signature}'
+ROOT_NUMBER='<accepted-block-number>'
+cast rpc root_getHeaderByNumber "$(cast to-hex "$ROOT_NUMBER")" \
+  --rpc-url http://127.0.0.1:18391 | jq '{miner, signature}'
 ```
 
 Stakes remain locked until the staking account calls `unlock()`. It can call
@@ -335,8 +331,11 @@ Stakes remain locked until the staking account calls `unlock()`. It can call
 
 ## Stop, restart and reset
 
-If you started miners, [stop them](#stop-the-miners) first. Press Ctrl-C in
-the cluster terminal. To restart, [launch the cluster](#launch-the-cluster)
+For a full shutdown or reset, [stop the miners](#stop-the-miners) first.
+If the RPC URLs stay the same, leave `--loop` miners running across restarts.
+They reconnect automatically.
+
+Press Ctrl-C in the cluster terminal. To restart, [launch the cluster](#launch-the-cluster)
 with the same data directory. Each shard resumes at its last root-confirmed block.
 
 To reset a node, stop it and delete `./qkc-data/testnet/`. Use fresh data
@@ -348,7 +347,7 @@ After restarting the bootnode, [share the new ENR](#share-the-bootnode-enr).
 
 ### Chain IDs and ports
 
-| Chain | Chain ID | HTTP RPC | Private port | PoSW stake per block |
+| Chain | Chain ID | HTTP RPC | Private port | Initial PoSW stake per block |
 | --- | --- | --- | --- | --- |
 | Root | - | `http://127.0.0.1:18391` | 18491 | 1,000,000 QKC, staked on shard 110001 |
 | Shard 0 | 110001 | `http://127.0.0.1:18545` | 38000 | PoSW disabled |

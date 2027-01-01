@@ -89,7 +89,10 @@ names. Include `shard` in any custom HTTP or WebSocket module lists used for min
 The CPU test client `cluster mine` requires `--rpc <url>`. Build the URL
 from `HTTPHost` and `HTTPPort` under `[Node]` in the target node's TOML.
 Use `--coinbase <address>` to override the node's reward address. Add
-`--loop` to keep mining until you press Ctrl-C.
+`--loop` for continuous mining. If the HTTP endpoint is unavailable, the
+loop retries every two seconds, even at startup or on HTTP 404. It stops
+on Ctrl-C, a missing method (`-32601`), a local validation error or an
+explicit rejection (`false`).
 
 - To [mine a shard block](../docs/single-node-cluster-test-guide.md#test-external-ethash-mining-on-shard-110001),
   use the shard's RPC endpoint.
